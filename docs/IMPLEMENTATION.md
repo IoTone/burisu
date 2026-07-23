@@ -57,8 +57,11 @@ involved from M0, not saved for the end — it is the risk, so it goes first.
 - Exit: triangle-to-terrain on both reference machines; budgets confirmed or amended.
 
 ### M1 — Terrain core
-- Noise kernels (fBm, ridged, billow, diamond-square) as WGSL compute with CPU
-  reference implementations for determinism tests.
+- Noise kernels (fBm, ridged, billow) as WGSL compute with CPU reference
+  implementations for determinism tests. Diamond-square stays CPU-side by
+  design: it is O(n²) midpoint displacement with no per-pixel octave loop
+  (milliseconds at 512²), so a multi-pass GPU port buys nothing — it shares
+  the upload path with PNG import.
 - Heightmap texture pipeline, grid mesh + vertex displacement, orbit camera, sun
   lambert shading, wireframe toggle.
 - Heightmap PNG import/export.

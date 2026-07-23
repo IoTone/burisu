@@ -102,7 +102,20 @@ compat-clean and CI-validated against these limits.
 3. `requestAdapter` fallback ladder in the app: core → compatibility →
    SwiftShader (with a visible "software rendering" notice).
 
-## Environment notes for reproduction
+## M1 checkpoint (NFR-4), same setup — 2026-07-23
+
+Seeded 512² generation on the Pi, measured from keypress to GPU-fence
+resolution (`burysu: regen …` console lines), still at 60 fps vsync with
+0 panics/render errors, 48 °C:
+
+| Kind | 512² regen |
+|---|---|
+| fBm / Ridged / Billow (WGSL compute) | ≤ 1 ms reported* |
+| DiamondSquare (CPU WASM + upload) | 14 ms |
+
+\* the map_async-based fence may resolve optimistically fast on Dawn's GLES
+backend; even taking a full frame (16.7 ms) as the upper bound, NFR-4
+(≤ 1 s) passes with ~60× headroom.
 
 - `dietpi` user must be in `render` + `video` groups (was not by default —
   without it V3DV silently disappears and only llvmpipe enumerates).

@@ -1,14 +1,20 @@
 //! burysu-gpu: the wgpu renderer. Platform-agnostic — the caller creates the
 //! `wgpu::Instance` and `Surface` (from a canvas on the web, a window
 //! natively) and hands them over. This is what lets the same crate run in
-//! headless native tests later (FSD §7).
+//! headless native tests (FSD §7).
 
-use burysu_core::{FbmParams, Heightmap};
-use glam::{Mat4, Vec3};
+mod camera;
+mod noise;
+
+pub use camera::OrbitCamera;
+pub use noise::NoiseGen;
+
+use burysu_core::{Heightmap, NoiseParams};
 
 const GRID_N: u32 = 256;
 const EXTENT: f32 = 2.0;
 const HEIGHT_SCALE: f32 = 0.55;
+pub const DEFAULT_HM_SIZE: u32 = 256;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -22,11 +28,18 @@ pub struct Renderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    pipeline: wgpu::RenderPipeline,
+    fill_pipeline: wgpu::RenderPipeline,
+    wire_pipeline: wgpu::RenderPipeline,
+    bgl: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
     uniform_buf: wgpu::Buffer,
-    index_buf: wgpu::Buffer,
-    index_count: u32,
+    norm_buf: wgpu::Buffer,
+    tri_index_buf: wgpu::Buffer,
+    tri_index_count: u32,
+    wire_index_buf: wgpu::Buffer,
+    wire_index_count: u32,
+    hm_texture: wgpu::Texture,
+    noise: NoiseGen,
     depth_view: wgpu::TextureView,
     aspect: f32,
 }
@@ -75,47 +88,20 @@ impl Renderer {
         };
         surface.configure(&device, &config);
 
-        // --- Heightmap texture (generated CPU-side for M0; GPU compute in M1)
-        let heightmap = Heightmap::generate(GRID_N, &FbmParams::default());
-        let hm_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("heightmap"),
-            size: wgpu::Extent3d {
-                width: GRID_N,
-                height: GRID_N,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R32Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &hm_texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            bytemuck::cast_slice(&heightmap.data),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(GRID_N * 4),
-                rows_per_image: Some(GRID_N),
-            },
-            wgpu::Extent3d {
-                width: GRID_N,
-                height: GRID_N,
-                depth_or_array_layers: 1,
-            },
-        );
-        let hm_view = hm_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let noise = NoiseGen::new(&device, DEFAULT_HM_SIZE);
+        let hm_texture = create_hm_texture(&device, DEFAULT_HM_SIZE);
 
         // --- Uniforms + bind group
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("uniforms"),
             size: std::mem::size_of::<Uniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // (min, max, hm_size, pad) — see terrain.wgsl `Norm`.
+        let norm_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("norm"),
+            size: 16,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -143,47 +129,26 @@ impl Renderer {
                     },
                     count: None,
                 },
-            ],
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("terrain bg"),
-            layout: &bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&hm_view),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
             ],
         });
+        let bind_group = make_bind_group(&device, &bgl, &uniform_buf, &norm_buf, &hm_texture);
 
-        // --- Grid index buffer (vertices are synthesized from vertex_index)
-        let mut indices: Vec<u32> = Vec::with_capacity(((GRID_N - 1) * (GRID_N - 1) * 6) as usize);
-        for z in 0..GRID_N - 1 {
-            for x in 0..GRID_N - 1 {
-                let i = z * GRID_N + x;
-                indices.extend_from_slice(&[
-                    i,
-                    i + GRID_N,
-                    i + 1,
-                    i + 1,
-                    i + GRID_N,
-                    i + GRID_N + 1,
-                ]);
-            }
-        }
-        let index_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("grid indices"),
-            size: (indices.len() * 4) as u64,
-            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        queue.write_buffer(&index_buf, 0, bytemuck::cast_slice(&indices));
+        // --- Index buffers (vertices are synthesized from vertex_index)
+        let (tri, wire) = grid_indices(GRID_N);
+        let tri_index_buf = make_index_buf(&device, &queue, "grid tris", &tri);
+        let wire_index_buf = make_index_buf(&device, &queue, "grid wires", &wire);
 
-        // --- Pipeline
+        // --- Pipelines
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("terrain"),
             source: wgpu::ShaderSource::Wgsl(include_str!("terrain.wgsl").into()),
@@ -193,70 +158,180 @@ impl Renderer {
             bind_group_layouts: &[&bgl],
             push_constant_ranges: &[],
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("terrain pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth24Plus,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::Less,
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+        let make_pipeline = |fs: &str, topology| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(fs),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth24Plus,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::Less,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let fill_pipeline = make_pipeline("fs_main", wgpu::PrimitiveTopology::TriangleList);
+        let wire_pipeline = make_pipeline("fs_wire", wgpu::PrimitiveTopology::LineList);
 
         let depth_view = create_depth(&device, width, height);
 
-        Ok(Self {
+        let mut renderer = Self {
             surface,
             device,
             queue,
-            pipeline,
+            fill_pipeline,
+            wire_pipeline,
+            bgl,
             bind_group,
             uniform_buf,
-            index_buf,
-            index_count: indices.len() as u32,
+            norm_buf,
+            tri_index_buf,
+            tri_index_count: tri.len() as u32,
+            wire_index_buf,
+            wire_index_count: wire.len() as u32,
+            hm_texture,
+            noise,
             depth_view,
             aspect: width as f32 / height as f32,
-        })
+        };
+        renderer.regenerate(&NoiseParams::default(), DEFAULT_HM_SIZE);
+        Ok(renderer)
     }
 
-    /// Render one frame. `t` is seconds since start; the camera slowly orbits.
-    pub fn render(&mut self, t: f32) -> Result<(), wgpu::SurfaceError> {
-        let angle = t * 0.15;
-        let eye = Vec3::new(
-            angle.sin() * EXTENT * 1.15,
-            EXTENT * 0.55,
-            angle.cos() * EXTENT * 1.15,
+    pub fn heightmap_size(&self) -> u32 {
+        self.noise.size()
+    }
+
+    /// Generate a fresh heightmap on the GPU (CPU for diamond-square) and
+    /// hand it to the render pipeline. Cheap enough to call per keystroke.
+    pub fn regenerate(&mut self, params: &NoiseParams, size: u32) {
+        self.resize_heightmap(size);
+        self.noise.generate(&self.device, &self.queue, params);
+        self.sync_to_texture();
+    }
+
+    /// Replace the heightmap with imported data (PNG import).
+    /// Size must be a power of two in [64, 2048] — 2048 keeps us under the
+    /// Pi compat-mode texture limit with headroom (pi5-findings.md).
+    pub fn import_heightmap(&mut self, hm: &Heightmap) -> Result<(), String> {
+        if !hm.size.is_power_of_two() || !(64..=2048).contains(&hm.size) {
+            return Err(format!(
+                "heightmap size must be a power of two in [64, 2048], got {}",
+                hm.size
+            ));
+        }
+        self.resize_heightmap(hm.size);
+        self.noise
+            .upload(&self.device, &self.queue, bytemuck::cast_slice(&hm.data));
+        self.sync_to_texture();
+        Ok(())
+    }
+
+    /// Read the current heightmap back (PNG export). Normalized to [0,1].
+    /// Owned future — safe to await after dropping any `RefCell` borrow.
+    pub fn export_heightmap(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Heightmap, String>> + 'static {
+        let size = self.noise.size();
+        let raw = self.noise.read_back(&self.device, &self.queue);
+        async move { Ok(Heightmap::from_raw(size, raw.await?)) }
+    }
+
+    /// Resolves when all GPU work submitted so far has completed — used to
+    /// time generation (NFR-4 checkpoint on the Pi). Owned future.
+    pub fn wait_idle(&self) -> impl std::future::Future<Output = ()> + 'static {
+        self.noise.fence(&self.device, &self.queue)
+    }
+
+    fn resize_heightmap(&mut self, size: u32) {
+        if size != self.noise.size() {
+            self.noise.resize(&self.device, size);
+            self.hm_texture = create_hm_texture(&self.device, size);
+            self.bind_group = make_bind_group(
+                &self.device,
+                &self.bgl,
+                &self.uniform_buf,
+                &self.norm_buf,
+                &self.hm_texture,
+            );
+        }
+        // norm.z = heightmap texel size (min/max land via buffer copy below).
+        self.queue.write_buffer(
+            &self.norm_buf,
+            8,
+            bytemuck::cast_slice(&[size as f32, 0.0f32]),
         );
-        let view = Mat4::look_at_rh(eye, Vec3::new(0.0, 0.15, 0.0), Vec3::Y);
-        let proj = Mat4::perspective_rh(50f32.to_radians(), self.aspect, 0.05, 50.0);
+    }
+
+    /// Copy the freshly generated heights + min/max into what the render
+    /// pipeline reads. GPU-to-GPU only; no readback.
+    fn sync_to_texture(&mut self) {
+        let size = self.noise.size();
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("sync"),
+            });
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: self.noise.heights_buf(),
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(size * 4),
+                    rows_per_image: Some(size),
+                },
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.hm_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+        );
+        // Global (min, max) pair → norm uniform (x, y).
+        encoder.copy_buffer_to_buffer(self.noise.minmax_buf(), 0, &self.norm_buf, 0, 8);
+        self.queue.submit(Some(encoder.finish()));
+    }
+
+    /// Render one frame. `t` is seconds since start (drives the sun only).
+    pub fn render(
+        &mut self,
+        camera: &OrbitCamera,
+        t: f32,
+        wireframe: bool,
+    ) -> Result<(), wgpu::SurfaceError> {
         let uniforms = Uniforms {
-            mvp: (proj * view).to_cols_array_2d(),
+            mvp: camera.view_proj(self.aspect).to_cols_array_2d(),
             sun_dir: [0.55, 0.65, 0.3, 0.0],
             params: [GRID_N as f32, EXTENT, HEIGHT_SCALE, t],
         };
@@ -297,15 +372,103 @@ impl Renderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..self.index_count, 0, 0..1);
+            if wireframe {
+                pass.set_pipeline(&self.wire_pipeline);
+                pass.set_index_buffer(self.wire_index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.wire_index_count, 0, 0..1);
+            } else {
+                pass.set_pipeline(&self.fill_pipeline);
+                pass.set_index_buffer(self.tri_index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.tri_index_count, 0, 0..1);
+            }
         }
         self.queue.submit(Some(encoder.finish()));
         frame.present();
         Ok(())
     }
+}
+
+/// Triangle-list and line-list index sets for an n×n vertex grid.
+fn grid_indices(n: u32) -> (Vec<u32>, Vec<u32>) {
+    let mut tri = Vec::with_capacity(((n - 1) * (n - 1) * 6) as usize);
+    let mut wire = Vec::with_capacity((n * (n - 1) * 4) as usize);
+    for z in 0..n {
+        for x in 0..n {
+            let i = z * n + x;
+            if x + 1 < n {
+                wire.extend_from_slice(&[i, i + 1]);
+            }
+            if z + 1 < n {
+                wire.extend_from_slice(&[i, i + n]);
+            }
+            if x + 1 < n && z + 1 < n {
+                tri.extend_from_slice(&[i, i + n, i + 1, i + 1, i + n, i + n + 1]);
+            }
+        }
+    }
+    (tri, wire)
+}
+
+fn make_index_buf(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    indices: &[u32],
+) -> wgpu::Buffer {
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: (indices.len() * 4) as u64,
+        usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&buf, 0, bytemuck::cast_slice(indices));
+    buf
+}
+
+fn create_hm_texture(device: &wgpu::Device, size: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("heightmap"),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn make_bind_group(
+    device: &wgpu::Device,
+    bgl: &wgpu::BindGroupLayout,
+    uniform_buf: &wgpu::Buffer,
+    norm_buf: &wgpu::Buffer,
+    hm_texture: &wgpu::Texture,
+) -> wgpu::BindGroup {
+    let hm_view = hm_texture.create_view(&wgpu::TextureViewDescriptor::default());
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("terrain bg"),
+        layout: bgl,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&hm_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: norm_buf.as_entire_binding(),
+            },
+        ],
+    })
 }
 
 fn create_depth(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {

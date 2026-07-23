@@ -4,3 +4,6 @@ description = "Scene model, terrain generation, commands (no GPU dependencies)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+png = "0.17"

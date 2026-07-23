@@ -1,5 +1,8 @@
-// M0 "hello terrain": grid displaced by a heightmap texture in the vertex
-// shader (no CPU remeshing — FSD §6.1), sun lambert + height/slope color ramp.
+// Terrain preview: grid displaced by a heightmap texture in the vertex
+// shader (no CPU remeshing — FSD §6.1), sun lambert + height/slope color
+// ramp. The heightmap holds raw generator output; normalization to [0,1]
+// happens here using the GPU-reduced (min, max) in `norm`, so regenerating
+// terrain never round-trips through the CPU.
 
 struct Uniforms {
     mvp: mat4x4<f32>,
@@ -8,8 +11,16 @@ struct Uniforms {
     params: vec4<f32>,
 };
 
+// x: height min, y: height max, z: heightmap texel size, w: unused.
+// Written by copy_buffer_to_buffer from the reduction output (x, y) and by
+// the CPU on resize (z) — deliberately not rewritten per frame.
+struct Norm {
+    v: vec4<f32>,
+};
+
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var heightmap: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> norm: Norm;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -17,9 +28,14 @@ struct VsOut {
     @location(1) height: f32,
 };
 
+// x/z are in grid-vertex coordinates; the heightmap may be higher-res.
 fn height_at(x: i32, z: i32) -> f32 {
     let n = i32(u.params.x);
-    return textureLoad(heightmap, vec2<i32>(clamp(x, 0, n - 1), clamp(z, 0, n - 1)), 0).r;
+    let hm = i32(norm.v.z);
+    let cx = clamp(x, 0, n - 1) * (hm - 1) / (n - 1);
+    let cz = clamp(z, 0, n - 1) * (hm - 1) / (n - 1);
+    let raw = textureLoad(heightmap, vec2<i32>(cx, cz), 0).r;
+    return (raw - norm.v.x) / max(norm.v.y - norm.v.x, 1e-6);
 }
 
 @vertex
@@ -62,4 +78,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let ambient = 0.25;
     let lit = albedo * (ambient + (1.0 - ambient) * ndl);
     return vec4<f32>(lit, 1.0);
+}
+
+// Wireframe preview (classic Bryce nav view) — same displacement, flat color.
+@fragment
+fn fs_wire(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.53, 0.75, 0.82, 1.0);
 }

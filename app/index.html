@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>burysu — hello terrain (M0)</title>
+  <title>burysu — terrain lab (M1)</title>
   <style>
     :root { color-scheme: dark; }
     body {
@@ -22,11 +22,18 @@
   </style>
 </head>
 <body>
-  <h3>burysu — hello terrain (M0)</h3>
+  <h3>burysu — terrain lab (M1)</h3>
   <canvas id="viewport" width="1280" height="720"></canvas>
   <div id="hud">
     <span id="fps">—</span>
     <span id="adapter">detecting GPU…</span>
+    <span id="status"></span>
+  </div>
+  <div id="hud">
+    <span>drag orbit · wheel zoom · <b>1</b>-<b>4</b> style · <b>r</b> reseed · <b>g</b> 256/512 · <b>w</b> wireframe</span>
+    <button id="export">export PNG</button>
+    <label for="import" style="cursor:pointer;text-decoration:underline">import PNG</label>
+    <input type="file" id="import" accept="image/png" style="display:none" />
   </div>
   <div id="error"></div>
   <details>

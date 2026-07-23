@@ -10,3 +10,7 @@ burysu-core = { workspace = true }
 wgpu = { workspace = true }
 glam = { workspace = true }
 bytemuck = { workspace = true }
+futures-channel = "0.3"
+
+[dev-dependencies]
+pollster = "0.4"
