@@ -41,6 +41,16 @@ chrome --use-angle=gles --enable-unsafe-webgpu --use-webgpu-adapter=opengles \
   'http://<host>:8080/?compat=1&present=readback'
 ```
 
+The journey in five frames (all captured from the Pi's monitor via scrot):
+
+| | |
+|---|---|
+| ![blank canvas](img/m1-blank-canvas.jpg) | **The white void** — 60 fps HUD, zero errors, zero pixels: Linux-GLES Chromium can't composite WebGPU canvases |
+| ![first light](img/m1-readback-first-light.jpg) | **First light** — readback fallback delivers the clear color; the V3D draw still produces nothing |
+| ![SwiftShader terrain](img/m1-terrain-swiftshader.jpg) | **First terrain** — app + fallback proven on SwiftShader (12 fps) |
+| ![V3D terrain](img/m1-terrain-v3d.jpg) | **V3D hardware** — 30 fps after the uniform-layout workarounds below |
+| ![wireframe](img/m1-wireframe-v3d.jpg) | **Wireframe nav view** on V3D |
+
 ### V3D driver bugs found (and the layout rules that dodge them)
 
 Isolated with the self-checking WebGPU bisect in `app/diag.html` (t1–t30) —
