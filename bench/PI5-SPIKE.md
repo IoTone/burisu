@@ -1,5 +1,12 @@
 # Pi 5 Spike — M0 checklist
 
+> **Executed 2026-07-23 — results in [docs/pi5-findings.md](../docs/pi5-findings.md).**
+> Short version: hardware WebGPU works only via **compatibility mode** (upstream
+> Chromium + `--use-angle=gles --enable-unsafe-webgpu --use-webgpu-adapter=opengles
+> --enable-features=WebGPUCompatibilityMode`, page opened with `?compat=1`);
+> the §2 flags below are insufficient on distro Chromium (Dawn rejects V3DV,
+> no bundled SwiftShader, no GLES backend). 60 fps vsync-capped at 720p.
+
 Goal (IMPLEMENTATION.md M0): run "hello terrain" on a real Raspberry Pi 5
 (4GB) under Chromium + V3DV Vulkan, record what works, and confirm or amend
 the FSD §5 budgets **before** anything is built on top of them. Findings go in

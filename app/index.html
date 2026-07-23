@@ -44,19 +44,50 @@
            "Chromium: chrome://flags → 'Unsafe WebGPU' + Vulkan; see bench/PI5-SPIKE.md.");
     } else {
       try {
-        const adapter = await navigator.gpu.requestAdapter();
-        if (!adapter) throw new Error("requestAdapter() returned null");
+        // Probe both feature levels and log what each returns — on GPUs whose
+        // Vulkan driver misses Dawn's baseline (Pi 5 V3DV) the only hardware
+        // adapter may be a compatibility-mode GLES one.
+        const probe = async (opts, tag) => {
+          const a = await navigator.gpu.requestAdapter(opts).catch(() => null);
+          const i = a?.info ?? {};
+          console.log(`bench-probe ${tag}: ${a ? `vendor=${i.vendor} arch=${i.architecture} desc=${i.description}` +
+            ` tex2d=${a.limits.maxTextureDimension2D} bufsz=${a.limits.maxBufferSize}` +
+            ` wg=${a.limits.maxComputeWorkgroupSizeX} feats=${[...a.features].length}` : "null"}`);
+          return a;
+        };
+        // ?compat=1 forces every requestAdapter (incl. wgpu's inside the WASM
+        // module) to compatibility mode — the only possible hardware level on
+        // GPUs whose Vulkan driver misses Dawn's core baseline (Pi 5 V3DV).
+        if (new URLSearchParams(location.search).has("compat")) {
+          const orig = navigator.gpu.requestAdapter.bind(navigator.gpu);
+          navigator.gpu.requestAdapter = (o = {}) => orig({ ...o, featureLevel: "compatibility" });
+          console.log("bench-mode: forcing featureLevel=compatibility");
+        }
+        const compat = await probe({ featureLevel: "compatibility" }, "compat");
+        let adapter = await probe(undefined, "core");
+        let level = "core";
+        if (!adapter && compat) { adapter = compat; level = "compatibility"; }
+        if (!adapter) throw new Error("requestAdapter() returned null (core and compatibility)");
         const info = adapter.info ?? {};
         document.getElementById("adapter").textContent =
-          `${info.vendor ?? "?"} · ${info.architecture ?? info.device ?? "?"} · ${info.description ?? ""}`;
+          `${info.vendor ?? "?"} · ${info.architecture ?? info.device ?? "?"} · ${info.description ?? ""} · ${level}`;
+        console.log(`bench-adapter: level=${level} vendor=${info.vendor} arch=${info.architecture} desc=${info.description}`);
         const limits = {};
         for (const k in Object.getPrototypeOf(adapter.limits)) limits[k] = adapter.limits[k];
         document.getElementById("limits").textContent =
           JSON.stringify({ info, features: [...adapter.features], limits }, null, 2);
+        console.log("bench-limits: " + JSON.stringify({ level, features: [...adapter.features], limits }));
 
         const { default: init, run } = await import("./pkg/burysu.js");
         await init();
         await run("viewport");
+
+        // Echo HUD readings to the console so headless/SSH spike runs
+        // (bench/PI5-SPIKE.md) can collect them from the browser log.
+        setInterval(() => {
+          console.log(`bench: ${document.getElementById("fps").textContent}` +
+                      ` | ${document.getElementById("adapter").textContent}`);
+        }, 5000);
       } catch (e) {
         show(`Failed to start: ${e.message ?? e}`);
       }

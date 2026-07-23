@@ -1,0 +1,113 @@
+# Pi 5 Findings (M0 spike) — 2026-07-23
+
+- Hardware: Raspberry Pi 5 Model B Rev 1.0, **8 GB** RAM (note: FSD budgets
+  target the 4 GB model; memory numbers below are informative, not the gate),
+  SD card 4 GB, cooling not verified (no throttling observed).
+- OS / kernel: DietPi (Debian 13 trixie), 6.18.33+rpt-rpi-2712
+- Mesa: 26.1.2-1~bpo13+1 (trixie-backports; behavior identical on 25.0.7 rpt)
+- Browsers tested: distro Chromium 146.0.7680.153 (Debian/RPi build) — **fails**;
+  upstream Chromium 151.0.7922.34 (Playwright build, linux-arm64) — **works**
+- vulkaninfo summary: `V3D 7.1.7.0`, driverName `V3DV Mesa`
+- WebGPU adapter: V3D hardware via **compatibility mode (GLES backend)**;
+  adapter info fields are blank, identified by limits fingerprint
+  (`maxTextureDimension2D=4096` = V3D; SwiftShader reports 8192)
+- fps @1280×720: **60 fps (16.7 ms/frame), vsync-capped**, sustained 3 min,
+  0 render errors; temp 47.2 → 50.5 °C, `throttled=0x0`
+- First frame: ~260 ms after page JS start (~82 ms after adapter acquired)
+- Memory: system used 1322 → 1862 MB with browser+app running (browser binary
+  itself lived in tmpfs for this test, which inflates the delta)
+- Verdict vs FSD §5 budgets: **confirmed — proceed to M1**, with the
+  compatibility-mode amendments below.
+
+## The one-sentence result
+
+Hardware-accelerated WebGPU works on Pi 5 today, but only through Chromium's
+**WebGPU compatibility mode** (Dawn on OpenGL ES over the mature V3D GLES 3.1
+driver) in an **upstream-configured Chromium** — the core Vulkan path and the
+distro browser are both dead ends for now.
+
+## Why core WebGPU fails (and will keep failing for a while)
+
+Dawn's Vulkan backend hard-requires `shaderUniformBufferArrayDynamicIndexing`
+and `shaderSampledImageArrayDynamicIndexing`
+(`dawn/native/vulkan/PhysicalDeviceVk.cpp`). V3DV reports all four
+`shader*ArrayDynamicIndexing` features as `false`, on both Mesa 25.0.7 and
+26.1.2 — a driver/hardware gap, not a version lag. Result: the V3D Vulkan
+adapter is rejected at enumeration, regardless of flags.
+
+The distro Chromium (146, Debian/RPi packaging) fails harder: Vulkan rejected
+as above, SwiftShader not bundled (stripped by packaging), GLES backend
+unavailable → `requestAdapter()` returns null for every configuration we
+tried, including `--use-webgpu-adapter=swiftshader`.
+
+## The working recipe
+
+```sh
+# upstream chromium (Playwright CDN publishes linux-arm64 zips, ~200 MB)
+curl -L -o cr.zip https://cdn.playwright.dev/builds/chromium/1234/chromium-linux-arm64.zip
+unzip cr.zip
+chrome-linux/chrome \
+  --use-angle=gles \
+  --enable-unsafe-webgpu \
+  --use-webgpu-adapter=opengles \
+  --enable-features=WebGPUCompatibilityMode \
+  'http://<host>:8080/?compat=1'
+```
+
+All four pieces are required:
+
+| Piece | Why |
+|---|---|
+| upstream build | distro build lacks the Dawn GLES backend and SwiftShader |
+| `--use-angle=gles` | Pi has no desktop GL; without it the GPU process fails `eglInitialize` and everything lands on software paths |
+| `--use-webgpu-adapter=opengles` + `WebGPUCompatibilityMode` | expose the GLES-backed compat adapter |
+| `?compat=1` (app-side shim) | wgpu requests a core adapter by default; the shim forces `featureLevel: "compatibility"` in `requestAdapter()`. Track wgpu upstream compat-mode support to remove it. |
+
+SwiftShader control run (software floor): 17–19 fps at 720p in one
+configuration, vsync-capped 60 fps in another — usable as a fallback but not
+as the product experience.
+
+## Compat adapter limits that constrain the design
+
+Features (6): `float32-blendable`, `texture-compression-astc`,
+`texture-compression-etc2`, `texture-compression-astc-sliced-3d`,
+`texture-component-swizzle`, `dual-source-blending`.
+
+Key limits (full JSON in the page's "Adapter limits" expander):
+
+| Limit | Value | Consequence |
+|---|---|---|
+| maxTextureDimension2D | 4096 | heightmaps/render targets cap at 4096² on Pi |
+| maxUniformBufferBindingSize | 64 KB | fine for our uniform layout |
+| maxStorageBufferBindingSize | 128 MB | bounds compute scratch buffers |
+| maxComputeWorkgroupSizeX/Y | 256 | M1 noise kernels: use ≤16×16 workgroups |
+| maxComputeInvocationsPerWorkgroup | 256 | same |
+| **maxStorageBuffersInVertexStage** | **0** | no storage buffers in vertex shaders — heightmap-as-texture displacement (current design) is the right pattern; storage textures in vertex are OK (8) |
+| maxStorageBuffersInFragmentStage | 4 | note for the progressive renderer |
+| maxBufferSize | 2 GB | non-issue |
+
+Compatibility mode also carries API restrictions beyond limits (e.g. around
+texture view aliasing and cube arrays); M1+ WGSL should be written
+compat-clean and CI-validated against these limits.
+
+## Amendments adopted into FSD §5 / §9
+
+1. Pi tier targets **WebGPU compatibility mode**; all shipped shaders must be
+   compat-compatible. Desktop tiers may use core features behind capability
+   checks.
+2. Pi deployment requires an upstream-configured Chromium until either V3DV
+   implements `shader*ArrayDynamicIndexing` (→ core path) or distro Chromium
+   ships the Dawn GLES backend + compat mode. Revisit each Mesa/Chromium
+   release.
+3. `requestAdapter` fallback ladder in the app: core → compatibility →
+   SwiftShader (with a visible "software rendering" notice).
+
+## Environment notes for reproduction
+
+- `dietpi` user must be in `render` + `video` groups (was not by default —
+  without it V3DV silently disappears and only llvmpipe enumerates).
+- `mesa-vulkan-drivers` was not installed by default on DietPi.
+- lightdm autologin was enabled for the spike
+  (`/etc/lightdm/lightdm.conf.d/50-burysu-autologin.conf`).
+- Upstream Chromium was unpacked to tmpfs (`/dev/shm/burysu-cr`) because the
+  4 GB SD card has no room; it evaporates on reboot.

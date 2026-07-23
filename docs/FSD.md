@@ -45,7 +45,7 @@ generators, import of external 3D model formats, multi-user collaboration.
 | Tier | Environment | Expectation |
 |---|---|---|
 | Tier 1 | Chrome/Edge/Chromium 121+ on desktop (Windows, macOS, Linux) | Full support |
-| Tier 1 | Chromium on Raspberry Pi 5, 4GB, Vulkan (V3DV) enabled | Full support at reduced defaults |
+| Tier 1 | Upstream-configured Chromium on Raspberry Pi 5, 4GB, WebGPU compatibility mode (GLES) | Full support at reduced defaults; see [pi5-findings.md](pi5-findings.md) — distro Chromium currently has no working WebGPU backend |
 | Tier 2 | Firefox and Safari releases with WebGPU enabled | Best effort; tracked in CI |
 | Unsupported | Browsers without WebGPU | Friendly capability page, no fallback renderer |
 
@@ -227,8 +227,14 @@ Design detail in [ASSISTANT.md](ASSISTANT.md); requirements summarized here.
 ## 5. Non-Functional Requirements
 
 Budgets are measured on the two reference machines: a mid-range x86 laptop and a
-**Raspberry Pi 5 (4GB) running Chromium with V3DV Vulkan** — the Pi is the
-constraining target and gates releases.
+**Raspberry Pi 5 (4GB) running Chromium with WebGPU compatibility mode (Dawn on
+the V3D GLES driver)** — the Pi is the constraining target and gates releases.
+The M0 spike ([pi5-findings.md](pi5-findings.md)) showed the core Vulkan path is
+blocked (V3DV lacks Dawn's `shader*ArrayDynamicIndexing` baseline) while compat
+mode sustains vsync-capped 60 fps; therefore all shipped shaders must be
+compat-clean (notably: no storage buffers in vertex shaders, 4096² texture cap,
+≤256 compute invocations/workgroup), and the app requests adapters core →
+compatibility → SwiftShader (with a visible software-rendering notice).
 
 | ID | Requirement | Target (Pi 5) |
 |---|---|---|
@@ -312,7 +318,7 @@ freezes the schema.
 
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
-| WebGPU on Pi 5 (V3DV) immature: missing limits, driver bugs | High | High | Spike in M0 on real hardware before committing budgets; maintain a device-quirk table; reduced-tier defaults |
+| WebGPU on Pi 5 (V3DV) immature: missing limits, driver bugs | High | High | **Realized in M0** ([pi5-findings.md](pi5-findings.md)): Dawn rejects V3DV (missing `shader*ArrayDynamicIndexing`); mitigated via compat mode (GLES), which hits 60 fps. Residual risk: dependence on upstream Chromium builds and wgpu compat-mode support; track V3DV and distro Chromium each release |
 | Progressive tracer too slow on Pi 5 | Medium | High | Tile sizing, resolution caps, half-res + upscale option; preview renderer is always available as "draft export" |
 | Firefox/Safari WebGPU gaps (limits, WGSL features) | Medium | Medium | Restrict to core WGSL, no optional features; Tier-2 CI catches regressions |
 | 4 GB RAM: browser + WASM + GPU shared memory on Pi | Medium | High | Hard ceilings (NFR-7/8), tile-based undo, 16-bit heightmaps, no full-scene CPU copies |
