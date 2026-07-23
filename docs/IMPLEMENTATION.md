@@ -1,0 +1,134 @@
+# burysu — Implementation Roadmap
+
+Version 0.2 — Draft for review
+Companion documents: [FSD](FSD.md), [UX Plan](UX.md), [Assistant Design](ASSISTANT.md)
+
+## 1. Stack Decision
+
+**Rust → WASM (`wasm32-unknown-unknown`) + `wgpu` + `wasm-bindgen` for the engine;
+TypeScript + Svelte + Vite for the UI shell.**
+
+Why Rust/wgpu over the alternatives:
+
+- `wgpu` is the most mature WebGPU abstraction that also runs **natively** — the
+  same engine crate runs headless on desktop for shader golden-tests and fast
+  iteration without a browser in the loop.
+- C++/Emscripten + Dawn works but tooling friction (bindings, debugging, build
+  times) is higher for a greenfield project.
+- Pure TypeScript + raw WebGPU would satisfy the renderer, but the README commits
+  to WASM, and CPU-side work (scene model, serialization, undo, picking,
+  deterministic noise) benefits from Rust's performance and testability.
+
+Why Svelte for UI: compiles away its framework, smallest runtime cost of the
+mainstream options — relevant to the 4GB Pi 5 target and the ≤6MB payload budget
+(FSD NFR-2). The UI talks to the engine only through the command/event API
+(FSD §6.3), so this choice is reversible.
+
+## 2. Repository Layout (target)
+
+```
+burysu/
+├── crates/
+│   ├── burysu-core/      # scene model, commands, undo, serialization (no GPU deps)
+│   ├── burysu-gpu/       # wgpu renderer, WGSL shaders, terrain/erosion kernels
+│   ├── burysu-muse/      # Scene Intent DSL schema + Tier-0 parser + DSL→command compiler
+│   └── burysu-wasm/      # wasm-bindgen boundary, JS API surface
+├── app/                  # Svelte + TS UI shell, Vite config
+├── assets/               # presets (materials, skies, terrains), icons, font subset
+├── tests/
+│   ├── golden/           # committed reference images for shader/render tests
+│   └── e2e/              # Playwright suites
+├── bench/                # perf suite + Pi 5 release checklist scripts
+└── docs/                 # FSD.md, UX.md, this file, ADRs
+```
+
+## 3. Milestones
+
+Each milestone ends **demoable in a browser** and green in CI. The Pi 5 is
+involved from M0, not saved for the end — it is the risk, so it goes first.
+
+### M0 — Foundation & Pi 5 spike (de-risk)
+- Toolchain: workspace scaffolding, wasm-pack + Vite build, CI (fmt, clippy,
+  tests, wasm build, size check against NFR-2).
+- "Hello terrain": wgpu clear + a hardcoded displaced grid rendering in Chrome.
+- **Pi 5 spike**: run it on real hardware (Chromium + V3DV), record adapter
+  limits, fps, and quirks → publish `docs/pi5-findings.md`. This report can
+  revise the FSD budgets before anything is built on top of them.
+- Exit: triangle-to-terrain on both reference machines; budgets confirmed or amended.
+
+### M1 — Terrain core
+- Noise kernels (fBm, ridged, billow, diamond-square) as WGSL compute with CPU
+  reference implementations for determinism tests.
+- Heightmap texture pipeline, grid mesh + vertex displacement, orbit camera, sun
+  lambert shading, wireframe toggle.
+- Heightmap PNG import/export.
+- Exit: seeded terrain generation < 1 s at 512² on Pi 5 (NFR-4 checkpoint).
+
+### M2 — Document model & command API
+- Scene graph, all v1.0 object types, transforms, picking.
+- Command/event/query API frozen (FSD §6.3); undo/redo with tile-based terrain
+  snapshots; `.burysu` serialization + round-trip property tests.
+- Minimal debug UI (imgui-style throwaway) to drive it — real UI waits for M4.
+- Exit: scripted Playwright test builds a scene via API, saves, reloads, compares.
+
+### M3 — Sky, materials, preview renderer complete
+- Analytic sky model + fog + 2D cloud layer in the preview pipeline; shadow map.
+- Procedural material system (altitude/slope/orientation, 4 layers) in preview.
+- Erosion kernels (thermal, hydraulic) + brush compute path.
+- Exit: preview parity checklist vs FSD §4.1–4.4; 30 fps default scene on Pi 5.
+
+### M4 — Workspace UI
+- Svelte shell: top palettes, preset rail, nano preview, bottom bar, gizmos,
+  shortcut system, toasts, capability page (UX §4, §7, §8).
+- Terrain / Sky / Material Labs per UX §5.
+- Autosave + OPFS persistence, crash recovery.
+- Exit: UX validation round 1 (hallway test, UX §10); full flow 6.2 works.
+
+### M-AI — Muse assistant & flyby (after M4)
+- Scene Intent DSL schema + surface syntax + DSL→command compiler + preset
+  bundles ("mountains", "lake", "moonscape", …) in `burysu-muse`.
+- REPL console with UI-action echo and `.muse` script save/replay (FR-AST-8);
+  replayed scripts double as deterministic scene-construction tests.
+- Tier 0 rule-based parser; golden utterance suite (~100 phrases) in CI.
+- Muse prompt bar UI, plan card, provenance caption (UX §5.4).
+- Tier 2 (OpenAI-compatible endpoint) and Tier 3 (Anthropic API,
+  `claude-haiku-4-5`, structured outputs) providers behind the shared
+  `MuseProvider` interface; Settings ▸ Assistant panel.
+- Tier 1 (wllama in-browser model) behind an experimental flag — promoted only
+  if it passes the accuracy/latency gates in ASSISTANT.md §8.
+- Flyby: spline camera paths, semantic path generators, viewport playback,
+  WebCodecs 720p30 export.
+- Exit: the three headline phrases work end-to-end on Tier 0 alone, offline,
+  on the Pi 5; flyby export ≥ 1× real time at 720p30 on the Pi 5 (NFR-11).
+
+### M5 — Final renderer
+- Progressive tracer: heightfield ray-march + analytic primitives, shadows,
+  reflection/refraction, sky lighting; tile-based dispatch; pause/resume/cancel;
+  PNG/JPEG export; nano preview switches from raster-approx to true low-spp trace.
+- Exit: NFR-6 (first coherent 720p image ≤ 10 s on Pi 5); golden-image suite green.
+
+### M6 — Hardening & 1.0
+- Device-tier defaults, GPU-loss recovery, OOM guards, PWA/offline, high-contrast
+  theme, reduced-motion, ARIA pass.
+- Preset content pass: 24 materials, 12 skies, starter terrains.
+- Pi 5 release checklist run (full NFR table), perf fixes, docs, tagged v1.0.
+
+## 4. Post-1.0 Wishlist (explicitly deferred)
+
+Full keyframe animation and path-traced video (preview-quality camera flybys
+ship in v1.0 — see M-AI), STT/voice input providers for the Muse (the pipeline
+accepts transcripts from day one — FR-AST-9), Tier-1 on-by-default, a native
+companion build hosting the REPL on the Poplog VM
+([truedat101/poplog](https://github.com/truedat101/poplog) — see ASSISTANT.md
+§3), vegetation/rock scatter, image-texture materials,
+heightmap-from-DEM import, multiple cameras, network render farm, WebGL fallback
+(only if WebGPU reach stays poor), Boolean/meta-object modeling (Bryce's
+lattice/boolean tricks).
+
+## 5. Working Agreements
+
+- Every architectural decision that changes an FSD section gets a short ADR in
+  `docs/adr/`; the FSD is updated in the same PR.
+- The Pi 5 NFR table is the release gate — a feature that can't fit the Pi tier
+  ships behind the device-tier switch or not at all.
+- No merges that grow the compressed payload past NFR-2 without an ADR.
