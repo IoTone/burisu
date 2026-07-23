@@ -231,10 +231,15 @@ Budgets are measured on the two reference machines: a mid-range x86 laptop and a
 the V3D GLES driver)** — the Pi is the constraining target and gates releases.
 The M0 spike ([pi5-findings.md](pi5-findings.md)) showed the core Vulkan path is
 blocked (V3DV lacks Dawn's `shader*ArrayDynamicIndexing` baseline) while compat
-mode sustains vsync-capped 60 fps; therefore all shipped shaders must be
+mode executes GPU work at full speed; therefore all shipped shaders must be
 compat-clean (notably: no storage buffers in vertex shaders, 4096² texture cap,
 ≤256 compute invocations/workgroup), and the app requests adapters core →
 compatibility → SwiftShader (with a visible software-rendering notice).
+**Known gap (M1):** Chromium on Linux-GLES cannot yet composite WebGPU canvas
+swapchains (no EGLImage shared-image backing), so on the Pi the canvas stays
+blank despite correct GPU execution; mitigation is an app-side readback
+presentation fallback (offscreen render → map → 2D-canvas blit) or the pending
+upstream fix — see pi5-findings.md correction.
 
 | ID | Requirement | Target (Pi 5) |
 |---|---|---|

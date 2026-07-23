@@ -21,10 +21,46 @@
 
 ## The one-sentence result
 
-Hardware-accelerated WebGPU works on Pi 5 today, but only through Chromium's
+Hardware-accelerated WebGPU **executes** on Pi 5 today through Chromium's
 **WebGPU compatibility mode** (Dawn on OpenGL ES over the mature V3D GLES 3.1
-driver) in an **upstream-configured Chromium** — the core Vulkan path and the
-distro browser are both dead ends for now.
+driver) in an **upstream-configured Chromium** — but **canvas presentation
+does not**: see the correction below. The core Vulkan path and the distro
+browser are both dead ends for now.
+
+## ⚠ Correction (M1): presentation never worked — canvas stays blank
+
+The fps/console numbers below are real GPU work (compute kernels validate
+against the CPU reference, buffer readbacks return correct data, the render
+pass runs at 60 Hz) but **none of it ever reached the screen**. Every
+configuration tested (compat/V3D, SwiftShader, Vulkan-composite,
+`--disable-gpu-compositing`) leaves the canvas white, with the GPU process
+logging:
+
+```
+Could not find SharedImageBackingFactory with params:
+usage: …|WebgpuRead|WebgpuSwapChainTexture|WebgpuWrite, format: RGBA_8888
+```
+
+Chromium on Linux-GLES has no shared-image backing for WebGPU swapchain
+textures yet (needs EGLImage-backed shared images; discussed in
+[chromium graphics-dev: "Linux and ChromeOS woes: WebGPU/Compat vs
+SharedImage"](https://groups.google.com/a/chromium.org/g/graphics-dev/c/kwV8-rK_AbM)).
+Desktop presentation (including SwiftShader) is unaffected — verified
+rendering + working PNG export there.
+
+Lessons + consequences:
+- **A running rAF loop, 60 fps HUD, and `first frame presented` are not
+  evidence of visible output.** Verification must screenshot actual pixels
+  (scrot + canvas-region pixel check, as now done).
+- Pi visual output needs one of: (a) the upstream Chromium fix landing, or
+  (b) an app-side **readback presentation fallback** — render to an
+  offscreen texture, map to CPU, blit via 2D-canvas `putImageData`
+  (~220 MB/s at 720p60; well within Pi 5 memory bandwidth). Option (b) is
+  the credible near-term path and is a candidate M1.x/M2 work item.
+- Dawn parses WGSL strictly to spec (e.g. mixing `*` and `^` without
+  parentheses is an error) while native naga accepts it — native tests
+  passing does not mean the browser will even compile the shader. A
+  browser-side smoke test belongs in CI eventually (Playwright, FSD §7).
 
 ## Why core WebGPU fails (and will keep failing for a while)
 
