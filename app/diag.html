@@ -1,0 +1,1232 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>burysu — WebGPU draw diagnostics</title></head>
+<body>
+<pre id="out">running…</pre>
+<script type="module">
+// Self-checking WebGPU draw bisect for Dawn-GLES compat (Pi 5). Each test
+// renders offscreen, reads pixels back, and reports the share of non-clear
+// pixels to the console — no swapchain, no screenshots needed.
+const log = (m) => { console.log("diag: " + m); out.append(m + "\n"); };
+
+// Request the COMPAT adapter first — with --use-webgpu-adapter=opengles the
+// core request returns SwiftShader, and testing that instead of V3D is
+// exactly the mistake this comment is here to prevent.
+const adapter = await navigator.gpu.requestAdapter({ featureLevel: "compatibility" })
+  ?? await navigator.gpu.requestAdapter();
+if (!adapter) { log("FAIL no adapter"); throw 0; }
+log(`adapter: tex2d=${adapter.limits.maxTextureDimension2D} (4096=V3D, 8192=SwiftShader)`);
+const device = await adapter.requestDevice();
+device.addEventListener("uncapturederror", (e) => log("UNCAPTURED: " + e.error.message));
+
+const W = 256, H = 256;
+
+async function runTest(name, opts) {
+  const { vs, fs, useIndex, useDepth, bindings, bindGroupLayout } = opts;
+  try {
+    const target = device.createTexture({
+      size: [W, H], format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const module = device.createShaderModule({ code: vs + "\n" + fs });
+    const info = await module.getCompilationInfo();
+    for (const m of info.messages) if (m.type === "error") { log(`${name}: SHADER ${m.message}`); return; }
+
+    const layout = bindGroupLayout
+      ? device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] })
+      : "auto";
+    const pipeline = device.createRenderPipeline({
+      layout,
+      vertex: { module, entryPoint: "vs" },
+      fragment: { module, entryPoint: "fs", targets: [{ format: "rgba8unorm" }] },
+      primitive: { topology: "triangle-list" },
+      ...(useDepth ? { depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" } } : {}),
+    });
+
+    const depth = useDepth ? device.createTexture({
+      size: [W, H], format: "depth24plus", usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    }) : null;
+
+    let indexBuf = null;
+    if (useIndex) {
+      indexBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(indexBuf, 0, new Uint32Array([0, 1, 2, 0]));
+    }
+
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginRenderPass({
+      colorAttachments: [{ view: target.createView(), loadOp: "clear", storeOp: "store",
+        clearValue: { r: 0, g: 0, b: 1, a: 1 } }],
+      ...(useDepth ? { depthStencilAttachment: { view: depth.createView(), depthLoadOp: "clear",
+        depthStoreOp: "discard", depthClearValue: 1.0 } } : {}),
+    });
+    pass.setPipeline(pipeline);
+    if (bindings) pass.setBindGroup(0, bindings(pipeline));
+    if (useIndex) { pass.setIndexBuffer(indexBuf, "uint32"); pass.drawIndexed(3); }
+    else pass.draw(3);
+    pass.end();
+
+    const read = device.createBuffer({ size: W * 4 * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    enc.copyTextureToBuffer({ texture: target }, { buffer: read, bytesPerRow: W * 4 }, [W, H]);
+    device.queue.submit([enc.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const px = new Uint8Array(read.getMappedRange());
+    let red = 0;
+    for (let i = 0; i < px.length; i += 4) if (px[i] > 128 && px[i + 2] < 128) red++;
+    log(`${name}: red_share=${(red / (W * H)).toFixed(2)}`);
+    read.unmap();
+  } catch (e) {
+    log(`${name}: THREW ${e.message ?? e}`);
+  }
+}
+
+const FS_RED = `@fragment fn fs() -> @location(0) vec4f { return vec4f(1,0,0,1); }`;
+const VS_TRI = `@vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
+  var p = array(vec2f(-1,-3), vec2f(3,1), vec2f(-1,1));
+  return vec4f(p[vi], 0.5, 1.0);
+}`;
+
+// t1: plain draw(3), vertex_index big triangle.
+await runTest("t1-draw", { vs: VS_TRI, fs: FS_RED });
+
+// t2: drawIndexed(3) — GLES drawElements + gl_VertexID.
+await runTest("t2-drawIndexed", { vs: VS_TRI, fs: FS_RED, useIndex: true });
+
+// t3: + depth attachment (clear 1.0, less).
+await runTest("t3-depth", { vs: VS_TRI, fs: FS_RED, useIndex: true, useDepth: true });
+
+// t4: vertex stage reads a r32float texture with textureLoad.
+{
+  const bgl = device.createBindGroupLayout({ entries: [{
+    binding: 0, visibility: GPUShaderStage.VERTEX,
+    texture: { sampleType: "unfilterable-float" } }] });
+  const tex = device.createTexture({ size: [4, 4], format: "r32float",
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+  device.queue.writeTexture({ texture: tex }, new Float32Array(16).fill(0.5),
+    { bytesPerRow: 16 }, [4, 4]);
+  const vs = `@group(0) @binding(0) var hm: texture_2d<f32>;
+    @vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
+      var p = array(vec2f(-1,-3), vec2f(3,1), vec2f(-1,1));
+      let h = textureLoad(hm, vec2i(0, 0), 0).r;  // 0.5
+      return vec4f(p[vi], h, 1.0);
+    }`;
+  await runTest("t4-vtxTexture", { vs, fs: FS_RED, useIndex: true, useDepth: true,
+    bindGroupLayout: bgl,
+    bindings: () => device.createBindGroup({ layout: bgl,
+      entries: [{ binding: 0, resource: tex.createView() }] }) });
+}
+
+// t5: + uniform buffer in vertex (mvp-style transform).
+{
+  const bgl = device.createBindGroupLayout({ entries: [{
+    binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] });
+  const ub = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(ub, 0, new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]));
+  const vs = `struct U { m: mat4x4f };
+    @group(0) @binding(0) var<uniform> u: U;
+    @vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
+      var p = array(vec2f(-1,-3), vec2f(3,1), vec2f(-1,1));
+      return u.m * vec4f(p[vi], 0.5, 1.0);
+    }`;
+  await runTest("t5-uniform", { vs, fs: FS_RED, useIndex: true, useDepth: true,
+    bindGroupLayout: bgl,
+    bindings: () => device.createBindGroup({ layout: bgl,
+      entries: [{ binding: 0, resource: { buffer: ub } }] }) });
+}
+
+// t6: compute writes to a storage buffer.
+try {
+  const code = `@group(0) @binding(0) var<storage, read_write> buf: array<f32>;
+    @compute @workgroup_size(16) fn cs(@builtin(global_invocation_id) gid: vec3u) {
+      buf[gid.x] = f32(gid.x) * 2.0;
+    }`;
+  const module = device.createShaderModule({ code });
+  const info = await module.getCompilationInfo();
+  for (const m of info.messages) if (m.type === "error") log("t6: SHADER " + m.message);
+  const pipeline = device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "cs" } });
+  const buf = device.createBuffer({ size: 64 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const bg = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: buf } }] });
+  const enc = device.createCommandEncoder();
+  const pass = enc.beginComputePass();
+  pass.setPipeline(pipeline); pass.setBindGroup(0, bg); pass.dispatchWorkgroups(4); pass.end();
+  const read = device.createBuffer({ size: 64 * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  enc.copyBufferToBuffer(buf, 0, read, 0, 64 * 4);
+  device.queue.submit([enc.finish()]);
+  await read.mapAsync(GPUMapMode.READ);
+  const f = new Float32Array(read.getMappedRange());
+  log(`t6-compute: [${f[0]},${f[1]},${f[63]}] expect [0,2,126]`);
+  read.unmap();
+} catch (e) { log("t6: THREW " + (e.message ?? e)); }
+
+// t7: workgroup-shared reduction with barriers (shape of reduce_pass1).
+try {
+  const code = `@group(0) @binding(0) var<storage, read_write> buf: array<f32>;
+    var<workgroup> sh: array<f32, 64>;
+    @compute @workgroup_size(64) fn cs(@builtin(local_invocation_index) li: u32) {
+      sh[li] = f32(li);
+      workgroupBarrier();
+      var stride = 32u;
+      while (stride > 0u) {
+        if (li < stride) { sh[li] = sh[li] + sh[li + stride]; }
+        workgroupBarrier();
+        stride /= 2u;
+      }
+      if (li == 0u) { buf[0] = sh[0]; }  // expect 2016
+    }`;
+  const module = device.createShaderModule({ code });
+  const info = await module.getCompilationInfo();
+  for (const m of info.messages) if (m.type === "error") log("t7: SHADER " + m.message);
+  const pipeline = device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "cs" } });
+  const buf = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const bg = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: buf } }] });
+  const enc = device.createCommandEncoder();
+  const pass = enc.beginComputePass();
+  pass.setPipeline(pipeline); pass.setBindGroup(0, bg); pass.dispatchWorkgroups(1); pass.end();
+  const read = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  enc.copyBufferToBuffer(buf, 0, read, 0, 16);
+  device.queue.submit([enc.finish()]);
+  await read.mapAsync(GPUMapMode.READ);
+  log(`t7-reduce: ${new Float32Array(read.getMappedRange())[0]} expect 2016`);
+  read.unmap();
+} catch (e) { log("t7: THREW " + (e.message ?? e)); }
+
+// t8: copyBufferToBuffer storage → uniform, read in a draw.
+try {
+  const bgl = device.createBindGroupLayout({ entries: [{
+    binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] });
+  const src = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(src, 0, new Float32Array([0.5, 0, 0, 0]));
+  const ub = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const enc0 = device.createCommandEncoder();
+  enc0.copyBufferToBuffer(src, 0, ub, 0, 8);
+  device.queue.submit([enc0.finish()]);
+  const vs = `struct N { v: vec4f };
+    @group(0) @binding(0) var<uniform> n: N;
+    @vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
+      var p = array(vec2f(-1,-3), vec2f(3,1), vec2f(-1,1));
+      return vec4f(p[vi], n.v.x, 1.0);  // z=0.5 → visible iff copy worked
+    }`;
+  await runTest("t8-copyToUniform", { vs, fs: FS_RED, useIndex: true, useDepth: true,
+    bindGroupLayout: bgl,
+    bindings: () => device.createBindGroup({ layout: bgl,
+      entries: [{ binding: 0, resource: { buffer: ub } }] }) });
+} catch (e) { log("t8: THREW " + (e.message ?? e)); }
+
+// t9: two DEPENDENT dispatches in ONE compute pass (our noise→reduce shape).
+try {
+  const code = `@group(0) @binding(0) var<storage, read_write> a: array<f32>;
+    @group(0) @binding(1) var<storage, read_write> b: array<f32>;
+    @compute @workgroup_size(64) fn fill(@builtin(global_invocation_id) g: vec3u) {
+      a[g.x] = f32(g.x) + 1.0;
+    }
+    @compute @workgroup_size(64) fn sum(@builtin(local_invocation_index) li: u32) {
+      if (li == 0u) {
+        var s = 0.0;
+        for (var i = 0u; i < 64u; i++) { s += a[i]; }
+        b[0] = s;  // expect 2080
+      }
+    }`;
+  const module = device.createShaderModule({ code });
+  const bgl = device.createBindGroupLayout({ entries: [
+    { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+    { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } }] });
+  const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
+  const p1 = device.createComputePipeline({ layout, compute: { module, entryPoint: "fill" } });
+  const p2 = device.createComputePipeline({ layout, compute: { module, entryPoint: "sum" } });
+  const a = device.createBuffer({ size: 64 * 4, usage: GPUBufferUsage.STORAGE });
+  const b = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const bg = device.createBindGroup({ layout: bgl, entries: [
+    { binding: 0, resource: { buffer: a } }, { binding: 1, resource: { buffer: b } }] });
+  const enc = device.createCommandEncoder();
+  const pass = enc.beginComputePass();
+  pass.setBindGroup(0, bg);
+  pass.setPipeline(p1); pass.dispatchWorkgroups(1);
+  pass.setPipeline(p2); pass.dispatchWorkgroups(1);
+  pass.end();
+  const read = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  enc.copyBufferToBuffer(b, 0, read, 0, 16);
+  device.queue.submit([enc.finish()]);
+  await read.mapAsync(GPUMapMode.READ);
+  log(`t9-samePass2dispatch: ${new Float32Array(read.getMappedRange())[0]} expect 2080`);
+  read.unmap();
+} catch (e) { log("t9: THREW " + (e.message ?? e)); }
+
+// t10: copyBufferToTexture into r32float, then vertex textureLoad drives z.
+try {
+  const src = device.createBuffer({ size: 1024, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(src, 0, new Float32Array(256).fill(0.5));
+  const tex = device.createTexture({ size: [4, 4], format: "r32float",
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+  const enc0 = device.createCommandEncoder();
+  enc0.copyBufferToTexture({ buffer: src, bytesPerRow: 256 }, { texture: tex }, [4, 4]);
+  device.queue.submit([enc0.finish()]);
+  const bgl = device.createBindGroupLayout({ entries: [{
+    binding: 0, visibility: GPUShaderStage.VERTEX,
+    texture: { sampleType: "unfilterable-float" } }] });
+  const vs = `@group(0) @binding(0) var hm: texture_2d<f32>;
+    @vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
+      var p = array(vec2f(-1,-3), vec2f(3,1), vec2f(-1,1));
+      return vec4f(p[vi], textureLoad(hm, vec2i(1, 1), 0).r, 1.0);
+    }`;
+  await runTest("t10-copyBufToTex", { vs, fs: FS_RED, useIndex: true, useDepth: true,
+    bindGroupLayout: bgl,
+    bindings: () => device.createBindGroup({ layout: bgl,
+      entries: [{ binding: 0, resource: tex.createView() }] }) });
+} catch (e) { log("t10: THREW " + (e.message ?? e)); }
+
+// t11: exact replica of the burysu terrain draw — same bind group shape
+// (uniform @0 VERTEX|FRAGMENT, r32float texture @1 VERTEX, uniform @2
+// VERTEX), same shader structure, 256² grid drawIndexed with u32 indices.
+async function terrainReplica(name, { gridN = 256, mixedVisibility = true, withTexture = true, noMvp = false, noFn = false }) {
+  try {
+    const bglEntries = [
+      { binding: 0, visibility: mixedVisibility ? (GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT) : GPUShaderStage.VERTEX, buffer: {} },
+    ];
+    if (withTexture) bglEntries.push(
+      { binding: 1, visibility: GPUShaderStage.VERTEX, texture: { sampleType: "unfilterable-float" } });
+    bglEntries.push({ binding: 2, visibility: GPUShaderStage.VERTEX, buffer: {} });
+    const bgl = device.createBindGroupLayout({ entries: bglEntries });
+
+    const code = `
+      struct Uniforms { mvp: mat4x4f, sun_dir: vec4f, params: vec4f };
+      struct Norm { v: vec4f };
+      @group(0) @binding(0) var<uniform> u: Uniforms;
+      ${withTexture ? "@group(0) @binding(1) var heightmap: texture_2d<f32>;" : ""}
+      @group(0) @binding(2) var<uniform> norm: Norm;
+      struct VsOut { @builtin(position) pos: vec4f, @location(0) height: f32 };
+      ${noFn ? "" : `fn height_at(x: i32, z: i32) -> f32 {
+        let n = i32(u.params.x);
+        let hm = i32(norm.v.z);
+        let cx = clamp(x, 0, n - 1) * (hm - 1) / (n - 1);
+        let cz = clamp(z, 0, n - 1) * (hm - 1) / (n - 1);
+        ${withTexture ? "let raw = textureLoad(heightmap, vec2i(cx, cz), 0).r;" : "let raw = 0.5;"}
+        return (raw - norm.v.x) / max(norm.v.y - norm.v.x, 1e-6);
+      }`}
+      @vertex fn vs(@builtin(vertex_index) vi: u32) -> VsOut {
+        let n = u32(u.params.x);
+        let x = i32(vi % n);
+        let z = i32(vi / n);
+        ${noFn
+          ? (withTexture
+            ? "let h = (textureLoad(heightmap, vec2i(x, z), 0).r - norm.v.x) / max(norm.v.y - norm.v.x, 1e-6);"
+            : "let h = 0.5;")
+          : "let h = height_at(x, z);"}
+        let fx = (f32(x) / f32(n - 1u) - 0.5) * u.params.y;
+        let fz = (f32(z) / f32(n - 1u) - 0.5) * u.params.y;
+        var out: VsOut;
+        ${noMvp
+          ? "out.pos = vec4f(fx * 0.5, h * u.params.z * 0.5, fz * 0.5 + 0.2, 1.0);"
+          : "out.pos = u.mvp * vec4f(fx, h * u.params.z, fz, 1.0);"}
+        out.height = h;
+        return out;
+      }
+      @fragment fn fs(in: VsOut) -> @location(0) vec4f {
+        let s = normalize(u.sun_dir.xyz);
+        return vec4f(1.0, s.y * 0.001 + in.height * 0.001, 0.0, 1.0);
+      }`;
+    const module = device.createShaderModule({ code });
+    const info = await module.getCompilationInfo();
+    for (const m of info.messages) if (m.type === "error") { log(`${name}: SHADER ${m.message}`); return; }
+
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
+    const pipeline = device.createRenderPipeline({
+      layout,
+      vertex: { module, entryPoint: "vs" },
+      fragment: { module, entryPoint: "fs", targets: [{ format: "rgba8unorm" }] },
+      primitive: { topology: "triangle-list" },
+      depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
+    });
+
+    // Uniforms: mvp = the same look-at/perspective as the app (approximated
+    // by a simple scale — what matters is it is non-degenerate), params.
+    const ub = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const mvp = new Float32Array([0.5,0,0,0, 0,0.5,0,0, 0,0,0.5,0, 0,0,0.2,1]);
+    const uniforms = new Float32Array(24);
+    uniforms.set(mvp, 0);
+    uniforms.set([0.55, 0.65, 0.3, 0.0], 16);          // sun_dir
+    uniforms.set([gridN, 2.0, 0.55, 0.0], 20);          // params
+    device.queue.writeBuffer(ub, 0, uniforms);
+    const nb = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(nb, 0, new Float32Array([0.0, 1.0, gridN, 0.0]));
+
+    let tex = null;
+    if (withTexture) {
+      tex = device.createTexture({ size: [gridN, gridN], format: "r32float",
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+      const heights = new Float32Array(gridN * gridN);
+      for (let i = 0; i < heights.length; i++) heights[i] = (i % 97) / 97;
+      device.queue.writeTexture({ texture: tex }, heights, { bytesPerRow: gridN * 4 }, [gridN, gridN]);
+    }
+
+    const bgEntries = [{ binding: 0, resource: { buffer: ub } }];
+    if (withTexture) bgEntries.push({ binding: 1, resource: tex.createView() });
+    bgEntries.push({ binding: 2, resource: { buffer: nb } });
+    const bg = device.createBindGroup({ layout: bgl, entries: bgEntries });
+
+    // Grid indices, u32, same construction as the app.
+    const idx = [];
+    for (let z = 0; z < gridN - 1; z++)
+      for (let x = 0; x < gridN - 1; x++) {
+        const i = z * gridN + x;
+        idx.push(i, i + gridN, i + 1, i + 1, i + gridN, i + gridN + 1);
+      }
+    const indices = new Uint32Array(idx);
+    const ib = device.createBuffer({ size: indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(ib, 0, indices);
+
+    const target = device.createTexture({ size: [W, H], format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const depth = device.createTexture({ size: [W, H], format: "depth24plus",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginRenderPass({
+      colorAttachments: [{ view: target.createView(), loadOp: "clear", storeOp: "store",
+        clearValue: { r: 0, g: 0, b: 1, a: 1 } }],
+      depthStencilAttachment: { view: depth.createView(), depthLoadOp: "clear",
+        depthStoreOp: "discard", depthClearValue: 1.0 },
+    });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bg);
+    pass.setIndexBuffer(ib, "uint32");
+    pass.drawIndexed(indices.length);
+    pass.end();
+    const read = device.createBuffer({ size: W * 4 * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    enc.copyTextureToBuffer({ texture: target }, { buffer: read, bytesPerRow: W * 4 }, [W, H]);
+    device.queue.submit([enc.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const px = new Uint8Array(read.getMappedRange());
+    let red = 0;
+    for (let i = 0; i < px.length; i += 4) if (px[i] > 128 && px[i + 2] < 128) red++;
+    log(`${name}: red_share=${(red / (W * H)).toFixed(2)}`);
+    read.unmap();
+  } catch (e) { log(`${name}: THREW ${e.message ?? e}`); }
+}
+
+await terrainReplica("t11-terrainReplica", {});
+await terrainReplica("t12-noTexture", { withTexture: false });
+await terrainReplica("t13-vertexOnlyVis", { mixedVisibility: false });
+await terrainReplica("t14-smallGrid", { gridN: 16 });
+
+// t15/t16: the app's VERBATIM terrain.wgsl (fetched from the server) with
+// the app's exact pipeline shape; t15 renders to rgba8unorm, t16 to
+// rgba8unorm-srgb (the app's offscreen format) — isolates sRGB-target draws.
+async function verbatim(name, targetFormat, mutate) {
+  try {
+    let code = await (await fetch("terrain.wgsl")).text();
+    if (mutate) code = mutate(code);
+    const gridN = 256;
+    const bgl = device.createBindGroupLayout({ entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
+      { binding: 1, visibility: GPUShaderStage.VERTEX, texture: { sampleType: "unfilterable-float" } },
+      { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: {} }] });
+    const module = device.createShaderModule({ code });
+    const info = await module.getCompilationInfo();
+    for (const m of info.messages) if (m.type === "error") { log(`${name}: SHADER ${m.message}`); return; }
+    const pipeline = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+      vertex: { module, entryPoint: "vs_main" },
+      fragment: { module, entryPoint: "fs_main", targets: [{ format: targetFormat }] },
+      primitive: { topology: "triangle-list" },
+      depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
+    });
+    const ub = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const uniforms = new Float32Array(24);
+    uniforms.set([0.5,0,0,0, 0,0.5,0,0, 0,0,0.5,0, 0,0,0.2,1], 0);
+    uniforms.set([0.55, 0.65, 0.3, 0.0], 16);
+    uniforms.set([gridN, 2.0, 0.55, 0.0], 20);
+    device.queue.writeBuffer(ub, 0, uniforms);
+    const nb = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(nb, 0, new Float32Array([0.0, 1.0, gridN, 0.0]));
+    const tex = device.createTexture({ size: [gridN, gridN], format: "r32float",
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    const heights = new Float32Array(gridN * gridN);
+    for (let i = 0; i < heights.length; i++) heights[i] = (i % 97) / 97;
+    device.queue.writeTexture({ texture: tex }, heights, { bytesPerRow: gridN * 4 }, [gridN, gridN]);
+    const bg = device.createBindGroup({ layout: bgl, entries: [
+      { binding: 0, resource: { buffer: ub } },
+      { binding: 1, resource: tex.createView() },
+      { binding: 2, resource: { buffer: nb } }] });
+    const idx = [];
+    for (let z = 0; z < gridN - 1; z++)
+      for (let x = 0; x < gridN - 1; x++) {
+        const i = z * gridN + x;
+        idx.push(i, i + gridN, i + 1, i + 1, i + gridN, i + gridN + 1);
+      }
+    const indices = new Uint32Array(idx);
+    const ib = device.createBuffer({ size: indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(ib, 0, indices);
+    const target = device.createTexture({ size: [W, H], format: targetFormat,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const depth = device.createTexture({ size: [W, H], format: "depth24plus",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginRenderPass({
+      colorAttachments: [{ view: target.createView(), loadOp: "clear", storeOp: "store",
+        clearValue: { r: 0.53, g: 0.65, b: 0.78, a: 1 } }],
+      depthStencilAttachment: { view: depth.createView(), depthLoadOp: "clear",
+        depthStoreOp: "discard", depthClearValue: 1.0 },
+    });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bg);
+    pass.setIndexBuffer(ib, "uint32");
+    pass.drawIndexed(indices.length);
+    pass.end();
+    const read = device.createBuffer({ size: W * 4 * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    enc.copyTextureToBuffer({ texture: target }, { buffer: read, bytesPerRow: W * 4 }, [W, H]);
+    device.queue.submit([enc.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const px = new Uint8Array(read.getMappedRange());
+    // Count non-sky pixels (clear ≈ (135-190, ..., 199-228) depending on sRGB).
+    let terrain = 0;
+    const c0 = px[0], c2 = px[2];
+    for (let i = 0; i < px.length; i += 4)
+      if (Math.abs(px[i] - c0) > 12 || Math.abs(px[i + 2] - c2) > 12) terrain++;
+    log(`${name}: terrain_share=${(terrain / (W * H)).toFixed(2)} corner=(${c0},${px[1]},${c2})`);
+    read.unmap();
+  } catch (e) { log(`${name}: THREW ${e.message ?? e}`); }
+}
+await verbatim("t15-verbatim-unorm", "rgba8unorm");
+await verbatim("t16-verbatim-srgb", "rgba8unorm-srgb");
+
+// t17: t14's small grid but with integer div/mod replaced by bit ops
+// (n is a power of two) — isolates V3D's integer division lowering.
+async function bitopsGrid(name) {
+  try {
+    const gridN = 16;
+    const bgl = device.createBindGroupLayout({ entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] });
+    const code = `
+      struct U { params: vec4f };
+      @group(0) @binding(0) var<uniform> u: U;
+      @vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
+        let n = u32(u.params.x);
+        let x = vi & (n - 1u);              // vi % n, n pow2
+        let z = vi >> firstTrailingBit(n);  // vi / n, n pow2
+        let fx = (f32(x) / f32(n - 1u) - 0.5) * 1.6;
+        let fz = (f32(z) / f32(n - 1u) - 0.5) * 1.6;
+        return vec4f(fx, fz, 0.5, 1.0);
+      }
+      @fragment fn fs() -> @location(0) vec4f { return vec4f(1,0,0,1); }`;
+    const module = device.createShaderModule({ code });
+    const info = await module.getCompilationInfo();
+    for (const m of info.messages) if (m.type === "error") { log(`${name}: SHADER ${m.message}`); return; }
+    const pipeline = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+      vertex: { module, entryPoint: "vs" },
+      fragment: { module, entryPoint: "fs", targets: [{ format: "rgba8unorm" }] },
+      primitive: { topology: "triangle-list" },
+    });
+    const ub = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(ub, 0, new Float32Array([gridN, 0, 0, 0]));
+    const bg = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: ub } }] });
+    const idx = [];
+    for (let z = 0; z < gridN - 1; z++)
+      for (let x = 0; x < gridN - 1; x++) {
+        const i = z * gridN + x;
+        idx.push(i, i + gridN, i + 1, i + 1, i + gridN, i + gridN + 1);
+      }
+    const indices = new Uint32Array(idx);
+    const ib = device.createBuffer({ size: indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(ib, 0, indices);
+    const target = device.createTexture({ size: [W, H], format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginRenderPass({
+      colorAttachments: [{ view: target.createView(), loadOp: "clear", storeOp: "store",
+        clearValue: { r: 0, g: 0, b: 1, a: 1 } }],
+    });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bg);
+    pass.setIndexBuffer(ib, "uint32");
+    pass.drawIndexed(indices.length);
+    pass.end();
+    const read = device.createBuffer({ size: W * 4 * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    enc.copyTextureToBuffer({ texture: target }, { buffer: read, bytesPerRow: W * 4 }, [W, H]);
+    device.queue.submit([enc.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const px = new Uint8Array(read.getMappedRange());
+    let red = 0;
+    for (let i = 0; i < px.length; i += 4) if (px[i] > 128 && px[i + 2] < 128) red++;
+    log(`${name}: red_share=${(red / (W * H)).toFixed(2)}`);
+    read.unmap();
+  } catch (e) { log(`${name}: THREW ${e.message ?? e}`); }
+}
+await bitopsGrid("t17-bitops");
+
+// t18: identical to t17 but with % and / — direct A/B on integer div alone.
+async function intdivGrid(name) {
+  try {
+    const gridN = 16;
+    const bgl = device.createBindGroupLayout({ entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] });
+    const code = `
+      struct U { params: vec4f };
+      @group(0) @binding(0) var<uniform> u: U;
+      @vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
+        let n = u32(u.params.x);
+        let x = vi % n;
+        let z = vi / n;
+        let fx = (f32(x) / f32(n - 1u) - 0.5) * 1.6;
+        let fz = (f32(z) / f32(n - 1u) - 0.5) * 1.6;
+        return vec4f(fx, fz, 0.5, 1.0);
+      }
+      @fragment fn fs() -> @location(0) vec4f { return vec4f(1,0,0,1); }`;
+    const module = device.createShaderModule({ code });
+    const pipeline = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+      vertex: { module, entryPoint: "vs" },
+      fragment: { module, entryPoint: "fs", targets: [{ format: "rgba8unorm" }] },
+      primitive: { topology: "triangle-list" },
+    });
+    const ub = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(ub, 0, new Float32Array([gridN, 0, 0, 0]));
+    const bg = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: ub } }] });
+    const idx = [];
+    for (let z = 0; z < gridN - 1; z++)
+      for (let x = 0; x < gridN - 1; x++) {
+        const i = z * gridN + x;
+        idx.push(i, i + gridN, i + 1, i + 1, i + gridN, i + gridN + 1);
+      }
+    const indices = new Uint32Array(idx);
+    const ib = device.createBuffer({ size: indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(ib, 0, indices);
+    const target = device.createTexture({ size: [W, H], format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginRenderPass({
+      colorAttachments: [{ view: target.createView(), loadOp: "clear", storeOp: "store",
+        clearValue: { r: 0, g: 0, b: 1, a: 1 } }],
+    });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bg);
+    pass.setIndexBuffer(ib, "uint32");
+    pass.drawIndexed(indices.length);
+    pass.end();
+    const read = device.createBuffer({ size: W * 4 * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    enc.copyTextureToBuffer({ texture: target }, { buffer: read, bytesPerRow: W * 4 }, [W, H]);
+    device.queue.submit([enc.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const px = new Uint8Array(read.getMappedRange());
+    let red = 0;
+    for (let i = 0; i < px.length; i += 4) if (px[i] > 128 && px[i + 2] < 128) red++;
+    log(`${name}: red_share=${(red / (W * H)).toFixed(2)}`);
+    read.unmap();
+  } catch (e) { log(`${name}: THREW ${e.message ?? e}`); }
+}
+await intdivGrid("t18-intdiv");
+
+// t19x: start from t18 (works) and add the terrain pipeline's elements one
+// at a time: texture@1, uniform@2, fragment-visible uniform@0, depth.
+async function additive(name, { tex = false, norm = false, fsUniform = false, depth = false, mat4Member = false, interstage = false }) {
+  try {
+    const gridN = 16;
+    const entries = [{ binding: 0,
+      visibility: fsUniform ? (GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT) : GPUShaderStage.VERTEX,
+      buffer: {} }];
+    if (tex) entries.push({ binding: 1, visibility: GPUShaderStage.VERTEX,
+      texture: { sampleType: "unfilterable-float" } });
+    if (norm) entries.push({ binding: 2, visibility: GPUShaderStage.VERTEX, buffer: {} });
+    const bgl = device.createBindGroupLayout({ entries });
+    const code = `
+      struct U { ${mat4Member ? "mvp: mat4x4f," : ""} params: vec4f, sun: vec4f };
+      @group(0) @binding(0) var<uniform> u: U;
+      ${tex ? "@group(0) @binding(1) var hm: texture_2d<f32>;" : ""}
+      ${norm ? "struct N { v: vec4f }; @group(0) @binding(2) var<uniform> nrm: N;" : ""}
+      ${interstage ? "struct VsOut { @builtin(position) pos: vec4f, @location(0) h: f32 };" : ""}
+      @vertex fn vs(@builtin(vertex_index) vi: u32) -> ${interstage ? "VsOut" : "@builtin(position) vec4f"} {
+        let n = u32(u.params.x);
+        let x = vi % n;
+        let z = vi / n;
+        var h = 0.5;
+        ${tex ? "h = textureLoad(hm, vec2i(i32(x), i32(z)), 0).r;" : ""}
+        ${norm ? "h = (h - nrm.v.x) / max(nrm.v.y - nrm.v.x, 1e-6);" : ""}
+        let fx = (f32(x) / f32(n - 1u) - 0.5) * 1.6;
+        let fz = (f32(z) / f32(n - 1u) - 0.5) * 1.6;
+        ${interstage
+          ? "var o: VsOut; o.pos = vec4f(fx, fz, h * 0.5, 1.0); o.h = h; return o;"
+          : "return vec4f(fx, fz, h * 0.5, 1.0);"}
+      }
+      @fragment fn fs(${interstage ? "in: VsOut" : ""}) -> @location(0) vec4f {
+        ${fsUniform ? "let s = normalize(u.sun.xyz); return vec4f(1.0, s.y * 0.001, 0.0, 1);" : "return vec4f(1,0,0,1);"}
+      }`;
+    const module = device.createShaderModule({ code });
+    const info = await module.getCompilationInfo();
+    for (const m of info.messages) if (m.type === "error") { log(`${name}: SHADER ${m.message}`); return; }
+    const pipeline = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+      vertex: { module, entryPoint: "vs" },
+      fragment: { module, entryPoint: "fs", targets: [{ format: "rgba8unorm" }] },
+      primitive: { topology: "triangle-list" },
+      ...(depth ? { depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" } } : {}),
+    });
+    const ubData = mat4Member ? new Float32Array(24) : new Float32Array(8);
+    const base = mat4Member ? 16 : 0;
+    if (mat4Member) ubData.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1], 0);
+    ubData.set([gridN, 0, 0, 0], base);
+    ubData.set([0.55, 0.65, 0.3, 0], base + 4);
+    const ub = device.createBuffer({ size: ubData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(ub, 0, ubData);
+    const bgEntries = [{ binding: 0, resource: { buffer: ub } }];
+    let texture = null;
+    if (tex) {
+      texture = device.createTexture({ size: [gridN, gridN], format: "r32float",
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+      const hs = new Float32Array(gridN * gridN);
+      for (let i = 0; i < hs.length; i++) hs[i] = (i % 7) / 7;
+      device.queue.writeTexture({ texture }, hs, { bytesPerRow: gridN * 4 }, [gridN, gridN]);
+      bgEntries.push({ binding: 1, resource: texture.createView() });
+    }
+    if (norm) {
+      const nb = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(nb, 0, new Float32Array([0, 1, gridN, 0]));
+      bgEntries.push({ binding: 2, resource: { buffer: nb } });
+    }
+    const bg = device.createBindGroup({ layout: bgl, entries: bgEntries });
+    const idx = [];
+    for (let z = 0; z < gridN - 1; z++)
+      for (let x = 0; x < gridN - 1; x++) {
+        const i = z * gridN + x;
+        idx.push(i, i + gridN, i + 1, i + 1, i + gridN, i + gridN + 1);
+      }
+    const indices = new Uint32Array(idx);
+    const ib = device.createBuffer({ size: indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(ib, 0, indices);
+    const target = device.createTexture({ size: [W, H], format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const depthTex = depth ? device.createTexture({ size: [W, H], format: "depth24plus",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT }) : null;
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginRenderPass({
+      colorAttachments: [{ view: target.createView(), loadOp: "clear", storeOp: "store",
+        clearValue: { r: 0, g: 0, b: 1, a: 1 } }],
+      ...(depth ? { depthStencilAttachment: { view: depthTex.createView(), depthLoadOp: "clear",
+        depthStoreOp: "discard", depthClearValue: 1.0 } } : {}),
+    });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bg);
+    pass.setIndexBuffer(ib, "uint32");
+    pass.drawIndexed(indices.length);
+    pass.end();
+    const read = device.createBuffer({ size: W * 4 * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    enc.copyTextureToBuffer({ texture: target }, { buffer: read, bytesPerRow: W * 4 }, [W, H]);
+    device.queue.submit([enc.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const px = new Uint8Array(read.getMappedRange());
+    let red = 0;
+    for (let i = 0; i < px.length; i += 4) if (px[i] > 128 && px[i + 2] < 128) red++;
+    log(`${name}: red_share=${(red / (W * H)).toFixed(2)}`);
+    read.unmap();
+  } catch (e) { log(`${name}: THREW ${e.message ?? e}`); }
+}
+await additive("t19a-plusTexture", { tex: true });
+await additive("t19b-plusNorm", { tex: true, norm: true });
+await additive("t19c-plusFsUniform", { tex: true, norm: true, fsUniform: true });
+await additive("t19d-plusDepth", { tex: true, norm: true, fsUniform: true, depth: true });
+
+// t20x: delta-debug DOWN from the failing t14 replica.
+await terrainReplica("t20a-noMvp", { gridN: 16, noMvp: true });
+await terrainReplica("t20b-noFn", { gridN: 16, noFn: true });
+await terrainReplica("t20c-noMvpNoFn", { gridN: 16, noMvp: true, noFn: true });
+
+// t21: uniform struct layout probes. A simple quad; color channels encode
+// what the shader actually reads from the struct — red means correct.
+async function structProbe(name, structDecl, memberExpr, bytes) {
+  try {
+    const bgl = device.createBindGroupLayout({ entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }] });
+    const code = `
+      ${structDecl}
+      @group(0) @binding(0) var<uniform> u: U;
+      @vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
+        var p = array(vec2f(-1,-3), vec2f(3,1), vec2f(-1,1));
+        return vec4f(p[vi], 0.5, 1.0);
+      }
+      @fragment fn fs() -> @location(0) vec4f {
+        let ok = ${memberExpr};   // 1.0 when the read matches expectations
+        return vec4f(ok, 0.0, 1.0 - ok, 1.0);
+      }`;
+    const module = device.createShaderModule({ code });
+    const info = await module.getCompilationInfo();
+    for (const m of info.messages) if (m.type === "error") { log(`${name}: SHADER ${m.message}`); return; }
+    const pipeline = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+      vertex: { module, entryPoint: "vs" },
+      fragment: { module, entryPoint: "fs", targets: [{ format: "rgba8unorm" }] },
+      primitive: { topology: "triangle-list" },
+    });
+    const ub = device.createBuffer({ size: bytes.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(ub, 0, bytes);
+    const bg = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: ub } }] });
+    const target = device.createTexture({ size: [64, 64], format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginRenderPass({ colorAttachments: [{ view: target.createView(),
+      loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 1, b: 0, a: 1 } }] });
+    pass.setPipeline(pipeline); pass.setBindGroup(0, bg); pass.draw(3); pass.end();
+    const read = device.createBuffer({ size: 64 * 4 * 64, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    enc.copyTextureToBuffer({ texture: target }, { buffer: read, bytesPerRow: 256 }, [64, 64]);
+    device.queue.submit([enc.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const px = new Uint8Array(read.getMappedRange());
+    log(`${name}: center_px=(${px[8256]},${px[8257]},${px[8258]}) red=ok blue=bad-read`);
+    read.unmap();
+  } catch (e) { log(`${name}: THREW ${e.message ?? e}`); }
+}
+
+// t21a: mat4 first member, then vec4s — the app's Uniforms shape.
+{
+  const b = new Float32Array(24);
+  b.set([1,2,3,4, 5,6,7,8, 9,10,11,12, 13,14,15,16], 0);  // mvp
+  b.set([0.55, 0.65, 0.3, 0], 16);                        // sun_dir
+  b.set([256, 2, 0.55, 0], 20);                           // params
+  await structProbe("t21a-mat4First",
+    "struct U { mvp: mat4x4f, sun_dir: vec4f, params: vec4f };",
+    "select(0.0, 1.0, abs(u.params.x - 256.0) < 0.5 && abs(u.mvp[1][2] - 7.0) < 0.5)",
+    b);
+}
+// t21b: homogeneous two-vec4 struct (t19d shape) — control.
+{
+  const b = new Float32Array([256, 2, 0.55, 0, 0.55, 0.65, 0.3, 0]);
+  await structProbe("t21b-vec4sOnly",
+    "struct U { params: vec4f, sun: vec4f };",
+    "select(0.0, 1.0, abs(u.params.x - 256.0) < 0.5 && abs(u.sun.y - 0.65) < 0.01)",
+    b);
+}
+// t21c: mixed u32/f32 scalars — the NoiseUniforms shape.
+{
+  const b = new ArrayBuffer(32);
+  new Uint32Array(b, 0, 4).set([7, 8, 256, 1]);
+  new Float32Array(b, 16, 4).set([2.0, 2.0, 0.5, 0]);
+  await structProbe("t21c-mixedScalars",
+    "struct U { seed: u32, octaves: u32, size: u32, kind: u32, frequency: f32, lacunarity: f32, gain: f32, pad: f32 };",
+    "select(0.0, 1.0, u.size == 256u && abs(u.frequency - 2.0) < 0.01)",
+    new Uint8Array(b));
+}
+
+// t21d: fs outputs RAW uniform values (no conditions) — expect (255,166,z).
+{
+  const b = new Float32Array([256, 2, 0.55, 0, 0.55, 0.65, 0.3, 0]);
+  await structProbe("t21d-fsRawValues",
+    "struct U { params: vec4f, sun: vec4f };",
+    "0.0; return vec4f(u.params.x / 256.0, u.sun.y, 0.5, 1.0)",
+    b);
+}
+
+// t22: VERTEX-stage read of a member that sits AFTER a mat4x4 in the struct.
+// The triangle is scaled by u.params.x (written as 1.0): full coverage = read
+// ok, blank/garbage = broken offset.
+async function vsOffsetProbe(name, withMat4) {
+  try {
+    const bgl = device.createBindGroupLayout({ entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] });
+    const code = `
+      struct U { ${withMat4 ? "mvp: mat4x4f," : ""} params: vec4f };
+      @group(0) @binding(0) var<uniform> u: U;
+      @vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
+        var p = array(vec2f(-1,-3), vec2f(3,1), vec2f(-1,1));
+        return vec4f(p[vi] * u.params.x, 0.5, 1.0);
+      }
+      @fragment fn fs() -> @location(0) vec4f { return vec4f(1,0,0,1); }`;
+    const module = device.createShaderModule({ code });
+    const pipeline = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+      vertex: { module, entryPoint: "vs" },
+      fragment: { module, entryPoint: "fs", targets: [{ format: "rgba8unorm" }] },
+      primitive: { topology: "triangle-list" },
+    });
+    const n = withMat4 ? 20 : 4;
+    const b = new Float32Array(n);
+    if (withMat4) b.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1], 0);
+    b.set([1.0, 0, 0, 0], withMat4 ? 16 : 0);
+    const ub = device.createBuffer({ size: b.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(ub, 0, b);
+    const bg = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: ub } }] });
+    const target = device.createTexture({ size: [64, 64], format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginRenderPass({ colorAttachments: [{ view: target.createView(),
+      loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 1, a: 1 } }] });
+    pass.setPipeline(pipeline); pass.setBindGroup(0, bg); pass.draw(3); pass.end();
+    const read = device.createBuffer({ size: 64 * 4 * 64, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    enc.copyTextureToBuffer({ texture: target }, { buffer: read, bytesPerRow: 256 }, [64, 64]);
+    device.queue.submit([enc.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const px = new Uint8Array(read.getMappedRange());
+    log(`${name}: center_px=(${px[8256]},${px[8257]},${px[8258]}) red=read-ok blue=broken`);
+    read.unmap();
+  } catch (e) { log(`${name}: THREW ${e.message ?? e}`); }
+}
+await vsOffsetProbe("t22a-vsAfterMat4", true);
+await vsOffsetProbe("t22b-vsNoMat4", false);
+
+// t23: interstage probe — every failing shader returns a struct with
+// @location outputs; every passing one returns bare @builtin(position).
+async function interstageProbe(name, { useValue, vec3too }) {
+  try {
+    const code = `
+      struct VsOut {
+        @builtin(position) pos: vec4f,
+        @location(0) height: f32,
+        ${vec3too ? "@location(1) normal: vec3f," : ""}
+      };
+      @vertex fn vs(@builtin(vertex_index) vi: u32) -> VsOut {
+        var p = array(vec2f(-1,-3), vec2f(3,1), vec2f(-1,1));
+        var out: VsOut;
+        out.pos = vec4f(p[vi], 0.5, 1.0);
+        out.height = 0.75;
+        ${vec3too ? "out.normal = vec3f(0.0, 1.0, 0.0);" : ""}
+        return out;
+      }
+      @fragment fn fs(in: VsOut) -> @location(0) vec4f {
+        ${useValue
+          ? "return vec4f(1.0, in.height, 0.0, 1.0);"   // green 191 if varying ok
+          : "return vec4f(1.0, 0.0, 0.0, 1.0);"}
+      }`;
+    const module = device.createShaderModule({ code });
+    const info = await module.getCompilationInfo();
+    for (const m of info.messages) if (m.type === "error") { log(`${name}: SHADER ${m.message}`); return; }
+    const pipeline = device.createRenderPipeline({
+      layout: "auto",
+      vertex: { module, entryPoint: "vs" },
+      fragment: { module, entryPoint: "fs", targets: [{ format: "rgba8unorm" }] },
+      primitive: { topology: "triangle-list" },
+    });
+    const target = device.createTexture({ size: [64, 64], format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginRenderPass({ colorAttachments: [{ view: target.createView(),
+      loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 1, a: 1 } }] });
+    pass.setPipeline(pipeline); pass.draw(3); pass.end();
+    const read = device.createBuffer({ size: 64 * 4 * 64, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    enc.copyTextureToBuffer({ texture: target }, { buffer: read, bytesPerRow: 256 }, [64, 64]);
+    device.queue.submit([enc.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const px = new Uint8Array(read.getMappedRange());
+    log(`${name}: center_px=(${px[8256]},${px[8257]},${px[8258]}) blank-blue = interstage kills draw`);
+    read.unmap();
+  } catch (e) { log(`${name}: THREW ${e.message ?? e}`); }
+}
+await interstageProbe("t23a-structUnused", { useValue: false, vec3too: false });
+await interstageProbe("t23b-structUsed", { useValue: true, vec3too: false });
+await interstageProbe("t23c-structVec3", { useValue: true, vec3too: true });
+
+// t24: THE hypothesis — a uniform block visible to BOTH stages, where the
+// stages read different members, aliases members to offset 0 on V3D.
+// vs scales the triangle by u.params.x (3rd member, offset 80, written 1.0);
+// fs reads u.sun_dir. VERTEX-only visibility is the control.
+async function sharedBlockProbe(name, bothStages) {
+  try {
+    const bgl = device.createBindGroupLayout({ entries: [
+      { binding: 0,
+        visibility: bothStages ? (GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT) : GPUShaderStage.VERTEX,
+        buffer: {} }] });
+    const code = `
+      struct U { mvp: mat4x4f, sun_dir: vec4f, params: vec4f };
+      @group(0) @binding(0) var<uniform> u: U;
+      @vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
+        var p = array(vec2f(-1,-3), vec2f(3,1), vec2f(-1,1));
+        return vec4f(p[vi] * u.params.x, 0.5, 1.0);
+      }
+      @fragment fn fs() -> @location(0) vec4f {
+        ${bothStages ? "return vec4f(1.0, u.sun_dir.y * 0.1, 0.0, 1.0);" : "return vec4f(1,0,0,1);"}
+      }`;
+    const module = device.createShaderModule({ code });
+    const pipeline = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+      vertex: { module, entryPoint: "vs" },
+      fragment: { module, entryPoint: "fs", targets: [{ format: "rgba8unorm" }] },
+      primitive: { topology: "triangle-list" },
+    });
+    const b = new Float32Array(24);
+    b.set([9,9,9,9, 9,9,9,9, 9,9,9,9, 9,9,9,9], 0);  // mvp = garbage marker
+    b.set([0.55, 0.65, 0.3, 0], 16);
+    b.set([1.0, 2.0, 0.55, 0], 20);                   // params.x = 1.0 scale
+    const ub = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(ub, 0, b);
+    const bg = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: ub } }] });
+    const target = device.createTexture({ size: [64, 64], format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginRenderPass({ colorAttachments: [{ view: target.createView(),
+      loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 1, a: 1 } }] });
+    pass.setPipeline(pipeline); pass.setBindGroup(0, bg); pass.draw(3); pass.end();
+    const read = device.createBuffer({ size: 64 * 4 * 64, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    enc.copyTextureToBuffer({ texture: target }, { buffer: read, bytesPerRow: 256 }, [64, 64]);
+    device.queue.submit([enc.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const px = new Uint8Array(read.getMappedRange());
+    log(`${name}: center_px=(${px[8256]},${px[8257]},${px[8258]}) red=vs-read-ok blue=vs-read-broken`);
+    read.unmap();
+  } catch (e) { log(`${name}: THREW ${e.message ?? e}`); }
+}
+await sharedBlockProbe("t24a-sharedVSFS", true);
+await sharedBlockProbe("t24b-vertexOnly", false);
+
+// t25: what does a COMPUTE shader see in the NoiseUniforms struct?
+// Copies every member into a storage buffer for readback.
+try {
+  const code = `
+    struct P { seed: u32, octaves: u32, size: u32, kind: u32,
+               frequency: f32, lacunarity: f32, gain: f32, pad: f32 };
+    @group(0) @binding(0) var<uniform> p: P;
+    @group(0) @binding(1) var<storage, read_write> out_: array<f32>;
+    @compute @workgroup_size(1) fn cs() {
+      out_[0] = f32(p.seed); out_[1] = f32(p.octaves); out_[2] = f32(p.size);
+      out_[3] = f32(p.kind); out_[4] = p.frequency; out_[5] = p.lacunarity;
+      out_[6] = p.gain; out_[7] = p.pad;
+    }`;
+  const module = device.createShaderModule({ code });
+  const pipeline = device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "cs" } });
+  const b = new ArrayBuffer(32);
+  new Uint32Array(b, 0, 4).set([7, 8, 256, 1]);
+  new Float32Array(b, 16, 4).set([2.0, 2.5, 0.5, 0.25]);
+  const ub = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(ub, 0, new Uint8Array(b));
+  const sb = device.createBuffer({ size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const bg = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
+    { binding: 0, resource: { buffer: ub } }, { binding: 1, resource: { buffer: sb } }] });
+  const enc = device.createCommandEncoder();
+  const pass = enc.beginComputePass();
+  pass.setPipeline(pipeline); pass.setBindGroup(0, bg); pass.dispatchWorkgroups(1); pass.end();
+  const read = device.createBuffer({ size: 32, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  enc.copyBufferToBuffer(sb, 0, read, 0, 32);
+  device.queue.submit([enc.finish()]);
+  await read.mapAsync(GPUMapMode.READ);
+  log(`t25-computeStruct: [${Array.from(new Float32Array(read.getMappedRange())).join(",")}] expect [7,8,256,1,2,2.5,0.5,0.25]`);
+  read.unmap();
+} catch (e) { log("t25: THREW " + (e.message ?? e)); }
+
+// t27: combination probes on top of the full t19d pipeline.
+await additive("t27a-plusMat4Member", { tex: true, norm: true, fsUniform: true, depth: true, mat4Member: true });
+await additive("t27b-plusInterstage", { tex: true, norm: true, fsUniform: true, depth: true, interstage: true });
+await additive("t27c-plusBoth", { tex: true, norm: true, fsUniform: true, depth: true, mat4Member: true, interstage: true });
+
+// t28: the app's NEW uniform shape — five vec4 members (mvp columns +
+// params), vs reads all five, full pipeline around it.
+async function fiveVec4(name, { secondPipeline = false }) {
+  try {
+    const gridN = 16;
+    const bgl = device.createBindGroupLayout({ entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} },
+      { binding: 1, visibility: GPUShaderStage.VERTEX, texture: { sampleType: "unfilterable-float" } },
+      { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: {} },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] });
+    const code = `
+      struct U { mvp0: vec4f, mvp1: vec4f, mvp2: vec4f, mvp3: vec4f, params: vec4f };
+      struct N { v: vec4f };
+      struct S { dir: vec4f };
+      @group(0) @binding(0) var<uniform> u: U;
+      @group(0) @binding(1) var hm: texture_2d<f32>;
+      @group(0) @binding(2) var<uniform> nrm: N;
+      @group(0) @binding(3) var<uniform> sun: S;
+      struct VsOut { @builtin(position) pos: vec4f, @location(0) h: f32 };
+      @vertex fn vs(@builtin(vertex_index) vi: u32) -> VsOut {
+        let n = u32(u.params.x);
+        let x = vi % n;
+        let z = vi / n;
+        var h = textureLoad(hm, vec2i(i32(x), i32(z)), 0).r;
+        h = (h - nrm.v.x) / max(nrm.v.y - nrm.v.x, 1e-6);
+        let fx = (f32(x) / f32(n - 1u) - 0.5) * u.params.y;
+        let fz = (f32(z) / f32(n - 1u) - 0.5) * u.params.y;
+        let mvp = mat4x4f(u.mvp0, u.mvp1, u.mvp2, u.mvp3);
+        var o: VsOut;
+        o.pos = mvp * vec4f(fx, h * u.params.z, fz, 1.0);
+        o.h = h;
+        return o;
+      }
+      @fragment fn fs(in: VsOut) -> @location(0) vec4f {
+        let s = normalize(sun.dir.xyz);
+        return vec4f(1.0, s.y * 0.001 + in.h * 0.001, 0.0, 1.0);
+      }
+      @fragment fn fs_wire(in: VsOut) -> @location(0) vec4f { return vec4f(0.5, 0.7, 0.8, 1.0); }`;
+    const module = device.createShaderModule({ code });
+    const info = await module.getCompilationInfo();
+    for (const m of info.messages) if (m.type === "error") { log(`${name}: SHADER ${m.message}`); return; }
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
+    const mk = (entry, topo) => device.createRenderPipeline({
+      layout,
+      vertex: { module, entryPoint: "vs" },
+      fragment: { module, entryPoint: entry, targets: [{ format: "rgba8unorm" }] },
+      primitive: { topology: topo },
+      depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
+    });
+    const pipeline = mk("fs", "triangle-list");
+    if (secondPipeline) mk("fs_wire", "line-list");
+    const ub = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const d = new Float32Array(20);
+    d.set([0.5,0,0,0, 0,0.5,0,0, 0,0,0.5,0, 0,0,0.2,1], 0);
+    d.set([gridN, 1.6, 0.5, 0], 16);
+    device.queue.writeBuffer(ub, 0, d);
+    const nb = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(nb, 0, new Float32Array([0, 1, gridN, 0]));
+    const sb = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(sb, 0, new Float32Array([0.55, 0.65, 0.3, 0]));
+    const tex = device.createTexture({ size: [gridN, gridN], format: "r32float",
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    const hs = new Float32Array(gridN * gridN);
+    for (let i = 0; i < hs.length; i++) hs[i] = (i % 7) / 7;
+    device.queue.writeTexture({ texture: tex }, hs, { bytesPerRow: gridN * 4 }, [gridN, gridN]);
+    const bg = device.createBindGroup({ layout: bgl, entries: [
+      { binding: 0, resource: { buffer: ub } },
+      { binding: 1, resource: tex.createView() },
+      { binding: 2, resource: { buffer: nb } },
+      { binding: 3, resource: { buffer: sb } }] });
+    const idx = [];
+    for (let z = 0; z < gridN - 1; z++)
+      for (let x = 0; x < gridN - 1; x++) {
+        const i = z * gridN + x;
+        idx.push(i, i + gridN, i + 1, i + 1, i + gridN, i + gridN + 1);
+      }
+    const indices = new Uint32Array(idx);
+    const ib = device.createBuffer({ size: indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(ib, 0, indices);
+    const target = device.createTexture({ size: [W, H], format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const depth = device.createTexture({ size: [W, H], format: "depth24plus",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginRenderPass({
+      colorAttachments: [{ view: target.createView(), loadOp: "clear", storeOp: "store",
+        clearValue: { r: 0, g: 0, b: 1, a: 1 } }],
+      depthStencilAttachment: { view: depth.createView(), depthLoadOp: "clear",
+        depthStoreOp: "discard", depthClearValue: 1.0 },
+    });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bg);
+    pass.setIndexBuffer(ib, "uint32");
+    pass.drawIndexed(indices.length);
+    pass.end();
+    const read = device.createBuffer({ size: W * 4 * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    enc.copyTextureToBuffer({ texture: target }, { buffer: read, bytesPerRow: W * 4 }, [W, H]);
+    device.queue.submit([enc.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const px = new Uint8Array(read.getMappedRange());
+    let red = 0;
+    for (let i = 0; i < px.length; i += 4) if (px[i] > 128 && px[i + 2] < 128) red++;
+    log(`${name}: red_share=${(red / (W * H)).toFixed(2)}`);
+    read.unmap();
+  } catch (e) { log(`${name}: THREW ${e.message ?? e}`); }
+}
+await fiveVec4("t28a-fiveVec4", {});
+await fiveVec4("t28b-plusWirePipeline", { secondPipeline: true });
+
+// t30: paranoid design — single-vec4 uniforms only, mvp via a 4×1
+// rgba32float texture, fragment stage reads no uniform blocks at all.
+try {
+  const gridN = 16;
+  const bgl = device.createBindGroupLayout({ entries: [
+    { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} },
+    { binding: 1, visibility: GPUShaderStage.VERTEX, texture: { sampleType: "unfilterable-float" } },
+    { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: {} },
+    { binding: 3, visibility: GPUShaderStage.VERTEX, texture: { sampleType: "unfilterable-float" } }] });
+  const code = `
+    struct P { v: vec4f };
+    struct N { v: vec4f };
+    @group(0) @binding(0) var<uniform> params: P;
+    @group(0) @binding(1) var hm: texture_2d<f32>;
+    @group(0) @binding(2) var<uniform> nrm: N;
+    @group(0) @binding(3) var mvp_tex: texture_2d<f32>;
+    struct VsOut { @builtin(position) pos: vec4f, @location(0) h: f32, @location(1) ndl: f32 };
+    @vertex fn vs(@builtin(vertex_index) vi: u32) -> VsOut {
+      let n = u32(params.v.x);
+      let x = vi % n;
+      let z = vi / n;
+      var h = textureLoad(hm, vec2i(i32(x), i32(z)), 0).r;
+      h = (h - nrm.v.x) / max(nrm.v.y - nrm.v.x, 1e-6);
+      let fx = (f32(x) / f32(n - 1u) - 0.5) * params.v.y;
+      let fz = (f32(z) / f32(n - 1u) - 0.5) * params.v.y;
+      let mvp = mat4x4f(
+        textureLoad(mvp_tex, vec2i(0, 0), 0),
+        textureLoad(mvp_tex, vec2i(1, 0), 0),
+        textureLoad(mvp_tex, vec2i(2, 0), 0),
+        textureLoad(mvp_tex, vec2i(3, 0), 0));
+      var o: VsOut;
+      o.pos = mvp * vec4f(fx, h * params.v.z, fz, 1.0);
+      o.h = h;
+      o.ndl = max(dot(vec3f(0.0, 1.0, 0.0), normalize(vec3f(0.55, 0.65, 0.3))), 0.0);
+      return o;
+    }
+    @fragment fn fs(in: VsOut) -> @location(0) vec4f {
+      return vec4f(1.0, in.ndl * 0.001 + in.h * 0.001, 0.0, 1.0);
+    }`;
+  const module = device.createShaderModule({ code });
+  const info = await module.getCompilationInfo();
+  for (const m of info.messages) if (m.type === "error") log("t30: SHADER " + m.message);
+  const pipeline = device.createRenderPipeline({
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+    vertex: { module, entryPoint: "vs" },
+    fragment: { module, entryPoint: "fs", targets: [{ format: "rgba8unorm" }] },
+    primitive: { topology: "triangle-list" },
+    depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
+  });
+  const pb = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(pb, 0, new Float32Array([gridN, 1.6, 0.5, 0]));
+  const nb = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(nb, 0, new Float32Array([0, 1, gridN, 0]));
+  const mvpTex = device.createTexture({ size: [4, 1], format: "rgba32float",
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+  device.queue.writeTexture({ texture: mvpTex },
+    new Float32Array([0.5,0,0,0, 0,0.5,0,0, 0,0,0.5,0, 0,0,0.2,1]), { bytesPerRow: 64 }, [4, 1]);
+  const hmTex = device.createTexture({ size: [gridN, gridN], format: "r32float",
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+  const hs = new Float32Array(gridN * gridN);
+  for (let i = 0; i < hs.length; i++) hs[i] = (i % 7) / 7;
+  device.queue.writeTexture({ texture: hmTex }, hs, { bytesPerRow: gridN * 4 }, [gridN, gridN]);
+  const bg = device.createBindGroup({ layout: bgl, entries: [
+    { binding: 0, resource: { buffer: pb } },
+    { binding: 1, resource: hmTex.createView() },
+    { binding: 2, resource: { buffer: nb } },
+    { binding: 3, resource: mvpTex.createView() }] });
+  const idx = [];
+  for (let z = 0; z < gridN - 1; z++)
+    for (let x = 0; x < gridN - 1; x++) {
+      const i = z * gridN + x;
+      idx.push(i, i + gridN, i + 1, i + 1, i + gridN, i + gridN + 1);
+    }
+  const indices = new Uint32Array(idx);
+  const ib = device.createBuffer({ size: indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(ib, 0, indices);
+  const target = device.createTexture({ size: [W, H], format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+  const depth = device.createTexture({ size: [W, H], format: "depth24plus",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT });
+  const enc = device.createCommandEncoder();
+  const pass = enc.beginRenderPass({
+    colorAttachments: [{ view: target.createView(), loadOp: "clear", storeOp: "store",
+      clearValue: { r: 0, g: 0, b: 1, a: 1 } }],
+    depthStencilAttachment: { view: depth.createView(), depthLoadOp: "clear",
+      depthStoreOp: "discard", depthClearValue: 1.0 },
+  });
+  pass.setPipeline(pipeline);
+  pass.setBindGroup(0, bg);
+  pass.setIndexBuffer(ib, "uint32");
+  pass.drawIndexed(indices.length);
+  pass.end();
+  const read = device.createBuffer({ size: W * 4 * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  enc.copyTextureToBuffer({ texture: target }, { buffer: read, bytesPerRow: W * 4 }, [W, H]);
+  device.queue.submit([enc.finish()]);
+  await read.mapAsync(GPUMapMode.READ);
+  const px = new Uint8Array(read.getMappedRange());
+  let red = 0;
+  for (let i = 0; i < px.length; i += 4) if (px[i] > 128 && px[i + 2] < 128) red++;
+  log(`t30-paranoid: red_share=${(red / (W * H)).toFixed(2)}`);
+  read.unmap();
+} catch (e) { log("t30: THREW " + (e.message ?? e)); }
+
+// t26: bisect the verbatim shader. a) fs → constant color (vs untouched);
+// b) also drop the normal computation (single height_at call in vs).
+await verbatim("t26a-constFs", "rgba8unorm", (code) =>
+  code.replace(/@fragment\s*\nfn fs_main[\s\S]*?\n}/, `@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }`));
+await verbatim("t26b-noNormals", "rgba8unorm", (code) =>
+  code.replace(/@fragment\s*\nfn fs_main[\s\S]*?\n}/, `@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }`)
+      .replace(/let step = [\s\S]*?out\.normal = normalize\(vec3<f32>\(-dx, 1\.0, -dz\)\);/,
+               "out.normal = vec3<f32>(0.0, 1.0, 0.0);"));
+
+log("done");
+</script>
+</body>
+</html>

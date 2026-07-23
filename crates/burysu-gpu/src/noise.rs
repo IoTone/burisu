@@ -41,11 +41,13 @@ impl NoiseGen {
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("noise bgl"),
             entries: &[
+                // Storage (not uniform) to dodge the V3D compute uniform-struct
+                // misread — see the matching comment in noise.wgsl.
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
@@ -91,7 +93,7 @@ impl NoiseGen {
         let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("noise params"),
             size: std::mem::size_of::<NoiseUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let (heights_buf, minmax_buf) = Self::data_buffers(device, size);
@@ -295,6 +297,38 @@ impl NoiseGen {
         device.poll(wgpu::Maintain::Wait);
         async move {
             let _ = rx.await;
+        }
+    }
+
+    /// Read the reduced (min, max) pair back (diagnostics).
+    pub fn read_minmax(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> impl std::future::Future<Output = Result<[f32; 2], String>> + 'static {
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("minmax readback"),
+            size: 8,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        encoder.copy_buffer_to_buffer(&self.minmax_buf, 0, &staging, 0, 8);
+        queue.submit(Some(encoder.finish()));
+        let (tx, rx) = futures_channel::oneshot::channel();
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        device.poll(wgpu::Maintain::Wait);
+        async move {
+            rx.await
+                .map_err(|_| "map_async dropped".to_string())?
+                .map_err(|e| format!("map failed: {e:?}"))?;
+            let pair: [f32; 2] = *bytemuck::from_bytes(&staging.slice(..).get_mapped_range());
+            staging.unmap();
+            Ok(pair)
         }
     }
 

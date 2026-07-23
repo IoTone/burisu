@@ -61,6 +61,11 @@ fn set_text(id: &str, text: &str) {
 /// Start rendering into the canvas with the given element id.
 /// Resolves once the render loop is running; rejects with a message suitable
 /// for showing on the capability page (FR-APP-2).
+///
+/// `?present=readback` in the page URL switches to the presentation fallback:
+/// WebGPU renders offscreen and frames are blitted through a 2D canvas —
+/// for platforms where Chromium can't composite WebGPU canvases (Pi 5 /
+/// Linux-GLES, docs/pi5-findings.md).
 #[wasm_bindgen]
 pub async fn run(canvas_id: String) -> Result<(), JsValue> {
     let window = web_sys::window().ok_or("no window")?;
@@ -71,16 +76,29 @@ pub async fn run(canvas_id: String) -> Result<(), JsValue> {
         .dyn_into()
         .map_err(|_| "element is not a canvas")?;
     let (width, height) = (canvas.width(), canvas.height());
-    let fps_el = document.get_element_by_id("fps");
+    let readback = window
+        .location()
+        .search()
+        .map(|s| s.contains("present=readback"))
+        .unwrap_or(false);
 
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-    let surface = instance
-        .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
-        .map_err(|e| format!("create_surface failed: {e}"))?;
+    let renderer = if readback {
+        web_sys::console::log_1(&"burysu: readback presentation fallback active".into());
+        Renderer::new_offscreen(&instance, width, height).await
+    } else {
+        let surface = instance
+            .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+            .map_err(|e| format!("create_surface failed: {e}"))?;
+        Renderer::new(&instance, surface, width, height).await
+    }
+    .map_err(|e| JsValue::from_str(&e))?;
 
-    let renderer = Renderer::new(&instance, surface, width, height)
-        .await
-        .map_err(|e| JsValue::from_str(&e))?;
+    // Surface swallowed validation errors — wgpu's error scopes otherwise
+    // hide them from both the console and the app.
+    renderer.device().on_uncaptured_error(Box::new(|e| {
+        web_sys::console::error_1(&format!("burysu wgpu error: {e}").into());
+    }));
 
     let app: SharedApp = Rc::new(RefCell::new(App {
         renderer,
@@ -95,20 +113,32 @@ pub async fn run(canvas_id: String) -> Result<(), JsValue> {
     set_text("status", &app.borrow().status());
     attach_input(&canvas, &document, &app);
 
-    // requestAnimationFrame loop (the standard Rc<RefCell<Closure>> dance).
+    if readback {
+        let ctx: web_sys::CanvasRenderingContext2d = canvas
+            .get_context("2d")
+            .ok()
+            .flatten()
+            .ok_or("no 2d context for readback presentation")?
+            .dyn_into()
+            .map_err(|_| "not a 2d context")?;
+        start_readback_loop(app, ctx, width, height);
+    } else {
+        start_surface_loop(app);
+    }
+    Ok(())
+}
+
+/// Normal path: render straight into the canvas swapchain each rAF tick.
+fn start_surface_loop(app: SharedApp) {
+    let fps = FpsCounter::new();
     let cb: FrameCallback = Rc::new(RefCell::new(None));
     let cb_starter = cb.clone();
     let t0 = js_sys::Date::now();
-    let mut frames = 0u32;
-    let mut window_start = t0;
-    let mut first_frame = true;
-    let app_frame = app.clone();
 
     *cb_starter.borrow_mut() = Some(Closure::new(move || {
-        let now = js_sys::Date::now();
-        let t = ((now - t0) / 1000.0) as f32;
+        let t = ((js_sys::Date::now() - t0) / 1000.0) as f32;
         {
-            let mut app = app_frame.borrow_mut();
+            let mut app = app.borrow_mut();
             if !app.interacted {
                 app.camera.yaw = t * 0.15;
             }
@@ -118,27 +148,100 @@ pub async fn run(canvas_id: String) -> Result<(), JsValue> {
                 return; // don't reschedule — stop the loop on surface loss
             }
         }
-        if first_frame {
-            first_frame = false;
-            web_sys::console::log_1(&"burysu: first frame presented".into());
-        }
-
-        // FPS readout for the Pi 5 spike (bench/PI5-SPIKE.md).
-        frames += 1;
-        if frames == 60 {
-            let ms = (now - window_start) / 60.0;
-            if let Some(el) = &fps_el {
-                el.set_text_content(Some(&format!("{:.0} fps ({ms:.1} ms/frame)", 1000.0 / ms)));
-            }
-            frames = 0;
-            window_start = now;
-        }
-
+        fps.frame_done();
         request_frame(&cb);
     }));
 
     request_frame(&cb_starter);
-    Ok(())
+}
+
+/// Fallback path: render offscreen, await the readback, blit via 2D canvas.
+/// At most one frame is in flight; rAF ticks that arrive while a readback is
+/// pending are skipped, so the loop self-paces to the readback latency.
+fn start_readback_loop(
+    app: SharedApp,
+    ctx: web_sys::CanvasRenderingContext2d,
+    width: u32,
+    height: u32,
+) {
+    let fps = FpsCounter::new();
+    let busy = Rc::new(std::cell::Cell::new(false));
+    let cb: FrameCallback = Rc::new(RefCell::new(None));
+    let cb_starter = cb.clone();
+    let t0 = js_sys::Date::now();
+
+    *cb_starter.borrow_mut() = Some(Closure::new(move || {
+        if !busy.get() {
+            busy.set(true);
+            let t = ((js_sys::Date::now() - t0) / 1000.0) as f32;
+            let frame = {
+                let mut app = app.borrow_mut();
+                if !app.interacted {
+                    app.camera.yaw = t * 0.15;
+                }
+                let (camera, wireframe) = (app.camera, app.wireframe);
+                app.renderer.render_offscreen(&camera, t, wireframe)
+            };
+            let (ctx, busy, fps) = (ctx.clone(), busy.clone(), fps.clone());
+            spawn_local(async move {
+                match frame.await {
+                    Ok(pixels) => {
+                        match web_sys::ImageData::new_with_u8_clamped_array_and_sh(
+                            wasm_bindgen::Clamped(&pixels),
+                            width,
+                            height,
+                        )
+                        .and_then(|img| ctx.put_image_data(&img, 0.0, 0.0))
+                        {
+                            Ok(()) => fps.frame_done(),
+                            Err(e) => web_sys::console::error_1(
+                                &format!("readback blit failed: {e:?}").into(),
+                            ),
+                        }
+                    }
+                    Err(e) => {
+                        web_sys::console::error_1(&format!("readback render failed: {e}").into())
+                    }
+                }
+                busy.set(false);
+            });
+        }
+        request_frame(&cb);
+    }));
+
+    request_frame(&cb_starter);
+}
+
+/// FPS readout for the Pi 5 spike (bench/PI5-SPIKE.md) + the one-time
+/// first-frame console marker that headless/SSH runs grep for.
+#[derive(Clone)]
+struct FpsCounter {
+    state: Rc<std::cell::Cell<(u32, f64, bool)>>, // (frames, window_start, first_done)
+}
+
+impl FpsCounter {
+    fn new() -> Self {
+        Self {
+            state: Rc::new(std::cell::Cell::new((0, js_sys::Date::now(), false))),
+        }
+    }
+
+    fn frame_done(&self) {
+        let (mut frames, mut window_start, mut first_done) = self.state.get();
+        if !first_done {
+            first_done = true;
+            web_sys::console::log_1(&"burysu: first frame presented".into());
+        }
+        frames += 1;
+        if frames == 60 {
+            let now = js_sys::Date::now();
+            let ms = (now - window_start) / 60.0;
+            set_text("fps", &format!("{:.0} fps ({ms:.1} ms/frame)", 1000.0 / ms));
+            frames = 0;
+            window_start = now;
+        }
+        self.state.set((frames, window_start, first_done));
+    }
 }
 
 fn listen<F: FnMut(web_sys::Event) + 'static>(target: &web_sys::EventTarget, event: &str, cb: F) {
@@ -205,6 +308,13 @@ fn attach_input(
             "w" => {
                 app.wireframe = !app.wireframe;
                 set_text("status", &app.status());
+                return;
+            }
+            "d" => {
+                let dump = app.renderer.debug_dump();
+                spawn_local(async move {
+                    web_sys::console::log_1(&format!("burysu-debug: {}", dump.await).into());
+                });
                 return;
             }
             _ => return,

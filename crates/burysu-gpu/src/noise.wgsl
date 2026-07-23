@@ -14,7 +14,11 @@ struct NoiseParams {
   _pad: f32,
 };
 
-@group(0) @binding(0) var<uniform> P: NoiseParams;
+// Storage, not uniform: V3D (Pi 5) GLES misreads uniform-struct members past
+// the first 16-byte slot in compute stages — the f32 half of this struct came
+// back as bit-cast garbage (pi5-findings.md, diag t25). Storage reads are
+// correct on every backend we target.
+@group(0) @binding(0) var<storage, read> P: NoiseParams;
 @group(0) @binding(1) var<storage, read_write> heights: array<f32>;
 // [i] = (min, max) per workgroup after reduce_pass1; [0] = global after pass2.
 @group(0) @binding(2) var<storage, read_write> minmax: array<vec2f>;

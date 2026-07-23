@@ -27,7 +27,43 @@ driver) in an **upstream-configured Chromium** — but **canvas presentation
 does not**: see the correction below. The core Vulkan path and the distro
 browser are both dead ends for now.
 
-## ⚠ Correction (M1): presentation never worked — canvas stays blank
+## ✅ Resolution (M1): readback presentation + driver workarounds = 30 fps on V3D
+
+The gaps below are now mitigated and terrain renders on Pi hardware:
+**V3D compat adapter, 1280×720, 30 fps (33 ms/frame)** via the readback
+presentation fallback (`?present=readback`), with GPU compute noise
+(≤1 frame per 512² regen) and wireframe both verified by screenshot.
+SwiftShader floor on the same setup: 12–13 fps. Launch recipe:
+
+```sh
+chrome --use-angle=gles --enable-unsafe-webgpu --use-webgpu-adapter=opengles \
+  --enable-features=WebGPUCompatibilityMode \
+  'http://<host>:8080/?compat=1&present=readback'
+```
+
+### V3D driver bugs found (and the layout rules that dodge them)
+
+Isolated with the self-checking WebGPU bisect in `app/diag.html` (t1–t30) —
+run it on any suspect device; each test prints pass/fail to the console:
+
+1. **Multi-slot uniform structs are misread in fragment and compute
+   stages** — members past the first 16-byte slot alias back to slot 0
+   (diag t21, t25: the f32 half of the noise params came back as bit-cast
+   copies of the u32 half). Fix: noise params moved to a read-only
+   **storage buffer**; storage reads are correct everywhere.
+2. **Several multi-member uniform-struct shapes silently kill vertex
+   draws** (no validation errors — the pipeline is "valid", fragments just
+   never appear; diag t11/t14/t27a/t28a). A mat4x4 member is one trigger
+   but not the only one. Fix: every uniform block is a **single vec4**, and
+   the mvp matrix travels as a **4×1 rgba32float texture** read with
+   `textureLoad` in the vertex shader (diag t30 validates the full design).
+3. The fragment stage now binds **no uniform blocks at all** (sun applied
+   per-vertex; normals are per-vertex anyway).
+
+These rules cost nothing on desktop (native tests still pass bit-identical)
+and are documented in the `terrain.wgsl` header.
+
+## Historical: the blank-canvas investigation (M1)
 
 The fps/console numbers below are real GPU work (compute kernels validate
 against the CPU reference, buffer readbacks return correct data, the render
@@ -54,9 +90,9 @@ Lessons + consequences:
   (scrot + canvas-region pixel check, as now done).
 - Pi visual output needs one of: (a) the upstream Chromium fix landing, or
   (b) an app-side **readback presentation fallback** — render to an
-  offscreen texture, map to CPU, blit via 2D-canvas `putImageData`
-  (~220 MB/s at 720p60; well within Pi 5 memory bandwidth). Option (b) is
-  the credible near-term path and is a candidate M1.x/M2 work item.
+  offscreen texture, map to CPU, blit via 2D-canvas `putImageData`.
+  **Option (b) is now implemented** (`?present=readback`) and delivers
+  30 fps at 720p on the V3D compat adapter (see Resolution above).
 - Dawn parses WGSL strictly to spec (e.g. mixing `*` and `^` without
   parentheses is an error) while native naga accepts it — native tests
   passing does not mean the browser will even compile the shader. A

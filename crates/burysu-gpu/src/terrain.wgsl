@@ -3,12 +3,17 @@
 // ramp. The heightmap holds raw generator output; normalization to [0,1]
 // happens here using the GPU-reduced (min, max) in `norm`, so regenerating
 // terrain never round-trips through the CPU.
+//
+// LAYOUT RULES (V3D / Pi 5 GLES driver bugs — pi5-findings.md):
+// every uniform block is a single vec4 (multi-slot uniform structs are
+// misread in fragment/compute stages, and several multi-member shapes
+// silently kill vertex draws); the mvp matrix therefore arrives as a 4×1
+// rgba32float texture, and the fragment stage binds no uniforms at all
+// (sun direction is applied per-vertex — normals are per-vertex anyway).
 
-struct Uniforms {
-    mvp: mat4x4<f32>,
-    sun_dir: vec4<f32>,
-    // x: grid n (vertices per side), y: extent, z: height scale, w: time
-    params: vec4<f32>,
+// x: grid n (vertices per side), y: extent, z: height scale, w: time
+struct Params {
+    v: vec4<f32>,
 };
 
 // x: height min, y: height max, z: heightmap texel size, w: unused.
@@ -18,9 +23,12 @@ struct Norm {
     v: vec4<f32>,
 };
 
-@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var heightmap: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> norm: Norm;
+@group(0) @binding(3) var mvp_tex: texture_2d<f32>;
+
+const SUN_DIR: vec3<f32> = vec3<f32>(0.55, 0.65, 0.3);
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -30,7 +38,7 @@ struct VsOut {
 
 // x/z are in grid-vertex coordinates; the heightmap may be higher-res.
 fn height_at(x: i32, z: i32) -> f32 {
-    let n = i32(u.params.x);
+    let n = i32(params.v.x);
     let hm = i32(norm.v.z);
     let cx = clamp(x, 0, n - 1) * (hm - 1) / (n - 1);
     let cz = clamp(z, 0, n - 1) * (hm - 1) / (n - 1);
@@ -40,11 +48,11 @@ fn height_at(x: i32, z: i32) -> f32 {
 
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
-    let n = u32(u.params.x);
+    let n = u32(params.v.x);
     let x = i32(vi % n);
     let z = i32(vi / n);
-    let extent = u.params.y;
-    let hs = u.params.z;
+    let extent = params.v.y;
+    let hs = params.v.z;
 
     let h = height_at(x, z);
     let fx = (f32(x) / f32(n - 1u) - 0.5) * extent;
@@ -54,8 +62,15 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
     let dx = (height_at(x + 1, z) - height_at(x - 1, z)) * hs / (2.0 * step);
     let dz = (height_at(x, z + 1) - height_at(x, z - 1)) * hs / (2.0 * step);
 
+    let mvp = mat4x4<f32>(
+        textureLoad(mvp_tex, vec2<i32>(0, 0), 0),
+        textureLoad(mvp_tex, vec2<i32>(1, 0), 0),
+        textureLoad(mvp_tex, vec2<i32>(2, 0), 0),
+        textureLoad(mvp_tex, vec2<i32>(3, 0), 0),
+    );
+
     var out: VsOut;
-    out.pos = u.mvp * vec4<f32>(fx, h * hs, fz, 1.0);
+    out.pos = mvp * vec4<f32>(fx, h * hs, fz, 1.0);
     out.normal = normalize(vec3<f32>(-dx, 1.0, -dz));
     out.height = h;
     return out;
@@ -64,7 +79,7 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let normal = normalize(in.normal);
-    let ndl = max(dot(normal, normalize(u.sun_dir.xyz)), 0.0);
+    let ndl = max(dot(normal, normalize(SUN_DIR)), 0.0);
     let slope = 1.0 - normal.y;
 
     let grass = vec3<f32>(0.23, 0.32, 0.16);

@@ -5,7 +5,10 @@
 > Chromium + `--use-angle=gles --enable-unsafe-webgpu --use-webgpu-adapter=opengles
 > --enable-features=WebGPUCompatibilityMode`, page opened with `?compat=1`);
 > the §2 flags below are insufficient on distro Chromium (Dawn rejects V3DV,
-> no bundled SwiftShader, no GLES backend). 60 fps vsync-capped at 720p.
+> no bundled SwiftShader, no GLES backend). Add `&present=readback` to the
+> URL — WebGPU canvas compositing is broken on Linux-GLES Chromium, so the
+> app blits frames through a 2D canvas instead. Verified: **30 fps at 720p
+> on the V3D compat adapter** (12 fps SwiftShader floor).
 
 Goal (IMPLEMENTATION.md M0): run "hello terrain" on a real Raspberry Pi 5
 (4GB) under Chromium + V3DV Vulkan, record what works, and confirm or amend

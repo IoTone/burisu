@@ -235,11 +235,12 @@ mode executes GPU work at full speed; therefore all shipped shaders must be
 compat-clean (notably: no storage buffers in vertex shaders, 4096² texture cap,
 ≤256 compute invocations/workgroup), and the app requests adapters core →
 compatibility → SwiftShader (with a visible software-rendering notice).
-**Known gap (M1):** Chromium on Linux-GLES cannot yet composite WebGPU canvas
-swapchains (no EGLImage shared-image backing), so on the Pi the canvas stays
-blank despite correct GPU execution; mitigation is an app-side readback
-presentation fallback (offscreen render → map → 2D-canvas blit) or the pending
-upstream fix — see pi5-findings.md correction.
+**Presentation (M1):** Chromium on Linux-GLES cannot yet composite WebGPU
+canvas swapchains, so the Pi uses the implemented **readback presentation
+fallback** (`?present=readback`: offscreen render → map → 2D-canvas blit),
+delivering 30 fps at 720p on V3D hardware. Shipped shaders additionally follow
+the V3D uniform-layout rules (single-vec4 uniform blocks, matrices via
+texture, params via storage buffer in compute) — see pi5-findings.md.
 
 | ID | Requirement | Target (Pi 5) |
 |---|---|---|
