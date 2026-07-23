@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/burysu-core",
+    "crates/burysu-muse",
+    "crates/burysu-gpu",
+    "crates/burysu-wasm",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+burysu-core = { path = "crates/burysu-core" }
+burysu-gpu = { path = "crates/burysu-gpu" }
+burysu-muse = { path = "crates/burysu-muse" }
+wgpu = "24"
+glam = "0.29"
+bytemuck = { version = "1", features = ["derive"] }
+
+# The wasm binary is the payload budget (FSD NFR-2); keep release builds small.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

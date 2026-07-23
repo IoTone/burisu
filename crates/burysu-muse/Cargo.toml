@@ -1,0 +1,6 @@
+[package]
+name = "burysu-muse"
+description = "Scene Intent DSL: surface syntax, parser, and (later) intent engine + compiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>burysu — hello terrain (M0)</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 12px;
+      background: linear-gradient(#2e3440, #3b4252); color: #e5e9f0;
+      font: 13px/1.5 system-ui, sans-serif;
+    }
+    canvas { border: 1px solid #202531; border-radius: 6px; max-width: 96vw; height: auto; }
+    #hud { display: flex; gap: 16px; flex-wrap: wrap; justify-content: center; }
+    #hud span { opacity: 0.85; }
+    #fps { color: #88c0d0; min-width: 12ch; }
+    #error { color: #d08770; max-width: 60ch; text-align: center; white-space: pre-wrap; }
+    details { max-width: 90vw; }
+    pre { font-size: 11px; max-height: 30vh; overflow: auto; background: #262b36; padding: 8px; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <h3>burysu — hello terrain (M0)</h3>
+  <canvas id="viewport" width="1280" height="720"></canvas>
+  <div id="hud">
+    <span id="fps">—</span>
+    <span id="adapter">detecting GPU…</span>
+  </div>
+  <div id="error"></div>
+  <details>
+    <summary>Adapter limits (copy into docs/pi5-findings.md)</summary>
+    <pre id="limits">…</pre>
+  </details>
+
+  <script type="module">
+    const errEl = document.getElementById("error");
+    const show = (msg) => { errEl.textContent = msg; };
+
+    // Capability check (FR-APP-2) + diagnostics for the Pi 5 spike.
+    if (!navigator.gpu) {
+      show("This browser has no WebGPU (navigator.gpu missing).\n" +
+           "Chromium: chrome://flags → 'Unsafe WebGPU' + Vulkan; see bench/PI5-SPIKE.md.");
+    } else {
+      try {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error("requestAdapter() returned null");
+        const info = adapter.info ?? {};
+        document.getElementById("adapter").textContent =
+          `${info.vendor ?? "?"} · ${info.architecture ?? info.device ?? "?"} · ${info.description ?? ""}`;
+        const limits = {};
+        for (const k in Object.getPrototypeOf(adapter.limits)) limits[k] = adapter.limits[k];
+        document.getElementById("limits").textContent =
+          JSON.stringify({ info, features: [...adapter.features], limits }, null, 2);
+
+        const { default: init, run } = await import("./pkg/burysu.js");
+        await init();
+        await run("viewport");
+      } catch (e) {
+        show(`Failed to start: ${e.message ?? e}`);
+      }
+    }
+  </script>
+</body>
+</html>

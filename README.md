@@ -16,6 +16,20 @@ burysu is a remake of the old KPT Bryce program, done in WASM, and made easy to 
 - Can run on a low scale Raspi5 or similar in 4GB ram or less
 - Use Browser WebGPU
 
+## Getting Started
+
+Prerequisites: Rust (stable) with the `wasm32-unknown-unknown` target, and
+[wasm-pack](https://rustwasm.github.io/wasm-pack/). No Node required yet.
+
+```sh
+./scripts/build-web.sh                  # build WASM bundle into app/pkg + size check
+python3 -m http.server -d app 8080      # then open http://localhost:8080
+```
+
+You should see a slowly orbiting fractal terrain ("hello terrain", milestone
+M0). Requires a WebGPU-enabled browser; on a Raspberry Pi 5 follow
+[bench/PI5-SPIKE.md](bench/PI5-SPIKE.md).
+
 ## Design
 
 - [Functional Specification (FSD)](docs/FSD.md) — scope, requirements, architecture, budgets, risks

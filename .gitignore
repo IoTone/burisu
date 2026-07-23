@@ -1,0 +1,4 @@
+/target
+/app/pkg
+node_modules
+*.log
