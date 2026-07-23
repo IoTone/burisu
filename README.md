@@ -36,6 +36,8 @@ M0). Requires a WebGPU-enabled browser; on a Raspberry Pi 5 follow
 - [UX Plan](docs/UX.md) — design language, application anatomy, labs, flows, accessibility
 - [Assistant Design](docs/ASSISTANT.md) — the "Muse" frontend: a REPL-first scene DSL that runs the UI (Poplog-inspired), text/STT intent parsing, tiered optional LLM backends, camera flyby
 - [Implementation Roadmap](docs/IMPLEMENTATION.md) — stack decision, repo layout, milestones M0–M6 + M-AI
+- [WebGPU Platform Notes](docs/WEBGPU-PLATFORM-NOTES.md) — bug catalog from bring-up: x86 vs Pi 5, driver bugs, workarounds, testing traps
+- [Pi 5 Findings](docs/pi5-findings.md) — the Pi deep-dive with screenshots (compat mode, readback presentation, 30 fps on V3D)
 
 Summary: Rust engine compiled to WASM using `wgpu` for WebGPU (scene model, terrain
 generation, progressive ray-traced renderer), with a TypeScript/Svelte UI shell that
