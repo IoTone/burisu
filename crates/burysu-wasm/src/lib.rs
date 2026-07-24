@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use burysu_core::{
     io, Command, Document, Event, Heightmap, NoiseKind, NoiseParams, ObjectId, ObjectKind, Query,
-    Scene, TerrainPick, TerrainSource, Transform,
+    Scene, Sky, TerrainPick, TerrainSource, Transform,
 };
 use burysu_gpu::{OrbitCamera, Renderer};
 use wasm_bindgen::prelude::*;
@@ -611,6 +611,23 @@ fn attach_input(
             "3" => terrain_edit(&app, &|p, _| p.kind = NoiseKind::Billow),
             "4" => terrain_edit(&app, &|p, _| p.kind = NoiseKind::DiamondSquare),
             "r" => terrain_edit(&app, &|p, _| p.seed = p.seed.wrapping_add(1)),
+            "s" | "[" | "]" | "-" | "=" => {
+                let mut sky = app.doc.scene.sky.clone();
+                match key.as_str() {
+                    "s" => {
+                        let i = Sky::PRESETS
+                            .iter()
+                            .position(|p| *p == sky.preset)
+                            .unwrap_or(0);
+                        sky.preset = Sky::PRESETS[(i + 1) % Sky::PRESETS.len()].into();
+                    }
+                    "[" => sky.sun_azimuth = (sky.sun_azimuth - 15.0).rem_euclid(360.0),
+                    "]" => sky.sun_azimuth = (sky.sun_azimuth + 15.0).rem_euclid(360.0),
+                    "-" => sky.sun_elevation = (sky.sun_elevation - 10.0).max(2.0),
+                    _ => sky.sun_elevation = (sky.sun_elevation + 10.0).min(88.0),
+                }
+                Some(Command::SetSky { sky })
+            }
             "g" => terrain_edit(&app, &|_, s| *s = if *s == 256 { 512 } else { 256 }),
             "w" => {
                 app.wireframe = !app.wireframe;

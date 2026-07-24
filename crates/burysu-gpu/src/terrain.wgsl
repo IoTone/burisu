@@ -27,8 +27,9 @@ struct Norm {
 @group(0) @binding(1) var heightmap: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> norm: Norm;
 @group(0) @binding(3) var mvp_tex: texture_2d<f32>;
-
-const SUN_DIR: vec3<f32> = vec3<f32>(0.55, 0.65, 0.3);
+// Environment (fragment): texel 0 = sun_dir + intensity, 1 = fog rgb +
+// density, 4 = sun color. See sky.wgsl for the full layout.
+@group(0) @binding(4) var env: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -78,8 +79,11 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let sun = textureLoad(env, vec2<i32>(0, 0), 0);
+    let fog = textureLoad(env, vec2<i32>(1, 0), 0);
+    let sun_color = textureLoad(env, vec2<i32>(4, 0), 0).rgb;
     let normal = normalize(in.normal);
-    let ndl = max(dot(normal, normalize(SUN_DIR)), 0.0);
+    let ndl = max(dot(normal, normalize(sun.xyz)), 0.0);
     let slope = 1.0 - normal.y;
 
     let grass = vec3<f32>(0.23, 0.32, 0.16);
@@ -91,8 +95,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     albedo = mix(albedo, snow, snowiness);
 
     let ambient = 0.25;
-    let lit = albedo * (ambient + (1.0 - ambient) * ndl);
-    return vec4<f32>(lit, 1.0);
+    let lit = albedo * sun_color * sun.w * (ambient + (1.0 - ambient) * ndl);
+    // Distance fog: fragment builtin w is 1/clip_w → view depth = 1/w.
+    let dist = 1.0 / in.pos.w;
+    let f = 1.0 - exp(-pow(dist * fog.a * 0.55, 2.0));
+    return vec4<f32>(mix(lit, fog.rgb, f), 1.0);
 }
 
 // Wireframe preview (classic Bryce nav view) — same displacement, flat color.

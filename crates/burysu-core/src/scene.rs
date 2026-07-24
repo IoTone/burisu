@@ -124,6 +124,68 @@ impl Default for Sky {
     }
 }
 
+/// Colors + parameters a sky preset contributes to lighting. Shared by the
+/// preview pipeline and (later) the final tracer so they agree on light.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkyPalette {
+    pub horizon: [f32; 3],
+    pub zenith: [f32; 3],
+    pub sun_color: [f32; 3],
+    pub sun_intensity: f32,
+    pub fog_color: [f32; 3],
+    pub fog_density: f32,
+}
+
+impl Sky {
+    pub const PRESETS: [&'static str; 4] = ["clear-day", "dusk", "night", "overcast"];
+
+    /// World-space unit direction *toward* the sun. Azimuth 0° = +Z,
+    /// increasing clockwise when viewed from above; elevation 0° = horizon.
+    pub fn sun_direction(&self) -> [f32; 3] {
+        let az = self.sun_azimuth.to_radians();
+        let el = self.sun_elevation.to_radians();
+        [el.cos() * az.sin(), el.sin(), el.cos() * az.cos()]
+    }
+
+    pub fn palette(&self) -> SkyPalette {
+        match self.preset.as_str() {
+            "dusk" => SkyPalette {
+                horizon: [0.92, 0.48, 0.25],
+                zenith: [0.18, 0.16, 0.34],
+                sun_color: [1.0, 0.55, 0.30],
+                sun_intensity: 0.85,
+                fog_color: [0.75, 0.46, 0.32],
+                fog_density: 0.30,
+            },
+            "night" => SkyPalette {
+                horizon: [0.08, 0.10, 0.16],
+                zenith: [0.01, 0.02, 0.05],
+                sun_color: [0.75, 0.80, 0.95], // moonlight
+                sun_intensity: 0.25,
+                fog_color: [0.05, 0.07, 0.11],
+                fog_density: 0.25,
+            },
+            "overcast" => SkyPalette {
+                horizon: [0.72, 0.74, 0.77],
+                zenith: [0.52, 0.55, 0.60],
+                sun_color: [0.9, 0.9, 0.92],
+                sun_intensity: 0.45,
+                fog_color: [0.70, 0.72, 0.75],
+                fog_density: 0.45,
+            },
+            // "clear-day" and anything unknown.
+            _ => SkyPalette {
+                horizon: [0.74, 0.82, 0.90],
+                zenith: [0.25, 0.45, 0.72],
+                sun_color: [1.0, 0.98, 0.92],
+                sun_intensity: 1.0,
+                fog_color: [0.66, 0.73, 0.82],
+                fog_density: 0.18,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct Scene {
     pub sky: Sky,

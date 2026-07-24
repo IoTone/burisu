@@ -12,7 +12,7 @@ pub use noise::NoiseGen;
 
 use std::collections::HashMap;
 
-use burysu_core::{Heightmap, NoiseParams, ObjectKind, Scene, TerrainSource};
+use burysu_core::{Heightmap, NoiseParams, ObjectKind, Scene, Sky, TerrainSource};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use mesh::{MeshData, MeshKind};
 
@@ -98,6 +98,11 @@ pub struct Renderer {
     terrain_visible: bool,
     terrain_height_scale: f32,
     selected: Option<burysu_core::ObjectId>,
+    // --- sky/environment (M3) ---
+    env_tex: wgpu::Texture,
+    invvp_tex: wgpu::Texture,
+    sky_pipeline: wgpu::RenderPipeline,
+    sky_bind_group: wgpu::BindGroup,
 }
 
 impl Renderer {
@@ -209,6 +214,26 @@ impl Renderer {
         let noise = NoiseGen::new(&device, DEFAULT_HM_SIZE);
         let hm_texture = create_hm_texture(&device, DEFAULT_HM_SIZE);
 
+        // Environment + inverse-VP textures (M3 sky/fog; V3D-safe fs inputs).
+        let small_tex = |label: &str, w: u32| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        };
+        let env_tex = small_tex("environment", 8);
+        let invvp_tex = small_tex("inverse vp", 4);
+
         // --- Uniforms + bind group
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("uniforms"),
@@ -279,6 +304,16 @@ impl Renderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let bind_group = make_bind_group(
@@ -287,6 +322,7 @@ impl Renderer {
             &uniform_buf,
             &norm_buf,
             &mvp_tex,
+            &env_tex,
             &hm_texture,
         );
 
@@ -364,6 +400,16 @@ impl Renderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let mesh_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -414,6 +460,88 @@ impl Renderer {
         };
         let mesh_opaque = make_mesh_pipeline(false);
         let mesh_transparent = make_mesh_pipeline(true);
+
+        // --- Sky dome (M3) ---
+        let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sky"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("sky.wgsl").into()),
+        });
+        let tex_entry = |binding, visibility| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let sky_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sky bgl"),
+            entries: &[
+                tex_entry(0, wgpu::ShaderStages::VERTEX),
+                tex_entry(1, wgpu::ShaderStages::FRAGMENT),
+            ],
+        });
+        let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sky"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("sky layout"),
+                    bind_group_layouts: &[&sky_bgl],
+                    push_constant_ranges: &[],
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: &sky_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &sky_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth24Plus,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let sky_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sky bg"),
+            layout: &sky_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(
+                        &invvp_tex.create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(
+                        &env_tex.create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+            ],
+        });
 
         let mut meshes = HashMap::new();
         for kind in MeshKind::ALL {
@@ -466,7 +594,12 @@ impl Renderer {
             terrain_visible: true,
             terrain_height_scale: HEIGHT_SCALE,
             selected: None,
+            env_tex,
+            invvp_tex,
+            sky_pipeline,
+            sky_bind_group,
         };
+        renderer.write_environment(&Sky::default());
         renderer.regenerate(&NoiseParams::default(), DEFAULT_HM_SIZE);
         Ok(renderer)
     }
@@ -476,6 +609,7 @@ impl Renderer {
     /// list (transforms, colors, visibility). Cheap when nothing changed
     /// except transforms.
     pub fn sync_scene(&mut self, scene: &Scene) -> Result<(), String> {
+        self.write_environment(&scene.sky);
         // --- Terrain: mirror the first visible terrain object.
         let terrain = scene
             .objects
@@ -554,6 +688,9 @@ impl Renderer {
                 .write_buffer(&color_buf, 0, bytemuck::cast_slice(&color));
 
             let view = mats_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let env_view = self
+                .env_tex
+                .create_view(&wgpu::TextureViewDescriptor::default());
             let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("object bg"),
                 layout: &self.mesh_bgl,
@@ -565,6 +702,10 @@ impl Renderer {
                     wgpu::BindGroupEntry {
                         binding: 1,
                         resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&env_view),
                     },
                 ],
             });
@@ -701,6 +842,7 @@ impl Renderer {
                 &self.uniform_buf,
                 &self.norm_buf,
                 &self.mvp_tex,
+                &self.env_tex,
                 &self.hm_texture,
             );
         }
@@ -747,6 +889,46 @@ impl Renderer {
         self.queue.submit(Some(encoder.finish()));
     }
 
+    /// Environment texture (sky.wgsl layout) from the document sky.
+    fn write_environment(&self, sky: &Sky) {
+        let p = sky.palette();
+        let sun = sky.sun_direction();
+        let texels: [[f32; 4]; 8] = [
+            [sun[0], sun[1], sun[2], p.sun_intensity],
+            [
+                p.fog_color[0],
+                p.fog_color[1],
+                p.fog_color[2],
+                p.fog_density,
+            ],
+            [p.horizon[0], p.horizon[1], p.horizon[2], 0.0],
+            [p.zenith[0], p.zenith[1], p.zenith[2], 0.0],
+            [p.sun_color[0], p.sun_color[1], p.sun_color[2], 0.0],
+            [0.0; 4],
+            [0.0; 4],
+            [0.0; 4],
+        ];
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.env_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice(&texels),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(128),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 8,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
     fn write_frame_uniforms(&self, camera: &OrbitCamera, t: f32) {
         let uniforms = Uniforms {
             params: [GRID_N as f32, EXTENT, self.terrain_height_scale, t],
@@ -755,6 +937,7 @@ impl Renderer {
             .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
         let vp = camera.view_proj(self.aspect);
         write_matrix_row(&self.queue, &self.mvp_tex, 0, &vp);
+        write_matrix_row(&self.queue, &self.invvp_tex, 0, &vp.inverse());
         // Per-object combined MVPs (row 0 of each object's matrix texture).
         for draw in &self.object_draws {
             write_matrix_row(&self.queue, &draw.mats_tex, 0, &(vp * draw.model));
@@ -793,6 +976,9 @@ impl Renderer {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
+        pass.set_pipeline(&self.sky_pipeline);
+        pass.set_bind_group(0, &self.sky_bind_group, &[]);
+        pass.draw(0..3, 0..1);
         if self.terrain_visible {
             pass.set_bind_group(0, &self.bind_group, &[]);
             if wireframe {
@@ -1032,10 +1218,12 @@ fn make_bind_group(
     uniform_buf: &wgpu::Buffer,
     norm_buf: &wgpu::Buffer,
     mvp_tex: &wgpu::Texture,
+    env_tex: &wgpu::Texture,
     hm_texture: &wgpu::Texture,
 ) -> wgpu::BindGroup {
     let hm_view = hm_texture.create_view(&wgpu::TextureViewDescriptor::default());
     let mvp_view = mvp_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let env_view = env_tex.create_view(&wgpu::TextureViewDescriptor::default());
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("terrain bg"),
         layout: bgl,
@@ -1055,6 +1243,10 @@ fn make_bind_group(
             wgpu::BindGroupEntry {
                 binding: 3,
                 resource: wgpu::BindingResource::TextureView(&mvp_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(&env_view),
             },
         ],
     })

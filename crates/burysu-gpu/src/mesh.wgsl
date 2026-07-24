@@ -10,8 +10,7 @@ struct Color {
 
 @group(0) @binding(0) var<uniform> color: Color;
 @group(0) @binding(1) var mats: texture_2d<f32>;
-
-const SUN_DIR: vec3<f32> = vec3<f32>(0.55, 0.65, 0.3);
+@group(0) @binding(2) var env: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -42,10 +41,15 @@ fn vs_main(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>) -> 
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let sun = textureLoad(env, vec2<i32>(0, 0), 0);
+    let fog = textureLoad(env, vec2<i32>(1, 0), 0);
+    let sun_color = textureLoad(env, vec2<i32>(4, 0), 0).rgb;
     let n = normalize(in.normal);
     // Two-sided lambert so thin planes light from both sides.
-    let ndl = abs(dot(n, normalize(SUN_DIR)));
+    let ndl = abs(dot(n, normalize(sun.xyz)));
     let ambient = 0.3;
-    let lit = in.tint.rgb * (ambient + (1.0 - ambient) * ndl);
-    return vec4<f32>(lit, in.tint.a);
+    let lit = in.tint.rgb * sun_color * sun.w * (ambient + (1.0 - ambient) * ndl);
+    let dist = 1.0 / in.pos.w;
+    let f = 1.0 - exp(-pow(dist * fog.a * 0.55, 2.0));
+    return vec4<f32>(mix(lit, fog.rgb, f), in.tint.a);
 }
