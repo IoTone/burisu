@@ -23,6 +23,7 @@ fn out_of_frame_occluder_casts_visible_shadow() {
             source: TerrainSource::Procedural(NoiseParams::default()),
             size: 128,
             height_scale: 0.55,
+            material: String::new(),
         },
         transform: Transform::default(),
     })

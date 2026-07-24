@@ -76,6 +76,7 @@ fn scene_mirror_renders_objects() {
             source: TerrainSource::Procedural(NoiseParams::default()),
             size: 128,
             height_scale: 0.55,
+            material: String::new(),
         },
         0.0,
     );

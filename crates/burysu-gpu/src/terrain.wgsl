@@ -34,6 +34,8 @@ struct Norm {
 // Sun-view depth (r32float color target, sampled with textureLoad — the
 // V3D-safe alternative to comparison samplers).
 @group(0) @binding(5) var shadow_map: texture_2d<f32>;
+// Material layers (material.rs): texel 2i = color, 2i+1 = [alt0, alt1, s0, s1].
+@group(0) @binding(6) var material_tex: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -139,13 +141,21 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let ndl = max(dot(normal, normalize(sun.xyz)), 0.0);
     let slope = 1.0 - normal.y;
 
-    let grass = vec3<f32>(0.23, 0.32, 0.16);
-    let rock = vec3<f32>(0.42, 0.38, 0.35);
-    let snow = vec3<f32>(0.92, 0.93, 0.95);
-
-    var albedo = mix(grass, rock, smoothstep(0.05, 0.25, slope));
-    let snowiness = smoothstep(0.62, 0.78, in.height) * (1.0 - smoothstep(0.15, 0.4, slope));
-    albedo = mix(albedo, snow, snowiness);
+    // Four-layer procedural material: blend by altitude/slope windows.
+    var acc = vec3<f32>(0.0);
+    var wsum = 0.0;
+    for (var l = 0; l < 4; l++) {
+        let c = textureLoad(material_tex, vec2<i32>(l * 2, 0), 0).rgb;
+        let r = textureLoad(material_tex, vec2<i32>(l * 2 + 1, 0), 0);
+        let wa = smoothstep(r.x - 0.08, r.x + 0.08, in.height)
+            * (1.0 - smoothstep(r.y - 0.08, r.y + 0.08, in.height));
+        let ws = smoothstep(r.z - 0.06, r.z + 0.06, slope)
+            * (1.0 - smoothstep(r.w - 0.06, r.w + 0.06, slope));
+        let w = wa * ws + 1e-4;
+        acc += c * w;
+        wsum += w;
+    }
+    let albedo = acc / wsum;
 
     let ambient = 0.25;
     let lit = albedo * sun_color * sun.w * (ambient + (1.0 - ambient) * ndl * shadow_factor(in.shadow));

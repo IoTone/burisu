@@ -124,6 +124,7 @@ impl App {
                 source,
                 size,
                 height_scale,
+                ..
             } if !o.hidden => Some((source.clone(), *size, *height_scale)),
             _ => None,
         });
@@ -232,6 +233,7 @@ fn default_terrain() -> Command {
             source: TerrainSource::Procedural(NoiseParams::default()),
             size: burysu_gpu::DEFAULT_HM_SIZE,
             height_scale: 0.55,
+            material: String::new(),
         },
         transform: Transform::default(),
     }
@@ -580,37 +582,41 @@ fn attach_input(
         let mut app = a.borrow_mut();
         let key = e.key();
         // Terrain parameter keys mutate the first terrain via SetKind.
-        let terrain_edit = |app: &App, f: &dyn Fn(&mut NoiseParams, &mut u32)| -> Option<Command> {
-            let (id, kind) = app.first_terrain()?;
-            let ObjectKind::Terrain {
-                source,
-                size,
-                height_scale,
-            } = kind
-            else {
-                unreachable!()
+        let terrain_edit =
+            |app: &App, f: &dyn Fn(&mut NoiseParams, &mut u32, &mut String)| -> Option<Command> {
+                let (id, kind) = app.first_terrain()?;
+                let ObjectKind::Terrain {
+                    source,
+                    size,
+                    height_scale,
+                    material,
+                } = kind
+                else {
+                    unreachable!()
+                };
+                let mut params = match source {
+                    TerrainSource::Procedural(p) => *p,
+                    TerrainSource::ImportedPng { .. } => NoiseParams::default(),
+                };
+                let mut new_size = *size;
+                let mut new_material = material.clone();
+                f(&mut params, &mut new_size, &mut new_material);
+                Some(Command::SetKind {
+                    id,
+                    kind: ObjectKind::Terrain {
+                        source: TerrainSource::Procedural(params),
+                        size: new_size,
+                        height_scale: *height_scale,
+                        material: new_material,
+                    },
+                })
             };
-            let mut params = match source {
-                TerrainSource::Procedural(p) => *p,
-                TerrainSource::ImportedPng { .. } => NoiseParams::default(),
-            };
-            let mut new_size = *size;
-            f(&mut params, &mut new_size);
-            Some(Command::SetKind {
-                id,
-                kind: ObjectKind::Terrain {
-                    source: TerrainSource::Procedural(params),
-                    size: new_size,
-                    height_scale: *height_scale,
-                },
-            })
-        };
         let cmd = match key.as_str() {
-            "1" => terrain_edit(&app, &|p, _| p.kind = NoiseKind::Fbm),
-            "2" => terrain_edit(&app, &|p, _| p.kind = NoiseKind::Ridged),
-            "3" => terrain_edit(&app, &|p, _| p.kind = NoiseKind::Billow),
-            "4" => terrain_edit(&app, &|p, _| p.kind = NoiseKind::DiamondSquare),
-            "r" => terrain_edit(&app, &|p, _| p.seed = p.seed.wrapping_add(1)),
+            "1" => terrain_edit(&app, &|p, _, _| p.kind = NoiseKind::Fbm),
+            "2" => terrain_edit(&app, &|p, _, _| p.kind = NoiseKind::Ridged),
+            "3" => terrain_edit(&app, &|p, _, _| p.kind = NoiseKind::Billow),
+            "4" => terrain_edit(&app, &|p, _, _| p.kind = NoiseKind::DiamondSquare),
+            "r" => terrain_edit(&app, &|p, _, _| p.seed = p.seed.wrapping_add(1)),
             "s" | "[" | "]" | "-" | "=" => {
                 let mut sky = app.doc.scene.sky.clone();
                 match key.as_str() {
@@ -628,7 +634,15 @@ fn attach_input(
                 }
                 Some(Command::SetSky { sky })
             }
-            "g" => terrain_edit(&app, &|_, s| *s = if *s == 256 { 512 } else { 256 }),
+            "g" => terrain_edit(&app, &|_, s, _| *s = if *s == 256 { 512 } else { 256 }),
+            "m" => terrain_edit(&app, &|_, _, m| {
+                let i = burysu_core::MATERIAL_PRESETS
+                    .iter()
+                    .position(|p| *p == m.as_str())
+                    .unwrap_or(0);
+                *m = burysu_core::MATERIAL_PRESETS[(i + 1) % burysu_core::MATERIAL_PRESETS.len()]
+                    .to_string();
+            }),
             "w" => {
                 app.wireframe = !app.wireframe;
                 let s = app.status();
@@ -825,11 +839,18 @@ fn attach_input(
                         ));
                     }
                     let mut app = a.borrow_mut();
-                    let Some((id, ObjectKind::Terrain { height_scale, .. })) = app.first_terrain()
+                    let Some((
+                        id,
+                        ObjectKind::Terrain {
+                            height_scale,
+                            material,
+                            ..
+                        },
+                    )) = app.first_terrain()
                     else {
                         return Err("no terrain object to import into".into());
                     };
-                    let (height_scale, size) = (*height_scale, hm.size);
+                    let (height_scale, size, material) = (*height_scale, hm.size, material.clone());
                     app.dispatch(Command::SetKind {
                         id,
                         kind: ObjectKind::Terrain {
@@ -838,6 +859,7 @@ fn attach_input(
                             },
                             size,
                             height_scale,
+                            material,
                         },
                     });
                     Ok(())

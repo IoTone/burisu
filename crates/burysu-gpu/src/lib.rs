@@ -103,6 +103,7 @@ pub struct Renderer {
     selected: Option<burysu_core::ObjectId>,
     // --- sky/environment (M3) ---
     env_tex: wgpu::Texture,
+    material_tex: wgpu::Texture,
     invvp_tex: wgpu::Texture,
     sky_pipeline: wgpu::RenderPipeline,
     sky_bind_group: wgpu::BindGroup,
@@ -110,6 +111,7 @@ pub struct Renderer {
     shadow_map: wgpu::Texture,
     shadow_depth: wgpu::TextureView,
     sun_dir: Vec3,
+    cloud_coverage: f32,
     terrain_shadow_pipeline: wgpu::RenderPipeline,
     mesh_shadow_pipeline: wgpu::RenderPipeline,
     terrain_shadow_bgl: wgpu::BindGroupLayout,
@@ -245,6 +247,8 @@ impl Renderer {
         };
         let env_tex = small_tex("environment", 8, 1);
         let invvp_tex = small_tex("inverse vp", 4, 1);
+        // Terrain material layers: 2 texels per layer × 4 (material.rs).
+        let material_tex = small_tex("material", 8, 1);
 
         // Sun-depth shadow map: r32float color target sampled with
         // textureLoad — comparison samplers stay off the V3D risk list.
@@ -341,6 +345,16 @@ impl Renderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let bind_group = make_bind_group(
@@ -351,6 +365,7 @@ impl Renderer {
             &mvp_tex,
             &env_tex,
             &shadow_map,
+            &material_tex,
             &hm_texture,
         );
 
@@ -741,12 +756,14 @@ impl Renderer {
             terrain_height_scale: HEIGHT_SCALE,
             selected: None,
             env_tex,
+            material_tex,
             invvp_tex,
             sky_pipeline,
             sky_bind_group,
             shadow_map,
             shadow_depth,
             sun_dir: Vec3::new(0.55, 0.65, 0.3).normalize(),
+            cloud_coverage: 0.28,
             terrain_shadow_pipeline,
             mesh_shadow_pipeline,
             terrain_shadow_bgl,
@@ -754,6 +771,7 @@ impl Renderer {
             mesh_shadow_bgl,
         };
         renderer.write_environment(&Sky::default());
+        renderer.write_material("verdant");
         renderer.regenerate(&NoiseParams::default(), DEFAULT_HM_SIZE);
         Ok(renderer)
     }
@@ -775,10 +793,12 @@ impl Renderer {
                 source,
                 size,
                 height_scale,
+                material,
             } = &obj.kind
             else {
                 unreachable!()
             };
+            self.write_material(material);
             self.terrain_height_scale = *height_scale;
             let cache_key = (source.clone(), *size);
             if self.terrain_cache.as_ref() != Some(&cache_key) {
@@ -1022,6 +1042,7 @@ impl Renderer {
                 &self.mvp_tex,
                 &self.env_tex,
                 &self.shadow_map,
+                &self.material_tex,
                 &self.hm_texture,
             );
             self.terrain_shadow_bind_group = make_terrain_shadow_bind_group(
@@ -1076,11 +1097,41 @@ impl Renderer {
         self.queue.submit(Some(encoder.finish()));
     }
 
+    /// Terrain material layers → 8×1 texture (2 texels per layer).
+    fn write_material(&self, preset: &str) {
+        let layers = burysu_core::material_layers(preset);
+        let mut texels = [[0.0f32; 4]; 8];
+        for (i, l) in layers.iter().enumerate() {
+            texels[i * 2] = [l.color[0], l.color[1], l.color[2], 0.0];
+            texels[i * 2 + 1] = [l.alt[0], l.alt[1], l.slope[0], l.slope[1]];
+        }
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.material_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice(&texels),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(128),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 8,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
     /// Environment texture (sky.wgsl layout) from the document sky.
     fn write_environment(&mut self, sky: &Sky) {
         let p = sky.palette();
         let sun = sky.sun_direction();
         self.sun_dir = Vec3::from(sun).normalize_or(Vec3::Y);
+        self.cloud_coverage = p.cloud_coverage;
         let texels: [[f32; 4]; 8] = [
             [sun[0], sun[1], sun[2], p.sun_intensity],
             [
@@ -1123,6 +1174,26 @@ impl Renderer {
         };
         self.queue
             .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
+        // Time + cloud coverage ride env texel 5 (the rest is sync-written).
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.env_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 5, y: 0, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice(&[t, self.cloud_coverage, 0.0f32, 0.0]),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(16),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
         let vp = camera.view_proj(self.aspect);
         write_matrix_row(&self.queue, &self.mvp_tex, 0, &vp);
         write_matrix_row(&self.queue, &self.invvp_tex, 0, &vp.inverse());
@@ -1513,8 +1584,10 @@ fn make_bind_group(
     mvp_tex: &wgpu::Texture,
     env_tex: &wgpu::Texture,
     shadow_map: &wgpu::Texture,
+    material_tex: &wgpu::Texture,
     hm_texture: &wgpu::Texture,
 ) -> wgpu::BindGroup {
+    let material_view = material_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let hm_view = hm_texture.create_view(&wgpu::TextureViewDescriptor::default());
     let mvp_view = mvp_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let env_view = env_tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1546,6 +1619,10 @@ fn make_bind_group(
             wgpu::BindGroupEntry {
                 binding: 5,
                 resource: wgpu::BindingResource::TextureView(&shadow_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(&material_view),
             },
         ],
     })

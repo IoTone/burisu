@@ -319,6 +319,7 @@ mod tests {
             source: TerrainSource::Procedural(NoiseParams::default()),
             size: 256,
             height_scale: 0.55,
+            material: String::new(),
         }
     }
 

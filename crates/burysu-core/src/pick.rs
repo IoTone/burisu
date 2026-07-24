@@ -475,6 +475,7 @@ mod tests {
                 source: crate::scene::TerrainSource::Procedural(NoiseParams::default()),
                 size: 64,
                 height_scale: 0.6,
+                material: String::new(),
             },
             [0.0; 3],
         );

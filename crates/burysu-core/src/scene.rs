@@ -50,6 +50,10 @@ pub enum ObjectKind {
         /// Heightmap resolution (power of two, ≤2048 — Pi compat limit).
         size: u32,
         height_scale: f32,
+        /// Material preset name (see `material::MATERIAL_PRESETS`); the
+        /// serde default keeps pre-material `.burysu` files loading.
+        #[serde(default)]
+        material: String,
     },
     WaterPlane {
         /// Water level in normalized [0,1] terrain-height units.
@@ -134,6 +138,8 @@ pub struct SkyPalette {
     pub sun_intensity: f32,
     pub fog_color: [f32; 3],
     pub fog_density: f32,
+    /// 0 = none, 1 = full overcast.
+    pub cloud_coverage: f32,
 }
 
 impl Sky {
@@ -150,6 +156,7 @@ impl Sky {
     pub fn palette(&self) -> SkyPalette {
         match self.preset.as_str() {
             "dusk" => SkyPalette {
+                cloud_coverage: 0.35,
                 horizon: [0.92, 0.48, 0.25],
                 zenith: [0.18, 0.16, 0.34],
                 sun_color: [1.0, 0.55, 0.30],
@@ -158,6 +165,7 @@ impl Sky {
                 fog_density: 0.30,
             },
             "night" => SkyPalette {
+                cloud_coverage: 0.15,
                 horizon: [0.08, 0.10, 0.16],
                 zenith: [0.01, 0.02, 0.05],
                 sun_color: [0.75, 0.80, 0.95], // moonlight
@@ -166,6 +174,7 @@ impl Sky {
                 fog_density: 0.25,
             },
             "overcast" => SkyPalette {
+                cloud_coverage: 0.85,
                 horizon: [0.72, 0.74, 0.77],
                 zenith: [0.52, 0.55, 0.60],
                 sun_color: [0.9, 0.9, 0.92],
@@ -175,6 +184,7 @@ impl Sky {
             },
             // "clear-day" and anything unknown.
             _ => SkyPalette {
+                cloud_coverage: 0.28,
                 horizon: [0.74, 0.82, 0.90],
                 zenith: [0.25, 0.45, 0.72],
                 sun_color: [1.0, 0.98, 0.92],

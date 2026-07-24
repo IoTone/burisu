@@ -3,10 +3,30 @@
 // V3D-paranoid: no uniform blocks at all — the inverse VP arrives as a 4×1
 // rgba32float texture (vertex), the environment as an 8×1 (fragment).
 // Environment texels: 0 = sun_dir.xyz + intensity, 1 = fog rgb + density,
-// 2 = horizon rgb, 3 = zenith rgb, 4 = sun color rgb.
+// 2 = horizon rgb, 3 = zenith rgb, 4 = sun color rgb,
+// 5 = [time, cloud_coverage, 0, 0] (rewritten every frame).
 
 @group(0) @binding(0) var invvp_tex: texture_2d<f32>;
 @group(0) @binding(1) var env: texture_2d<f32>;
+
+fn cloud_hash(p: vec2<i32>) -> f32 {
+    var h: u32 = (bitcast<u32>(p.x) * 0x8da6b343u) ^ (bitcast<u32>(p.y) * 0xd8163841u);
+    h ^= h >> 13u;
+    h *= 0x7feb352du;
+    h ^= h >> 16u;
+    return f32(h & 0x00ffffffu) / f32(0x01000000u);
+}
+
+fn cloud_noise(p: vec2<f32>) -> f32 {
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = cloud_hash(i);
+    let b = cloud_hash(i + vec2<i32>(1, 0));
+    let c = cloud_hash(i + vec2<i32>(0, 1));
+    let d = cloud_hash(i + vec2<i32>(1, 1));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -44,6 +64,26 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var col = mix(horizon, zenith, pow(clamp(d.y, 0.0, 1.0), 0.6));
     // Below the horizon, sink into haze.
     col = mix(fog.rgb, col, smoothstep(-0.06, 0.02, d.y));
+
+    // --- 2D cloud layer: fBm value noise on a virtual plane, wind-scrolled.
+    let tc = textureLoad(env, vec2<i32>(5, 0), 0);
+    if (d.y > 0.02 && tc.y > 0.01) {
+        let hit = d.xz / d.y * 0.35; // plane height 0.35 above eye, projected
+        let uv = hit * 0.8 + vec2<f32>(tc.x * 0.008, tc.x * 0.003);
+        var amp = 0.55;
+        var freq = 1.0;
+        var n = 0.0;
+        for (var o = 0; o < 4; o++) {
+            n += amp * cloud_noise(uv * freq + f32(o) * 17.0);
+            amp *= 0.5;
+            freq *= 2.1;
+        }
+        let cover = smoothstep(1.0 - tc.y - 0.25, 1.0 - tc.y + 0.25, n);
+        // Fade at the horizon and light clouds with the sun color.
+        let fade = smoothstep(0.02, 0.15, d.y);
+        let cloud_col = mix(horizon, sun_color * 0.9 + vec3<f32>(0.1), 0.6);
+        col = mix(col, cloud_col, cover * fade * 0.85);
+    }
 
     let cos_sun = dot(d, normalize(sun.xyz));
     // Disc + tight glow + broad forward scatter.
