@@ -337,6 +337,41 @@ pub fn burysu_select(id: i32) {
     });
 }
 
+/// Project a world point to NDC (`[x, y, behind]`, y up) using the live
+/// camera — the screen-space transform gizmo maps handles with this.
+#[wasm_bindgen]
+pub fn burysu_project(x: f32, y: f32, z: f32, aspect: f32) -> String {
+    let ndc = with_app(|app| app.camera.project(aspect, [x, y, z])).unwrap_or([0.0, 0.0, 1.0]);
+    format!("[{},{},{}]", ndc[0], ndc[1], ndc[2])
+}
+
+/// Set an object's transform, coalescing consecutive moves of the same
+/// object into one undo step (pass `coalesce = false` on the first move of a
+/// gizmo drag or number scrub). Errors surface as toasts.
+#[wasm_bindgen]
+pub fn burysu_set_transform(
+    id: u32,
+    translation: &[f32],
+    rotation: &[f32],
+    scale: &[f32],
+    coalesce: bool,
+) {
+    if translation.len() != 3 || rotation.len() != 3 || scale.len() != 3 {
+        return;
+    }
+    let transform = Transform {
+        translation: [translation[0], translation[1], translation[2]],
+        rotation: [rotation[0], rotation[1], rotation[2]],
+        scale: [scale[0], scale[1], scale[2]],
+    };
+    with_app(
+        |app| match app.doc.set_transform(ObjectId(id), transform, coalesce) {
+            Ok(_) => app.after_change(),
+            Err(e) => app.notify(Some(&e.to_string())),
+        },
+    );
+}
+
 /// Fresh document: empty scene plus the default terrain.
 #[wasm_bindgen]
 pub fn burysu_new() {

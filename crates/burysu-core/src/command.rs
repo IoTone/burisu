@@ -192,6 +192,37 @@ impl Document {
         Ok(events)
     }
 
+    /// Transform an object during a drag gesture. When `coalesce` is true and
+    /// the most recent history entry is already a transform of the same
+    /// object, the scene is updated in place without pushing a new undo entry
+    /// — so a whole gizmo drag or number-field scrub collapses to one undo
+    /// step. Pass `coalesce = false` for the first move of a gesture (and for
+    /// discrete edits like arrow-key nudges).
+    pub fn set_transform(
+        &mut self,
+        id: ObjectId,
+        transform: Transform,
+        coalesce: bool,
+    ) -> Result<Vec<Event>, CommandError> {
+        if self.scene.get(id).is_none() {
+            return Err(CommandError::NoSuchObject(id));
+        }
+        let locked = self.scene.get(id).is_some_and(|o| o.locked);
+        if locked {
+            return Err(CommandError::Locked(id));
+        }
+        let coalescing = coalesce
+            && matches!(self.undo_stack.last(), Some(Patch::SetTransform { id: prev, .. }) if *prev == id);
+        if coalescing {
+            // Keep the existing inverse (the pre-gesture transform); just move.
+            self.scene.get_mut(id).unwrap().transform = transform;
+            self.redo_stack.clear();
+            Ok(vec![Event::ObjectChanged { id }])
+        } else {
+            self.dispatch(Command::SetTransform { id, transform })
+        }
+    }
+
     /// Undo the most recent command. `SceneReplaced` — undo crosses
     /// arbitrary state, so clients re-mirror wholesale.
     pub fn undo(&mut self) -> Option<Vec<Event>> {
@@ -422,6 +453,59 @@ mod tests {
             .unwrap();
         }
         assert_eq!(doc.undo_depth(), MAX_UNDO);
+    }
+
+    #[test]
+    fn transform_drag_coalesces_to_one_undo() {
+        let mut doc = Document::default();
+        let id = add(&mut doc, "cube", ObjectKind::Cube);
+        let start = doc.undo_depth();
+
+        // A drag: first move opens the gesture, the rest coalesce.
+        for (i, x) in [0.1, 0.2, 0.3, 0.4].into_iter().enumerate() {
+            doc.set_transform(
+                id,
+                Transform {
+                    translation: [x, 0.0, 0.0],
+                    ..Transform::default()
+                },
+                i > 0,
+            )
+            .unwrap();
+        }
+        assert_eq!(doc.undo_depth(), start + 1, "drag should be one undo step");
+        assert_eq!(doc.scene.get(id).unwrap().transform.translation[0], 0.4);
+
+        // One undo returns to the pre-drag transform, not an intermediate.
+        doc.undo();
+        assert_eq!(doc.scene.get(id).unwrap().transform.translation[0], 0.0);
+
+        // A fresh gesture (coalesce=false) is its own step even on the same id.
+        doc.redo();
+        let depth = doc.undo_depth();
+        doc.set_transform(
+            id,
+            Transform {
+                translation: [1.0, 0.0, 0.0],
+                ..Transform::default()
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(doc.undo_depth(), depth + 1);
+    }
+
+    #[test]
+    fn set_transform_respects_lock() {
+        let mut doc = Document::default();
+        let id = add(&mut doc, "rock", ObjectKind::Cube);
+        doc.dispatch(Command::SetLocked { id, locked: true })
+            .unwrap();
+        assert_eq!(
+            doc.set_transform(id, Transform::default(), false)
+                .unwrap_err(),
+            CommandError::Locked(id)
+        );
     }
 
     #[test]

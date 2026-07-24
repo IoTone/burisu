@@ -16,6 +16,8 @@ import init, {
   burysu_import_heightmap,
   burysu_export_heightmap,
   burysu_new,
+  burysu_project,
+  burysu_set_transform,
 } from '../pkg/burysu.js';
 
 /** Latest engine snapshot: { scene, selected, undo_depth, can_redo, status_line, error } */
@@ -98,6 +100,26 @@ export const undo = () => burysu_undo();
 export const redo = () => burysu_redo();
 export const select = (id) => burysu_select(id ?? -1);
 export const exportHeightmap = () => burysu_export_heightmap();
+
+/** Project a world point to NDC ([x, y, behind], y up) via the live camera. */
+export function project(x, y, z, aspect) {
+  return JSON.parse(burysu_project(x, y, z, aspect));
+}
+
+/** Set a transform; `coalesce=false` opens a fresh undo step, true continues it. */
+export function setTransform(id, t, r, s, coalesce) {
+  burysu_set_transform(id, new Float32Array(t), new Float32Array(r), new Float32Array(s), coalesce);
+}
+
+/** The selected object in a snapshot, or null. */
+export function selectedObject(snap) {
+  if (!snap || snap.selected == null) return null;
+  return snap.scene.objects.find((o) => o.id === snap.selected) ?? null;
+}
+
+export function isTerrain(o) {
+  return o && typeof o.kind === 'object' && 'Terrain' in o.kind;
+}
 
 export function newScene() {
   burysu_new();

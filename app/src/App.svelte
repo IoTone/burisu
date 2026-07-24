@@ -13,6 +13,8 @@
   import TerrainLab from './components/TerrainLab.svelte';
   import SkyLab from './components/SkyLab.svelte';
   import MaterialLab from './components/MaterialLab.svelte';
+  import Gizmo from './components/Gizmo.svelte';
+  import TransformHud from './components/TransformHud.svelte';
 
   // Bryce-style mode palette: create | edit | sky (UX §4-A).
   let mode = $state('create');
@@ -50,6 +52,10 @@
       <PresetRail {mode} />
       <div class="viewport-wrap">
         <canvas id="viewport" width="1280" height="720"></canvas>
+        {#if $snapshot && !lab}
+          <Gizmo />
+          <TransformHud />
+        {/if}
         {#if drawerOpen && $snapshot}
           <ObjectsDrawer />
         {/if}

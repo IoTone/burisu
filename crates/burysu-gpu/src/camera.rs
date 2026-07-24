@@ -49,6 +49,18 @@ impl OrbitCamera {
         proj * view
     }
 
+    /// Project a world point to NDC (x, y ∈ [-1, 1] with y up, plus clip
+    /// depth). `w <= 0` means the point is behind the camera; the returned
+    /// `[x, y, behind]` uses `behind = 1.0` in that case so callers can hide
+    /// the handle. Used by the screen-space transform gizmo.
+    pub fn project(&self, aspect: f32, point: [f32; 3]) -> [f32; 3] {
+        let clip = self.view_proj(aspect) * glam::Vec4::new(point[0], point[1], point[2], 1.0);
+        if clip.w <= 1e-4 {
+            return [0.0, 0.0, 1.0];
+        }
+        [clip.x / clip.w, clip.y / clip.w, 0.0]
+    }
+
     /// World-space picking ray through NDC coordinates (x, y ∈ [-1, 1],
     /// y up). Origin is the eye; direction spans near→far plane
     /// (unnormalized, as `pick_scene` expects).
