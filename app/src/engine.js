@@ -15,6 +15,7 @@ import init, {
   burysu_load,
   burysu_import_heightmap,
   burysu_export_heightmap,
+  burysu_new,
 } from '../pkg/burysu.js';
 
 /** Latest engine snapshot: { scene, selected, undo_depth, can_redo, status_line, error } */
@@ -97,6 +98,11 @@ export const undo = () => burysu_undo();
 export const redo = () => burysu_redo();
 export const select = (id) => burysu_select(id ?? -1);
 export const exportHeightmap = () => burysu_export_heightmap();
+
+export function newScene() {
+  burysu_new();
+  toast('New scene');
+}
 
 export function saveScene() {
   const json = burysu_save();

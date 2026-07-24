@@ -1,17 +1,28 @@
 <script>
   import { onMount } from 'svelte';
   import { boot, bootError, snapshot } from './engine.js';
+  import { startPersistence } from './persistence.js';
   import TopBar from './components/TopBar.svelte';
   import PresetRail from './components/PresetRail.svelte';
   import BottomBar from './components/BottomBar.svelte';
   import ObjectsDrawer from './components/ObjectsDrawer.svelte';
   import Toasts from './components/Toasts.svelte';
+  import RecoveryBanner from './components/RecoveryBanner.svelte';
+  import ShortcutOverlay from './components/ShortcutOverlay.svelte';
 
   // Bryce-style mode palette: create | edit | sky (UX §4-A).
   let mode = $state('create');
   let drawerOpen = $state(false);
+  let shortcutsOpen = $state(false);
 
-  onMount(() => boot('viewport'));
+  onMount(async () => {
+    await boot('viewport');
+    await startPersistence();
+    document.addEventListener('keydown', (e) => {
+      if (e.key === '?') shortcutsOpen = !shortcutsOpen;
+      if (e.key === 'Escape') shortcutsOpen = false;
+    });
+  });
 </script>
 
 {#if $bootError}
@@ -37,8 +48,10 @@
         {/if}
       </div>
     </div>
-    <BottomBar />
+    <BottomBar onshortcuts={() => (shortcutsOpen = true)} />
   </div>
+  <RecoveryBanner />
+  <ShortcutOverlay bind:open={shortcutsOpen} />
   <Toasts />
 {/if}
 

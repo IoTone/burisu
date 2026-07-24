@@ -1,9 +1,11 @@
 <script>
   import { snapshot, adapterInfo } from '../engine.js';
+  let { onshortcuts } = $props();
 </script>
 
 <footer>
-  <span class="cam muted">drag orbit · wheel zoom · click select · shift/ctrl-click brush · t/h erode</span>
+  <span class="cam muted">drag orbit · wheel zoom · click select · shift/ctrl-click brush</span>
+  <button class="keys" onclick={onshortcuts} title="Keyboard shortcuts (?)">? keys</button>
   <span class="render muted" title="The progressive final renderer arrives at M5">
     ▶ Render <span class="soon">M5</span>
   </span>

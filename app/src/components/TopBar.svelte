@@ -8,6 +8,7 @@
     undo,
     redo,
     saveScene,
+    newScene,
     loadSceneFile,
     importHeightmapFile,
     exportHeightmap,
@@ -116,6 +117,7 @@
     <button onclick={undo} title="Undo (z)">↶</button>
     <button onclick={redo} title="Redo (y)">↷</button>
     <button onclick={ontoggledrawer} title="Objects">☰</button>
+    <button onclick={newScene}>new</button>
     <button onclick={saveScene}>save</button>
     <label class="filebtn">open<input type="file" accept=".burysu,.json" onchange={onLoadFile} /></label>
     <button onclick={exportHeightmap} title="Export heightmap PNG">hm ↓</button>

@@ -337,6 +337,16 @@ pub fn burysu_select(id: i32) {
     });
 }
 
+/// Fresh document: empty scene plus the default terrain.
+#[wasm_bindgen]
+pub fn burysu_new() {
+    with_app(|app| {
+        app.doc = Document::default();
+        app.selected = None;
+        app.dispatch(default_terrain());
+    });
+}
+
 /// Serialize the current document as .burysu JSON.
 #[wasm_bindgen]
 pub fn burysu_save() -> String {
