@@ -85,12 +85,20 @@ snapshot size becomes a problem at 1024²+.
 - Erosion kernels (thermal, hydraulic) + brush compute path.
 - Exit: preview parity checklist vs FSD §4.1–4.4; 30 fps default scene on Pi 5.
 
-### M4 — Workspace UI
-- Svelte shell: top palettes, preset rail, nano preview, bottom bar, gizmos,
-  shortcut system, toasts, capability page (UX §4, §7, §8).
-- Terrain / Sky / Material Labs per UX §5.
-- Autosave + OPFS persistence, crash recovery.
+### M4 — Workspace UI 🔨 (build items complete 2026-07-24)
+- Svelte shell: top palettes, preset rail, nano preview slot, bottom bar,
+  gizmos, shortcut system, toasts, capability page (UX §4, §7, §8). ✅
+- Terrain / Sky / Material Labs per UX §5. ✅
+- Autosave + OPFS persistence, crash recovery. ✅
+- Transform gizmo (screen-space translate handles) + numeric entry, drag
+  coalesced to one undo (FR-SCN-2). ✅
+- Notes: the engine (`burysu-wasm`) is now a pure command/event/query
+  surface; the Svelte UI owns all DOM and speaks only that API. Node moved
+  to nvm LTS for Vite. Deferred to their document fields / later: per-object
+  rotate/scale gizmo modes, custom material layer editing, sky
+  haze/fog/cloud per-parameter overrides, gizmo grid-snap presets.
 - Exit: UX validation round 1 (hallway test, UX §10); full flow 6.2 works.
+  **This is a human-in-the-loop step** — the build is ready for it.
 
 ### M-AI — Muse assistant & flyby (after M4)
 - Scene Intent DSL schema + surface syntax + DSL→command compiler + preset
