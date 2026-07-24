@@ -8,8 +8,11 @@ pub struct Heightmap {
     pub data: Vec<f32>,
 }
 
+use serde::{Deserialize, Serialize};
+
 /// Which generator shapes the terrain.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum NoiseKind {
     /// Plain fractional Brownian motion: rolling hills.
     Fbm,
@@ -24,7 +27,7 @@ pub enum NoiseKind {
     DiamondSquare,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NoiseParams {
     pub kind: NoiseKind,
     pub seed: u32,

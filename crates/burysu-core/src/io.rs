@@ -1,8 +1,46 @@
-//! Heightmap import/export as 16-bit grayscale PNG (FR-DOC; M1).
-//! 16 bits keeps quantization error below 1/65535 — invisible after the
+//! Persistence: heightmap import/export as 16-bit grayscale PNG (M1) and
+//! the versioned `.burysu` scene document (FR-DOC-1; M2).
+//! 16-bit PNG keeps quantization error below 1/65535 — invisible after the
 //! renderer's height scaling — while staying openable in any image editor.
 
+use serde::{Deserialize, Serialize};
+
+use crate::scene::Scene;
 use crate::Heightmap;
+
+/// Bump when the schema changes shape incompatibly; loaders accept files
+/// with `version <= FORMAT_VERSION` (forward compatibility via refusal with
+/// a clear message, FR-DOC-1).
+pub const FORMAT_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct SceneFile {
+    version: u32,
+    scene: Scene,
+}
+
+/// Serialize a scene to `.burysu` (versioned JSON).
+pub fn save_scene(scene: &Scene) -> String {
+    serde_json::to_string_pretty(&SceneFile {
+        version: FORMAT_VERSION,
+        scene: scene.clone(),
+    })
+    .expect("scene serialization cannot fail")
+}
+
+/// Parse a `.burysu` document.
+pub fn load_scene(json: &str) -> Result<Scene, String> {
+    let file: SceneFile =
+        serde_json::from_str(json).map_err(|e| format!("not a valid .burysu file: {e}"))?;
+    if file.version > FORMAT_VERSION {
+        return Err(format!(
+            "this file is version {} but this build reads up to version {} — \
+             update burysu to open it",
+            file.version, FORMAT_VERSION
+        ));
+    }
+    Ok(file.scene)
+}
 
 impl Heightmap {
     /// Encode as 16-bit grayscale PNG. Values are clamped to [0, 1].
@@ -59,7 +97,115 @@ impl Heightmap {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Heightmap, NoiseParams};
+    use super::*;
+    use crate::command::{Command, Document};
+    use crate::scene::{ObjectKind, Sky, TerrainSource, Transform};
+    use crate::{Heightmap, NoiseKind, NoiseParams};
+
+    /// Deterministic RNG for property-style tests (no dev-dependency):
+    /// same integer mix as the terrain lattice hash.
+    struct Rng(u32);
+    impl Rng {
+        fn next(&mut self) -> u32 {
+            self.0 = self.0.wrapping_mul(0x7feb352d).wrapping_add(0x9e3779b9);
+            let mut h = self.0;
+            h ^= h >> 15;
+            h = h.wrapping_mul(0x846ca68b);
+            h ^ (h >> 16)
+        }
+        fn f32(&mut self) -> f32 {
+            (self.next() & 0x00ff_ffff) as f32 / 0x0100_0000 as f32
+        }
+    }
+
+    fn random_kind(rng: &mut Rng) -> ObjectKind {
+        match rng.next() % 8 {
+            0 => ObjectKind::Terrain {
+                source: TerrainSource::Procedural(NoiseParams {
+                    kind: [
+                        NoiseKind::Fbm,
+                        NoiseKind::Ridged,
+                        NoiseKind::Billow,
+                        NoiseKind::DiamondSquare,
+                    ][(rng.next() % 4) as usize],
+                    seed: rng.next(),
+                    octaves: 1 + rng.next() % 10,
+                    frequency: rng.f32() * 8.0,
+                    lacunarity: 1.5 + rng.f32(),
+                    gain: rng.f32(),
+                }),
+                size: 64 << (rng.next() % 4),
+                height_scale: rng.f32(),
+            },
+            1 => ObjectKind::WaterPlane { level: rng.f32() },
+            2 => ObjectKind::GroundPlane,
+            3 => ObjectKind::Sphere,
+            4 => ObjectKind::Cube,
+            5 => ObjectKind::PointLight {
+                color: [rng.f32(), rng.f32(), rng.f32()],
+                intensity: rng.f32() * 10.0,
+            },
+            6 => ObjectKind::Camera {
+                fov_deg: 20.0 + rng.f32() * 90.0,
+            },
+            _ => ObjectKind::Torus,
+        }
+    }
+
+    /// Property-style: 50 randomized documents, each built through the
+    /// command API, must survive save→load byte-exactly — including id
+    /// allocation state (fresh ids after load never collide).
+    #[test]
+    fn burysu_roundtrip_random_scenes() {
+        for case in 0..50u32 {
+            let mut rng = Rng(case.wrapping_mul(0x9e37_79b9) + 1);
+            let mut doc = Document::default();
+            for i in 0..(1 + rng.next() % 12) {
+                let kind = random_kind(&mut rng);
+                doc.dispatch(Command::AddObject {
+                    name: format!("obj-{i}"),
+                    kind,
+                    transform: Transform {
+                        translation: [rng.f32(), rng.f32(), rng.f32()],
+                        rotation: [rng.f32(); 3],
+                        scale: [0.1 + rng.f32(); 3],
+                    },
+                })
+                .unwrap();
+            }
+            doc.dispatch(Command::SetSky {
+                sky: Sky {
+                    preset: "dusk".into(),
+                    sun_azimuth: rng.f32() * 360.0,
+                    sun_elevation: rng.f32() * 90.0,
+                },
+            })
+            .unwrap();
+
+            let json = save_scene(&doc.scene);
+            let mut loaded = load_scene(&json).unwrap();
+            assert_eq!(loaded, doc.scene, "case {case}");
+
+            let fresh = loaded.allocate_id();
+            assert!(
+                loaded.objects.iter().all(|o| o.id != fresh),
+                "case {case}: id reuse after load"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_future_versions_with_clear_message() {
+        let err = load_scene(r#"{"version": 999, "scene": {"sky": {"preset": "x", "sun_azimuth": 0.0, "sun_elevation": 0.0}, "objects": [], "next_id": 0}}"#)
+            .unwrap_err();
+        assert!(err.contains("version 999"), "{err}");
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert!(load_scene("not json").is_err());
+        assert!(load_scene(r#"{"scene": {}}"#).is_err());
+    }
 
     #[test]
     fn png16_roundtrip() {

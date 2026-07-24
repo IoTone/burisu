@@ -1,0 +1,130 @@
+//! The scene model: the complete user document (FSD §2 "Scene").
+//! Plain data, serde-serializable, no GPU types — the renderer mirrors this,
+//! never owns it (FSD §3.3 ownership boundary).
+
+use serde::{Deserialize, Serialize};
+
+use crate::terrain::NoiseParams;
+
+/// Stable per-document object identity. Never reused within a document —
+/// `Scene::next_id` only grows, which keeps command replay deterministic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ObjectId(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Transform {
+    pub translation: [f32; 3],
+    /// Euler XYZ, radians.
+    pub rotation: [f32; 3],
+    pub scale: [f32; 3],
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self {
+            translation: [0.0; 3],
+            rotation: [0.0; 3],
+            scale: [1.0; 3],
+        }
+    }
+}
+
+/// Where a terrain's heights come from. Procedural terrains re-generate from
+/// params (tiny to store); imported/edited ones embed a 16-bit grayscale PNG
+/// (FR-DOC-1).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum TerrainSource {
+    Procedural(NoiseParams),
+    /// Base64-encoded 16-bit grayscale PNG (see `Heightmap::to_png16`).
+    ImportedPng {
+        base64: String,
+    },
+}
+
+/// FR-SCN-1 object types. The sun is deliberately absent: exactly one exists
+/// and it is owned by [`Sky`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ObjectKind {
+    Terrain {
+        source: TerrainSource,
+        /// Heightmap resolution (power of two, ≤2048 — Pi compat limit).
+        size: u32,
+        height_scale: f32,
+    },
+    WaterPlane {
+        /// Water level in normalized [0,1] terrain-height units.
+        level: f32,
+    },
+    GroundPlane,
+    Sphere,
+    Cube,
+    Cylinder,
+    Cone,
+    Torus,
+    PointLight {
+        color: [f32; 3],
+        intensity: f32,
+    },
+    Camera {
+        fov_deg: f32,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Object {
+    pub id: ObjectId,
+    pub name: String,
+    pub kind: ObjectKind,
+    pub transform: Transform,
+    pub hidden: bool,
+    pub locked: bool,
+}
+
+/// Sky + the one directional sun light it owns (FR-SCN-1, FR-SKY).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sky {
+    pub preset: String,
+    /// Sun direction, degrees.
+    pub sun_azimuth: f32,
+    pub sun_elevation: f32,
+}
+
+impl Default for Sky {
+    fn default() -> Self {
+        Self {
+            preset: "clear-day".into(),
+            sun_azimuth: 60.0,
+            sun_elevation: 40.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct Scene {
+    pub sky: Sky,
+    /// Draw/list order is meaningful (outliner order); ids are stable.
+    pub objects: Vec<Object>,
+    next_id: u32,
+}
+
+impl Scene {
+    /// Allocate the next object id. Part of scene state so that replaying a
+    /// command log yields identical ids (REPL/.muse determinism, FR-AST-8).
+    pub fn allocate_id(&mut self) -> ObjectId {
+        let id = ObjectId(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    pub fn get(&self, id: ObjectId) -> Option<&Object> {
+        self.objects.iter().find(|o| o.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: ObjectId) -> Option<&mut Object> {
+        self.objects.iter_mut().find(|o| o.id == id)
+    }
+
+    pub fn index_of(&self, id: ObjectId) -> Option<usize> {
+        self.objects.iter().position(|o| o.id == id)
+    }
+}
