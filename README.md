@@ -1,60 +1,167 @@
-# Overview
+# burysu
 
-burysu is a remake of the old KPT Bryce program, done in WASM, and made easy to run in a browser using WebGPU
+A remake of the spirit of **KPT Bryce** — the beloved 1990s 3D landscape
+generator — built in Rust, compiled to WASM, rendered with WebGPU, and
+running entirely in the browser. A Raspberry Pi 5 with 4 GB of RAM is a
+first-class, release-gating target: if it doesn't run there, it doesn't ship.
+
+![The burysu workspace on Raspberry Pi 5 hardware](docs/img/m4-workspace.jpg)
+*The workspace running on a Pi 5's own V3D GPU: Create/Edit/Sky palettes,
+context-sensitive preset rail, live viewport, status bar.*
 
 ## References
 
-- KPT Bryce : https://en.wikipedia.org/wiki/Bryce_(software)
-- Bryce 7 Pro / UltraScenery 2 https://www.daz3d.com/bryce-7-pro
+- KPT Bryce: https://en.wikipedia.org/wiki/Bryce_(software)
+- Bryce 7 Pro / UltraScenery 2: https://www.daz3d.com/bryce-7-pro
 - A video of Bryce 1: https://www.youtube.com/watch?v=MY8GPU5osx4
 
 ## Requirements
 
 - Deploy in the browser
 - Has basic generative terrain generation
-- Has nice UX similar to the original bryce
+- Has nice UX similar to the original Bryce
 - Can run on a low scale Raspi5 or similar in 4GB ram or less
 - Use Browser WebGPU
 
-## Getting Started
+## Features
 
-Prerequisites: Rust (stable) with the `wasm32-unknown-unknown` target, and
-[wasm-pack](https://rustwasm.github.io/wasm-pack/). No Node required yet.
+### Terrain
+- Four generators — ridged multifractal, fBm, billow, diamond-square —
+  computed in WGSL compute shaders (validated bit-close against CPU
+  references), regenerating live as you drag sliders.
+- **Erosion**: thermal (talus-gated) and hydraulic (simplified transport)
+  GPU kernels; **brush sculpting** with shift+click (raise) / ctrl+click
+  (carve). Every erosion run and brush stroke is an undoable command.
+- 16-bit grayscale heightmap **PNG import/export**.
+
+| ![Terrain Lab](docs/img/m4-terrain-lab.jpg) | ![Eroded terrain](docs/img/m3-eroded.jpg) |
+|---|---|
+| *Terrain Lab: generator stack + filters, viewport as live preview* | *After 3× hydraulic erosion — sediment fills the valleys* |
+
+### Atmosphere
+- Analytic sky dome with four presets (clear-day, dusk, night, overcast),
+  a draggable **sun dome** widget, wind-scrolled 2D clouds, and distance fog.
+- **Shadow mapping**: terrain and objects cast and receive sun shadows.
+- One `set_sky` command relights the entire scene — sun, fog, sky, objects.
+
+| ![Dusk](docs/img/m3-dusk.jpg) | ![Sky Lab](docs/img/m4-sky-lab.jpg) |
+|---|---|
+| *Dusk preset* | *Sky Lab: drag the sun around the dome* |
+
+### Materials
+- Four-layer procedural materials blended by altitude and slope windows;
+  presets: verdant, desert, volcanic, arctic.
+
+| ![Desert material](docs/img/m3-desert.jpg) | ![Material Lab](docs/img/m4-material-lab.jpg) |
+|---|---|
+| *Desert preset retracks eroded geometry automatically* | *Material Lab: layer windows visualized* |
+
+### Scene & workspace
+- Scene graph with terrain, water planes, ground plane, primitives
+  (sphere/cube/cylinder/cone/torus), point lights, cameras — all placed,
+  transformed, hidden, locked, duplicated, and deleted through undoable
+  commands (depth 256).
+- **Analytic click picking** (ray vs. exact shapes + heightfield march),
+  selection highlighting, arrow-key nudging.
+- Bryce-style workspace: three mode palettes, preset rail, full-screen
+  **Labs** (live preview + Apply/Cancel via the undo stack), objects
+  drawer, toasts, `?` shortcut overlay.
+- **Autosave + crash recovery**: the scene autosaves to origin-private
+  OPFS storage every 60 s and on tab-hide; after a crash, the next launch
+  offers to restore.
+- Documents save/load as versioned **`.burysu`** JSON.
+
+![Crash recovery](docs/img/m4-recovery.jpg)
+*The disaster drill: SIGKILL the browser, relaunch, restore the autosave.*
+
+### Engine
+- Rust → `wasm32-unknown-unknown` with `wgpu`; the same crates run natively
+  for headless GPU tests (noise/erosion kernels validated against CPU
+  references, offscreen golden-pixel rendering).
+- A frozen JSON **command/event/query API** (FSD §6.3) is the only way
+  anything mutates the document — the Svelte UI speaks it today, the Muse
+  natural-language assistant will speak it next (see
+  [docs/ASSISTANT.md](docs/ASSISTANT.md)).
+- Runs on the Pi 5's V3D GPU via WebGPU **compatibility mode** with a
+  readback presentation fallback, and survives that driver's quirks by
+  construction — see the war stories below.
+
+## Getting started
+
+Prerequisites: Rust (stable) with the `wasm32-unknown-unknown` target,
+[wasm-pack](https://rustwasm.github.io/wasm-pack/), and Node ≥ 18
+(`nvm install --lts` works; the build script finds nvm installs).
 
 ```sh
-./scripts/build-web.sh                  # build WASM bundle into app/pkg + size check
-python3 -m http.server -d app 8080      # then open http://localhost:8080
-./scripts/check.sh                      # full pre-commit gate: fmt, clippy, tests,
-                                        # wasm size budget, headless browser smoke
+./scripts/build-web.sh                    # wasm-pack + vite build into app/dist (+ size gate)
+python3 -m http.server -d app/dist 8080   # open http://localhost:8080
 ```
 
-You should see a slowly orbiting fractal terrain ("hello terrain", milestone
-M0). Requires a WebGPU-enabled browser; on a Raspberry Pi 5 follow
+Development loop:
+
+```sh
+./scripts/check.sh    # full gate: fmt, clippy, tests, wasm build, size budget,
+                      # headless-browser smoke test
+cd app && npm run dev # Vite dev server for UI work (expects app/pkg from wasm-pack)
+```
+
+WebGPU on Linux Chromium is behind flags: enable `#enable-unsafe-webgpu`
+(and `#enable-vulkan`) in `chrome://flags`.
+
+### Raspberry Pi 5
+
+The Pi needs an upstream-configured Chromium (the distro build has no
+working WebGPU backend) and two URL parameters:
+
+```sh
+chrome --use-angle=gles --enable-unsafe-webgpu --use-webgpu-adapter=opengles \
+  --enable-features=WebGPUCompatibilityMode \
+  'http://<host>:8080/?compat=1&present=readback'
+```
+
+Full setup, measurements, and the reasons behind every flag:
+[docs/pi5-findings.md](docs/pi5-findings.md) and
 [bench/PI5-SPIKE.md](bench/PI5-SPIKE.md).
 
 ## Design
 
 - [Functional Specification (FSD)](docs/FSD.md) — scope, requirements, architecture, budgets, risks
 - [UX Plan](docs/UX.md) — design language, application anatomy, labs, flows, accessibility
-- [Assistant Design](docs/ASSISTANT.md) — the "Muse" frontend: a REPL-first scene DSL that runs the UI (Poplog-inspired), text/STT intent parsing, tiered optional LLM backends, camera flyby
-- [Implementation Roadmap](docs/IMPLEMENTATION.md) — stack decision, repo layout, milestones M0–M6 + M-AI
-- [WebGPU Platform Notes](docs/WEBGPU-PLATFORM-NOTES.md) — bug catalog from bring-up: x86 vs Pi 5, driver bugs, workarounds, testing traps
-- [Pi 5 Findings](docs/pi5-findings.md) — the Pi deep-dive with screenshots (compat mode, readback presentation, 30 fps on V3D)
+- [Assistant Design](docs/ASSISTANT.md) — the "Muse": a REPL-first scene DSL (Poplog-inspired), text/STT intent parsing, tiered optional LLM backends, camera flyby
+- [Implementation Roadmap](docs/IMPLEMENTATION.md) — stack decision, repo layout, milestones
+- [WebGPU Platform Notes](docs/WEBGPU-PLATFORM-NOTES.md) — the bug catalog from bring-up: x86 vs Pi, driver bugs, workarounds, testing traps
+- [Pi 5 Findings](docs/pi5-findings.md) — the Pi deep-dive with screenshots
 
-Summary: Rust engine compiled to WASM using `wgpu` for WebGPU (scene model, terrain
-generation, progressive ray-traced renderer), with a TypeScript/Svelte UI shell that
-recreates the spirit of the Bryce workspace (tool palettes, preset rail, nano preview,
-full-screen labs). Fully client-side and offline-capable; the Raspberry Pi 5 (4GB) is
-the constraining reference target and gates releases.
+## Status
+
+| Milestone | | |
+|---|---|---|
+| M0 | Foundation & Pi 5 spike | ✅ |
+| M1 | Terrain core (GPU noise, camera, PNG I/O) | ✅ |
+| M2 | Document model, command API, undo, picking | ✅ |
+| M3 | Sky, shadows, clouds, materials, erosion | ✅ |
+| M4 | Svelte workspace, Labs, autosave/recovery | 🔨 gizmos + UX validation remaining |
+| M-AI | Muse assistant (Scene Intent DSL, REPL, LLM tiers) & flyby | — |
+| M5 | Progressive ray-traced final renderer | — |
+| M6 | Hardening & 1.0 | — |
 
 ## Testing
 
-See [FSD §7](docs/FSD.md#7-testing-strategy): Rust unit/property tests, WGSL
-golden-image compute tests (run natively via wgpu), Playwright end-to-end tests in
-headless Chromium with WebGPU, and a scripted performance checklist executed on a
-physical Raspberry Pi 5 before each release.
+See [FSD §7](docs/FSD.md#7-testing-strategy). In practice today: 38+ native
+tests (unit, GPU-vs-CPU kernel validation on any adapter including CI's
+lavapipe, offscreen pixel assertions), a headless-browser smoke test that
+catches Dawn-only shader failures, and scripted-click verification on a
+physical Pi 5 with screenshot pixel checks — because a running frame loop
+is *not* evidence of visible output (we learned that the hard way).
 
-## Known Issues
+## Known issues
 
-TODO
-
+- On Pi 5 / Linux-GLES, Chromium cannot composite WebGPU canvases yet, so
+  the app presents through a readback path (`?present=readback`) at ~30 fps;
+  native swapchain presentation returns when the upstream fix lands.
+- The V3D driver misreads multi-slot uniform structs and silently drops some
+  draws; all shipped shaders follow defensive layout rules
+  ([details](docs/WEBGPU-PLATFORM-NOTES.md)). `diag.html` (served from the
+  app) runs a 30-test WebGPU bisect on any suspect device.
+- Hydraulic erosion is a simplified transport model (full water/sediment
+  pipe model planned with renderer polish).
