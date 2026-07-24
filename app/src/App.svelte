@@ -1,0 +1,123 @@
+<script>
+  import { onMount } from 'svelte';
+  import { boot, bootError, snapshot } from './engine.js';
+  import TopBar from './components/TopBar.svelte';
+  import PresetRail from './components/PresetRail.svelte';
+  import BottomBar from './components/BottomBar.svelte';
+  import ObjectsDrawer from './components/ObjectsDrawer.svelte';
+  import Toasts from './components/Toasts.svelte';
+
+  // Bryce-style mode palette: create | edit | sky (UX §4-A).
+  let mode = $state('create');
+  let drawerOpen = $state(false);
+
+  onMount(() => boot('viewport'));
+</script>
+
+{#if $bootError}
+  <div class="capability">
+    <h1>◉ burysu</h1>
+    <p>{$bootError}</p>
+    <p class="hint">
+      burysu needs WebGPU. On a Raspberry Pi 5, launch an upstream Chromium with
+      <code>--use-angle=gles --enable-unsafe-webgpu --use-webgpu-adapter=opengles
+      --enable-features=WebGPUCompatibilityMode</code> and open
+      <code>?compat=1&amp;present=readback</code>.
+    </p>
+  </div>
+{:else}
+  <div class="workspace">
+    <TopBar bind:mode ontoggledrawer={() => (drawerOpen = !drawerOpen)} />
+    <div class="main">
+      <PresetRail {mode} />
+      <div class="viewport-wrap">
+        <canvas id="viewport" width="1280" height="720"></canvas>
+        {#if drawerOpen && $snapshot}
+          <ObjectsDrawer />
+        {/if}
+      </div>
+    </div>
+    <BottomBar />
+  </div>
+  <Toasts />
+{/if}
+
+<style>
+  :global(:root) {
+    --bg: #2e3440;
+    --bg-deep: #262b36;
+    --panel: #333b4d;
+    --panel-2: #3b4252;
+    --ink: #e5e9f0;
+    --muted: #9aa5b8;
+    --accent: #88c0d0;
+    --accent-ink: #16323a;
+    --line: #202531;
+    --danger: #bf616a;
+    color-scheme: dark;
+  }
+  :global(body) {
+    margin: 0;
+    background: linear-gradient(var(--bg), var(--panel-2));
+    color: var(--ink);
+    font: 13px/1.5 system-ui, sans-serif;
+    height: 100vh;
+    overflow: hidden;
+  }
+  :global(button) {
+    font: inherit;
+    color: var(--ink);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 4px 10px;
+    cursor: pointer;
+  }
+  :global(button:hover) { background: var(--panel-2); }
+  :global(button.active) {
+    background: var(--accent);
+    color: var(--accent-ink);
+    border-color: var(--accent);
+  }
+  :global(button:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+  .workspace {
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    height: 100vh;
+  }
+  .main {
+    display: grid;
+    grid-template-columns: 180px 1fr;
+    min-height: 0;
+  }
+  .viewport-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    padding: 10px;
+  }
+  canvas {
+    max-width: 100%;
+    max-height: 100%;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+  }
+  .capability {
+    max-width: 60ch;
+    margin: 18vh auto;
+    padding: 0 20px;
+  }
+  .capability code {
+    background: var(--bg-deep);
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 0.9em;
+  }
+  .hint { color: var(--muted); }
+  @media (max-width: 900px) {
+    .main { grid-template-columns: 1fr; }
+  }
+</style>

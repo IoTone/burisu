@@ -1,4 +1,6 @@
-/target
+app/dist/
+app/node_modules/
 /app/pkg
-node_modules
 *.log
+node_modules
+/target

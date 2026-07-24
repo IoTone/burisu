@@ -17,7 +17,7 @@ PORT="${PORT:-8199}"
 WORK="$(mktemp -d)"
 trap 'kill $SERVER_PID $BROWSER_PID 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
-python3 -m http.server -d app "$PORT" >/dev/null 2>&1 &
+python3 -m http.server -d app/dist "$PORT" >/dev/null 2>&1 &
 SERVER_PID=$!
 sleep 1
 

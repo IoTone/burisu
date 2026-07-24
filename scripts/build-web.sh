@@ -1,19 +1,32 @@
 #!/usr/bin/env bash
-# Build the WASM bundle into app/pkg and report the compressed payload size
-# against the FSD NFR-2 budget (6 MB gzipped for the whole app).
+# Build the WASM engine + Svelte shell into app/dist and report the
+# compressed payload size against the FSD NFR-2 budget (6 MB gzipped).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# Prefer an nvm-installed Node (Vite needs ≥18; system node may be older).
+if ! node -e 'process.exit(+process.versions.node.split(".")[0] >= 18 ? 0 : 1)' 2>/dev/null; then
+  latest=$(ls -d "$HOME"/.nvm/versions/node/v* 2>/dev/null | sort -V | tail -1)
+  if [ -n "$latest" ]; then
+    export PATH="$latest/bin:$PATH"
+  fi
+  node -e 'process.exit(+process.versions.node.split(".")[0] >= 18 ? 0 : 1)' \
+    || { echo "ERROR: Node >=18 required (nvm install --lts)"; exit 1; }
+fi
 
 wasm-pack build crates/burysu-wasm \
   --release --target web --no-typescript \
   --out-dir ../../app/pkg --out-name burysu
 
+(cd app && [ -d node_modules ] || npm install --no-fund --no-audit)
+(cd app && npm run build >/dev/null)
+
 total=0
-for f in app/pkg/burysu_bg.wasm app/pkg/burysu.js app/index.html; do
+while IFS= read -r -d '' f; do
   gz=$(gzip -c "$f" | wc -c)
   total=$((total + gz))
   printf "%9d gz  %s\n" "$gz" "$f"
-done
+done < <(find app/dist -type f \( -name '*.js' -o -name '*.css' -o -name '*.html' -o -name '*.wasm' \) -print0 | sort -z)
 printf "%9d gz  TOTAL (budget: 6291456 = 6 MB, FSD NFR-2)\n" "$total"
 
 if [ "$total" -gt 6291456 ]; then
@@ -22,4 +35,4 @@ if [ "$total" -gt 6291456 ]; then
 fi
 
 echo
-echo "Serve with:  python3 -m http.server -d app 8080   → http://localhost:8080"
+echo "Serve with:  python3 -m http.server -d app/dist 8080   -> http://localhost:8080"

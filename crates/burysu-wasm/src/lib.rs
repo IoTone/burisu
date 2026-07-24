@@ -1,8 +1,9 @@
-//! Browser entry point: the M2 debug shell. Owns the [`Document`], mirrors
-//! it into the renderer after every command, and exposes the command API to
-//! the page (buttons, keyboard) and the JS console (`burysu_dispatch`).
-//! This UI is deliberately throwaway — the real shell arrives at M4; the
-//! command traffic it generates is the product being tested.
+//! Browser entry point and the engine's JS API surface (FSD §6.3).
+//! The Svelte shell (app/src) owns every pixel of DOM; this crate owns the
+//! canvas, the render loop, pointer interaction, keyboard shortcuts, and the
+//! Document. The UI talks through `burysu_dispatch` / `burysu_query` /
+//! `burysu_subscribe` and friends — the same wire format the Muse DSL will
+//! use at M-AI.
 
 // This crate is web-only; it compiles to nothing on native targets so that
 // plain `cargo test` over the workspace works.
@@ -12,8 +13,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use burysu_core::{
-    io, Command, Document, ErosionKind, Event, Heightmap, NoiseKind, NoiseParams, ObjectId,
-    ObjectKind, Query, Scene, Sky, TerrainPick, TerrainSource, Transform,
+    io, Command, Document, ErosionKind, Heightmap, NoiseKind, NoiseParams, ObjectId, ObjectKind,
+    Query, Sky, TerrainPick, TerrainSource, Transform,
 };
 use burysu_gpu::{OrbitCamera, Renderer};
 use wasm_bindgen::prelude::*;
@@ -24,8 +25,10 @@ use wasm_bindgen_futures::spawn_local;
 type FrameCallback = Rc<RefCell<Option<Closure<dyn FnMut()>>>>;
 
 thread_local! {
-    /// Set once by `run`; lets `burysu_dispatch` (JS console) reach the app.
+    /// Set once by `run`; lets the JS API exports reach the app.
     static APP: RefCell<Option<SharedApp>> = const { RefCell::new(None) };
+    /// UI change-listener registered via `burysu_subscribe`.
+    static SUBSCRIBER: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
 }
 
 #[wasm_bindgen(start)]
@@ -105,8 +108,25 @@ impl App {
         if let Err(e) = self.renderer.sync_scene(&self.doc.scene) {
             web_sys::console::error_1(&format!("sync failed: {e}").into());
         }
-        set_text("status", &self.status());
-        self.rebuild_panel();
+        self.notify(None);
+    }
+
+    /// Push a state snapshot to the subscribed UI (FSD §6.3 events).
+    fn notify(&self, error: Option<&str>) {
+        SUBSCRIBER.with(|sub| {
+            let Some(cb) = sub.borrow().clone() else {
+                return;
+            };
+            let snapshot = serde_json::json!({
+                "scene": self.doc.scene,
+                "selected": self.selected.map(|id| id.0),
+                "undo_depth": self.doc.undo_depth(),
+                "can_redo": self.doc.can_redo(),
+                "status_line": self.status(),
+                "error": error,
+            });
+            let _ = cb.call1(&JsValue::NULL, &JsValue::from_str(&snapshot.to_string()));
+        });
     }
 
     fn select(&mut self, selected: Option<ObjectId>) {
@@ -170,40 +190,6 @@ impl App {
         self.select(hit.map(|h| h.id));
     }
 
-    fn rebuild_panel(&self) {
-        let Some(panel) = document().and_then(|d| d.get_element_by_id("objects")) else {
-            return;
-        };
-        let mut html = String::new();
-        for o in &self.doc.scene.objects {
-            let kind = match &o.kind {
-                ObjectKind::Terrain { .. } => "terrain",
-                ObjectKind::WaterPlane { .. } => "water",
-                ObjectKind::GroundPlane => "ground",
-                ObjectKind::Sphere => "sphere",
-                ObjectKind::Cube => "cube",
-                ObjectKind::Cylinder => "cylinder",
-                ObjectKind::Cone => "cone",
-                ObjectKind::Torus => "torus",
-                ObjectKind::PointLight { .. } => "light",
-                ObjectKind::Camera { .. } => "camera",
-            };
-            html.push_str(&format!(
-                "<div class=\"obj{}\"><button data-act=\"sel\" data-id=\"{}\" class=\"name\">#{} {} <i>({kind})</i></button>\
-                 <span><button data-act=\"hide\" data-id=\"{}\">{}</button>\
-                 <button data-act=\"del\" data-id=\"{}\">✕</button></span></div>",
-                if self.selected == Some(o.id) { " sel" } else { "" },
-                o.id.0,
-                o.id.0,
-                html_escape(&o.name),
-                o.id.0,
-                if o.hidden { "show" } else { "hide" },
-                o.id.0,
-            ));
-        }
-        panel.set_inner_html(&html);
-    }
-
     /// After a GPU terrain edit (erosion, brush), snapshot the heights into
     /// the document as an ImportedPng SetKind — that's what makes the edit
     /// undoable and serializable. Returns the fields + readback future.
@@ -236,7 +222,7 @@ impl App {
     fn dispatch(&mut self, command: Command) {
         match self.doc.dispatch(command) {
             Ok(_) => self.after_change(),
-            Err(e) => set_text("status", &format!("error: {e}")),
+            Err(e) => self.notify(Some(&e.to_string())),
         }
     }
 }
@@ -249,10 +235,6 @@ fn set_text(id: &str, text: &str) {
     if let Some(el) = document().and_then(|d| d.get_element_by_id(id)) {
         el.set_text_content(Some(text));
     }
-}
-
-fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;")
 }
 
 fn default_terrain() -> Command {
@@ -307,6 +289,138 @@ pub fn burysu_query(json: &str) -> String {
         let app = app.borrow();
         let result = app.doc.query(&query, app.terrain_pick_ref().as_ref());
         serde_json::to_string(&result).unwrap()
+    })
+}
+
+/// Register the UI change listener; called immediately with the current
+/// snapshot and after every document/selection change.
+#[wasm_bindgen]
+pub fn burysu_subscribe(callback: js_sys::Function) {
+    SUBSCRIBER.with(|sub| *sub.borrow_mut() = Some(callback));
+    APP.with(|slot| {
+        if let Some(app) = slot.borrow().clone() {
+            app.borrow().notify(None);
+        }
+    });
+}
+
+#[wasm_bindgen]
+pub fn burysu_undo() -> bool {
+    with_app(|app| {
+        let did = app.doc.undo().is_some();
+        if did {
+            app.after_change();
+        }
+        did
+    })
+    .unwrap_or(false)
+}
+
+#[wasm_bindgen]
+pub fn burysu_redo() -> bool {
+    with_app(|app| {
+        let did = app.doc.redo().is_some();
+        if did {
+            app.after_change();
+        }
+        did
+    })
+    .unwrap_or(false)
+}
+
+/// Select an object by id; pass a negative id to clear the selection.
+#[wasm_bindgen]
+pub fn burysu_select(id: i32) {
+    with_app(|app| {
+        let sel = u32::try_from(id).ok().map(ObjectId);
+        app.select(sel);
+    });
+}
+
+/// Serialize the current document as .burysu JSON.
+#[wasm_bindgen]
+pub fn burysu_save() -> String {
+    with_app(|app| io::save_scene(&app.doc.scene)).unwrap_or_default()
+}
+
+/// Replace the document from .burysu JSON.
+#[wasm_bindgen]
+pub fn burysu_load(json: &str) -> Result<(), JsValue> {
+    with_app(|app| match io::load_scene(json) {
+        Ok(scene) => {
+            app.doc = Document::new(scene);
+            app.selected = None;
+            app.after_change();
+            Ok(())
+        }
+        Err(e) => Err(JsValue::from_str(&e)),
+    })
+    .unwrap_or(Err(JsValue::from_str("engine not running")))
+}
+
+/// Import a heightmap PNG (bytes from a file picker) into the first terrain.
+#[wasm_bindgen]
+pub fn burysu_import_heightmap(bytes: &[u8]) -> Result<(), JsValue> {
+    let err = |m: String| JsValue::from_str(&m);
+    with_app(|app| {
+        let hm = Heightmap::from_png(bytes).map_err(err)?;
+        if !hm.size.is_power_of_two() || !(64..=2048).contains(&hm.size) {
+            return Err(err(format!(
+                "heightmap size must be a power of two in [64, 2048], got {}",
+                hm.size
+            )));
+        }
+        let Some((
+            id,
+            ObjectKind::Terrain {
+                height_scale,
+                material,
+                ..
+            },
+        )) = app.first_terrain()
+        else {
+            return Err(err("no terrain object to import into".into()));
+        };
+        let (height_scale, size, material) = (*height_scale, hm.size, material.clone());
+        app.dispatch(Command::SetKind {
+            id,
+            kind: ObjectKind::Terrain {
+                source: TerrainSource::ImportedPng {
+                    base64: io::base64_encode(bytes),
+                },
+                size,
+                height_scale,
+                material,
+            },
+        });
+        Ok(())
+    })
+    .unwrap_or(Err(JsValue::from_str("engine not running")))
+}
+
+/// Export the current heightmap as a 16-bit PNG download.
+#[wasm_bindgen]
+pub fn burysu_export_heightmap() {
+    let Some(fut) = with_app(|app| app.renderer.export_heightmap()) else {
+        return;
+    };
+    spawn_local(async move {
+        let result = async {
+            let png = fut.await?.to_png16()?;
+            download_bytes(&png, "heightmap.png").map_err(|e| format!("{e:?}"))
+        }
+        .await;
+        if let Err(e) = result {
+            with_app(|app| app.notify(Some(&format!("export failed: {e}"))));
+        }
+    });
+}
+
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|slot| {
+        let app = slot.borrow().clone()?;
+        let mut app = app.borrow_mut();
+        Some(f(&mut app))
     })
 }
 
@@ -716,8 +830,7 @@ fn attach_input(
             }),
             "w" => {
                 app.wireframe = !app.wireframe;
-                let s = app.status();
-                set_text("status", &s);
+                app.notify(None);
                 return;
             }
             "z" => {
@@ -780,7 +893,9 @@ fn attach_input(
                                 material,
                             },
                         }),
-                        Err(e) => set_text("status", &format!("erosion snapshot failed: {e}")),
+                        Err(e) => a2
+                            .borrow()
+                            .notify(Some(&format!("erosion snapshot failed: {e}"))),
                     }
                 });
                 return;
@@ -798,180 +913,6 @@ fn attach_input(
             app.dispatch(cmd);
         }
     });
-
-    // Add-object buttons (#add-cube etc.).
-    let adds: [(&str, ObjectKind, f32); 5] = [
-        ("add-cube", ObjectKind::Cube, 0.8),
-        ("add-sphere", ObjectKind::Sphere, 0.9),
-        ("add-torus", ObjectKind::Torus, 0.9),
-        ("add-water", ObjectKind::WaterPlane { level: 0.35 }, 0.0),
-        (
-            "add-light",
-            ObjectKind::PointLight {
-                color: [1.0, 0.9, 0.4],
-                intensity: 1.0,
-            },
-            1.2,
-        ),
-    ];
-    for (btn_id, kind, y) in adds {
-        if let Some(btn) = document.get_element_by_id(btn_id) {
-            let a = app.clone();
-            let name = btn_id.trim_start_matches("add-").to_string();
-            listen(&btn, "click", move |_| {
-                a.borrow_mut().dispatch(Command::AddObject {
-                    name: name.clone(),
-                    kind: kind.clone(),
-                    transform: Transform {
-                        translation: [0.0, y, 0.0],
-                        ..Transform::default()
-                    },
-                });
-            });
-        }
-    }
-
-    // Object panel: delegated clicks for hide/delete.
-    if let Some(panel) = document.get_element_by_id("objects") {
-        let a = app.clone();
-        listen(&panel, "click", move |e| {
-            let Some(el) = e
-                .target()
-                .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
-            else {
-                return;
-            };
-            let (Some(act), Some(id)) = (el.get_attribute("data-act"), el.get_attribute("data-id"))
-            else {
-                return;
-            };
-            let Ok(id) = id.parse::<u32>() else { return };
-            let id = burysu_core::ObjectId(id);
-            let mut app = a.borrow_mut();
-            let cmd = match act.as_str() {
-                "del" => Command::RemoveObject { id },
-                "hide" => {
-                    let hidden = app.doc.scene.get(id).map(|o| o.hidden).unwrap_or(false);
-                    Command::SetHidden {
-                        id,
-                        hidden: !hidden,
-                    }
-                }
-                _ => return,
-            };
-            app.dispatch(cmd);
-        });
-    }
-
-    // Save / load .burysu.
-    if let Some(btn) = document.get_element_by_id("save") {
-        let a = app.clone();
-        listen(&btn, "click", move |_| {
-            let json = io::save_scene(&a.borrow().doc.scene);
-            if let Err(e) = download_bytes(json.as_bytes(), "scene.burysu") {
-                web_sys::console::error_1(&format!("save failed: {e:?}").into());
-            }
-        });
-    }
-    if let Some(input) = document.get_element_by_id("load") {
-        let a = app.clone();
-        listen(&input, "change", move |e| {
-            let input: web_sys::HtmlInputElement = e.target().unwrap().dyn_into().unwrap();
-            let Some(file) = input.files().and_then(|f| f.get(0)) else {
-                return;
-            };
-            let a = a.clone();
-            spawn_local(async move {
-                let result: Result<(), String> = async {
-                    let text = wasm_bindgen_futures::JsFuture::from(file.text())
-                        .await
-                        .map_err(|e| format!("read failed: {e:?}"))?;
-                    let scene: Scene = io::load_scene(&text.as_string().unwrap_or_default())?;
-                    let mut app = a.borrow_mut();
-                    app.doc = Document::new(scene);
-                    app.after_change();
-                    Ok(())
-                }
-                .await;
-                if let Err(e) = result {
-                    set_text("status", &format!("load failed: {e}"));
-                }
-            });
-        });
-    }
-
-    // Heightmap PNG export (GPU readback) / import (becomes a SetKind).
-    if let Some(btn) = document.get_element_by_id("export") {
-        let a = app.clone();
-        listen(&btn, "click", move |_| {
-            let export = a.borrow().renderer.export_heightmap();
-            spawn_local(async move {
-                let result = async {
-                    let png = export.await?.to_png16()?;
-                    download_bytes(&png, "heightmap.png").map_err(|e| format!("{e:?}"))
-                }
-                .await;
-                if let Err(e) = result {
-                    set_text("status", &format!("export failed: {e}"));
-                }
-            });
-        });
-    }
-    if let Some(input) = document.get_element_by_id("import") {
-        let a = app.clone();
-        listen(&input, "change", move |e| {
-            let input: web_sys::HtmlInputElement = e.target().unwrap().dyn_into().unwrap();
-            let Some(file) = input.files().and_then(|f| f.get(0)) else {
-                return;
-            };
-            let a = a.clone();
-            spawn_local(async move {
-                let result: Result<(), String> = async {
-                    let buf = wasm_bindgen_futures::JsFuture::from(file.array_buffer())
-                        .await
-                        .map_err(|e| format!("read failed: {e:?}"))?;
-                    let bytes = js_sys::Uint8Array::new(&buf).to_vec();
-                    // Validate + normalize size before it enters the document.
-                    let hm = Heightmap::from_png(&bytes)?;
-                    if !hm.size.is_power_of_two() || !(64..=2048).contains(&hm.size) {
-                        return Err(format!(
-                            "heightmap size must be a power of two in [64, 2048], got {}",
-                            hm.size
-                        ));
-                    }
-                    let mut app = a.borrow_mut();
-                    let Some((
-                        id,
-                        ObjectKind::Terrain {
-                            height_scale,
-                            material,
-                            ..
-                        },
-                    )) = app.first_terrain()
-                    else {
-                        return Err("no terrain object to import into".into());
-                    };
-                    let (height_scale, size, material) = (*height_scale, hm.size, material.clone());
-                    app.dispatch(Command::SetKind {
-                        id,
-                        kind: ObjectKind::Terrain {
-                            source: TerrainSource::ImportedPng {
-                                base64: io::base64_encode(&bytes),
-                            },
-                            size,
-                            height_scale,
-                            material,
-                        },
-                    });
-                    Ok(())
-                }
-                .await;
-                if let Err(e) = result {
-                    set_text("status", &format!("import failed: {e}"));
-                }
-            });
-        });
-    }
 }
 
 /// Trigger a browser download of `bytes` as `filename`.
