@@ -12,7 +12,7 @@ pub use noise::NoiseGen;
 
 use std::collections::HashMap;
 
-use burysu_core::{Heightmap, NoiseParams, ObjectKind, Scene, Sky, TerrainSource};
+use burysu_core::{ErosionKind, Heightmap, NoiseParams, ObjectKind, Scene, Sky, TerrainSource};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use mesh::{MeshData, MeshKind};
 
@@ -957,6 +957,21 @@ impl Renderer {
             .upload(&self.device, &self.queue, bytemuck::cast_slice(&hm.data));
         self.sync_to_texture();
         Ok(())
+    }
+
+    /// Run erosion on the GPU heights and refresh the render texture.
+    /// The caller is responsible for snapshotting the result into the
+    /// document (SetKind with an embedded PNG) to make it undoable.
+    pub fn erode(&mut self, kind: ErosionKind, passes: u32) {
+        self.noise.erode(&self.device, &self.queue, kind, passes);
+        self.sync_to_texture();
+    }
+
+    /// Gaussian terrain brush at uv ∈ [0,1]²; same snapshot contract.
+    pub fn brush_at(&mut self, uv: [f32; 2], radius: f32, amount: f32) {
+        self.noise
+            .brush(&self.device, &self.queue, uv, radius, amount);
+        self.sync_to_texture();
     }
 
     /// Read the current heightmap back (PNG export). Normalized to [0,1].

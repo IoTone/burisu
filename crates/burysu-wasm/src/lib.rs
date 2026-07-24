@@ -12,8 +12,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use burysu_core::{
-    io, Command, Document, Event, Heightmap, NoiseKind, NoiseParams, ObjectId, ObjectKind, Query,
-    Scene, Sky, TerrainPick, TerrainSource, Transform,
+    io, Command, Document, ErosionKind, Event, Heightmap, NoiseKind, NoiseParams, ObjectId,
+    ObjectKind, Query, Scene, Sky, TerrainPick, TerrainSource, Transform,
 };
 use burysu_gpu::{OrbitCamera, Renderer};
 use wasm_bindgen::prelude::*;
@@ -202,6 +202,35 @@ impl App {
             ));
         }
         panel.set_inner_html(&html);
+    }
+
+    /// After a GPU terrain edit (erosion, brush), snapshot the heights into
+    /// the document as an ImportedPng SetKind — that's what makes the edit
+    /// undoable and serializable. Returns the fields + readback future.
+    fn snapshot_terrain(
+        &mut self,
+    ) -> Option<(
+        ObjectId,
+        u32,
+        f32,
+        String,
+        impl std::future::Future<Output = Result<Heightmap, String>> + 'static,
+    )> {
+        let (
+            id,
+            ObjectKind::Terrain {
+                size,
+                height_scale,
+                material,
+                ..
+            },
+        ) = self.first_terrain()?
+        else {
+            return None;
+        };
+        let (size, height_scale, material) = (*size, *height_scale, material.clone());
+        let fut = self.renderer.export_heightmap();
+        Some((id, size, height_scale, material, fut))
     }
 
     fn dispatch(&mut self, command: Command) {
@@ -558,6 +587,48 @@ fn attach_input(
             let ndc_x = ((px - rect.left() as f32) / rect.width() as f32) * 2.0 - 1.0;
             let ndc_y = 1.0 - ((py - rect.top() as f32) / rect.height() as f32) * 2.0;
             let aspect = cv.width() as f32 / cv.height() as f32;
+            // Shift+click raises terrain, Ctrl+click carves; plain click picks.
+            if e.shift_key() || e.ctrl_key() {
+                let (origin, dir) = app.camera.screen_ray(aspect, ndc_x, ndc_y);
+                let hit = burysu_core::pick_scene(
+                    &app.doc.scene,
+                    &burysu_core::Ray { origin, dir },
+                    app.terrain_pick_ref().as_ref(),
+                );
+                let is_terrain = hit.is_some_and(|h| {
+                    app.doc
+                        .scene
+                        .get(h.id)
+                        .is_some_and(|o| matches!(o.kind, ObjectKind::Terrain { .. }))
+                });
+                if let (Some(hit), true) = (hit, is_terrain) {
+                    let uv = [(hit.point[0] + 1.0) * 0.5, (hit.point[2] + 1.0) * 0.5];
+                    let amount = if e.shift_key() { 0.12 } else { -0.12 };
+                    app.renderer.brush_at(uv, 0.12, amount);
+                    let Some((id, size, height_scale, material, fut)) = app.snapshot_terrain()
+                    else {
+                        return;
+                    };
+                    drop(app);
+                    let a2 = a.clone();
+                    spawn_local(async move {
+                        if let Ok(png) = fut.await.and_then(|hm| hm.to_png16()) {
+                            a2.borrow_mut().dispatch(Command::SetKind {
+                                id,
+                                kind: ObjectKind::Terrain {
+                                    source: TerrainSource::ImportedPng {
+                                        base64: io::base64_encode(&png),
+                                    },
+                                    size,
+                                    height_scale,
+                                    material,
+                                },
+                            });
+                        }
+                    });
+                }
+                return;
+            }
             app.pick_at(ndc_x, ndc_y, aspect);
         });
     }
@@ -682,6 +753,36 @@ fn attach_input(
                     _ => tr.translation[2] += step,
                 }
                 app.dispatch(Command::SetTransform { id, transform: tr });
+                return;
+            }
+            "t" | "h" => {
+                let kind = if key == "t" {
+                    ErosionKind::Thermal
+                } else {
+                    ErosionKind::Hydraulic
+                };
+                app.renderer.erode(kind, 40);
+                let Some((id, size, height_scale, material, fut)) = app.snapshot_terrain() else {
+                    return;
+                };
+                drop(app);
+                let a2 = a.clone();
+                spawn_local(async move {
+                    match fut.await.and_then(|hm| hm.to_png16()) {
+                        Ok(png) => a2.borrow_mut().dispatch(Command::SetKind {
+                            id,
+                            kind: ObjectKind::Terrain {
+                                source: TerrainSource::ImportedPng {
+                                    base64: io::base64_encode(&png),
+                                },
+                                size,
+                                height_scale,
+                                material,
+                            },
+                        }),
+                        Err(e) => set_text("status", &format!("erosion snapshot failed: {e}")),
+                    }
+                });
                 return;
             }
             "d" => {

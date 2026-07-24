@@ -15,4 +15,4 @@ pub use material::{material_layers, MaterialLayer, MATERIAL_PRESETS};
 pub use pick::{pick_scene, PickHit, Ray, TerrainPick};
 pub use query::{Query, QueryResult};
 pub use scene::{Object, ObjectId, ObjectKind, Scene, Sky, TerrainSource, Transform};
-pub use terrain::{generate_raw, Heightmap, NoiseKind, NoiseParams};
+pub use terrain::{erode_reference, generate_raw, ErosionKind, Heightmap, NoiseKind, NoiseParams};

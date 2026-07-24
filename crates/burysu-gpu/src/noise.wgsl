@@ -130,3 +130,79 @@ fn reduce_pass2(@builtin(local_invocation_index) li: u32) {
   }
   if (li == 0u) { minmax[0] = sh[0]; }
 }
+
+// ---- erosion (M3) — mirrors terrain.rs::erode_reference op-for-op ----
+// mode 0 = thermal (talus-gated linear), 1 = simplified hydraulic
+// (superlinear downhill transport). Ping-pong: read `heights`, write
+// `erode_dst`; the host swaps roles between passes.
+
+struct ErodeParams {
+  size: u32,
+  mode: u32,
+  _a: u32,
+  _b: u32,
+  talus: f32,
+  rate: f32,
+  _c: f32,
+  _d: f32,
+};
+
+@group(0) @binding(3) var<storage, read> EP: ErodeParams;
+@group(0) @binding(4) var<storage, read> erode_src: array<f32>;
+@group(0) @binding(5) var<storage, read_write> erode_dst: array<f32>;
+
+fn erode_at(x: i32, y: i32) -> f32 {
+  let n = i32(EP.size);
+  return erode_src[u32(clamp(y, 0, n - 1)) * EP.size + u32(clamp(x, 0, n - 1))];
+}
+
+fn erode_xfer(h_from: f32, h_to: f32) -> f32 {
+  let d = h_from - h_to;
+  if (EP.mode == 0u) {
+    return max(d - EP.talus, 0.0) * EP.rate * 0.25;
+  }
+  return pow(max(d, 0.0), 1.5) * EP.rate * 0.25;
+}
+
+@compute @workgroup_size(16, 16)
+fn erode_main(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= EP.size || gid.y >= EP.size) { return; }
+  let x = i32(gid.x);
+  let y = i32(gid.y);
+  let h = erode_at(x, y);
+  var delta = 0.0;
+  var offs = array(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1));
+  for (var k = 0; k < 4; k++) {
+    let hn = erode_at(x + offs[k].x, y + offs[k].y);
+    delta += erode_xfer(hn, h) - erode_xfer(h, hn);
+  }
+  erode_dst[gid.y * EP.size + gid.x] = h + delta;
+}
+
+// ---- brush (M3): gaussian raise/lower, in place on `heights` ----
+struct BrushParams {
+  size: u32,
+  _a: u32,
+  _b: u32,
+  _c: u32,
+  cx: f32,
+  cz: f32,
+  radius: f32,
+  amount: f32,
+};
+
+@group(0) @binding(6) var<storage, read> BP: BrushParams;
+
+@compute @workgroup_size(16, 16)
+fn brush_main(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= BP.size || gid.y >= BP.size) { return; }
+  let inv = 1.0 / f32(BP.size - 1u);
+  let u = f32(gid.x) * inv;
+  let v = f32(gid.y) * inv;
+  let dx = (u - BP.cx) / BP.radius;
+  let dz = (v - BP.cz) / BP.radius;
+  let d2 = dx * dx + dz * dz;
+  if (d2 < 4.0) {
+    heights[gid.y * BP.size + gid.x] += BP.amount * exp(-3.0 * d2);
+  }
+}

@@ -3,7 +3,7 @@
 //! tests can validate GPU output against the burysu-core CPU reference
 //! without a window (FSD §7).
 
-use burysu_core::{NoiseKind, NoiseParams};
+use burysu_core::{ErosionKind, NoiseKind, NoiseParams};
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -30,6 +30,18 @@ pub struct NoiseGen {
     minmax_buf: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     size: u32,
+    // --- erosion + brush (M3) ---
+    erode_pipeline: wgpu::ComputePipeline,
+    brush_pipeline: wgpu::ComputePipeline,
+    erode_bgl: wgpu::BindGroupLayout,
+    brush_bgl: wgpu::BindGroupLayout,
+    ep_buf: wgpu::Buffer,
+    bp_buf: wgpu::Buffer,
+    /// Ping-pong partner of `heights_buf` for erosion passes.
+    heights_b: wgpu::Buffer,
+    erode_ab: wgpu::BindGroup,
+    erode_ba: wgpu::BindGroup,
+    brush_bg: wgpu::BindGroup,
 }
 
 impl NoiseGen {
@@ -99,6 +111,77 @@ impl NoiseGen {
         let (heights_buf, minmax_buf) = Self::data_buffers(device, size);
         let bind_group =
             Self::make_bind_group(device, &bgl, &params_buf, &heights_buf, &minmax_buf);
+
+        // --- erosion + brush (M3) ---
+        let storage_entry = |binding, read_only| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let erode_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("erode bgl"),
+            entries: &[
+                storage_entry(3, true),
+                storage_entry(4, true),
+                storage_entry(5, false),
+            ],
+        });
+        let brush_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("brush bgl"),
+            entries: &[storage_entry(1, false), storage_entry(6, true)],
+        });
+        let erode_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("erode layout"),
+            bind_group_layouts: &[&erode_bgl],
+            push_constant_ranges: &[],
+        });
+        let brush_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("brush layout"),
+            bind_group_layouts: &[&brush_bgl],
+            push_constant_ranges: &[],
+        });
+        let erode_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("erode"),
+            layout: Some(&erode_layout),
+            module: &shader,
+            entry_point: Some("erode_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+        let brush_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("brush"),
+            layout: Some(&brush_layout),
+            module: &shader,
+            entry_point: Some("brush_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+        let small_storage = |label: &str| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: 32,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let ep_buf = small_storage("erode params");
+        let bp_buf = small_storage("brush params");
+        let heights_b = Self::scratch_buffer(device, size);
+        let (erode_ab, erode_ba, brush_bg) = Self::make_erode_groups(
+            device,
+            &erode_bgl,
+            &brush_bgl,
+            &ep_buf,
+            &bp_buf,
+            &heights_buf,
+            &heights_b,
+        );
+
         Self {
             noise_pipeline: pipeline("noise_main"),
             reduce1: pipeline("reduce_pass1"),
@@ -109,7 +192,218 @@ impl NoiseGen {
             minmax_buf,
             bind_group,
             size,
+            erode_pipeline,
+            brush_pipeline,
+            erode_bgl,
+            brush_bgl,
+            ep_buf,
+            bp_buf,
+            heights_b,
+            erode_ab,
+            erode_ba,
+            brush_bg,
         }
+    }
+
+    fn scratch_buffer(device: &wgpu::Device, size: u32) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("heights scratch"),
+            size: (size as u64 * size as u64) * 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_erode_groups(
+        device: &wgpu::Device,
+        erode_bgl: &wgpu::BindGroupLayout,
+        brush_bgl: &wgpu::BindGroupLayout,
+        ep_buf: &wgpu::Buffer,
+        bp_buf: &wgpu::Buffer,
+        heights_a: &wgpu::Buffer,
+        heights_b: &wgpu::Buffer,
+    ) -> (wgpu::BindGroup, wgpu::BindGroup, wgpu::BindGroup) {
+        let erode_group = |src: &wgpu::Buffer, dst: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("erode bg"),
+                layout: erode_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: ep_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: src.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: dst.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+        let brush_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("brush bg"),
+            layout: brush_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: heights_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: bp_buf.as_entire_binding(),
+                },
+            ],
+        });
+        (
+            erode_group(heights_a, heights_b),
+            erode_group(heights_b, heights_a),
+            brush_bg,
+        )
+    }
+
+    /// Run `passes` erosion relaxation passes (mirrors `erode_reference`),
+    /// then refresh min/max. Ends with results in `heights_buf`.
+    pub fn erode(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        kind: ErosionKind,
+        passes: u32,
+    ) {
+        #[repr(C)]
+        #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+        struct Ep {
+            size: u32,
+            mode: u32,
+            _a: u32,
+            _b: u32,
+            talus: f32,
+            rate: f32,
+            _c: f32,
+            _d: f32,
+        }
+        let (mode, rate) = match kind {
+            ErosionKind::Thermal => (0, burysu_core::terrain::EROSION_RATE_THERMAL),
+            ErosionKind::Hydraulic => (1, burysu_core::terrain::EROSION_RATE_HYDRAULIC),
+        };
+        queue.write_buffer(
+            &self.ep_buf,
+            0,
+            bytemuck::bytes_of(&Ep {
+                size: self.size,
+                mode,
+                _a: 0,
+                _b: 0,
+                talus: burysu_core::terrain::EROSION_TALUS,
+                rate,
+                _c: 0.0,
+                _d: 0.0,
+            }),
+        );
+        let groups = self.size.div_ceil(16);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("erode"),
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("erode pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.erode_pipeline);
+            for i in 0..passes {
+                pass.set_bind_group(
+                    0,
+                    if i % 2 == 0 {
+                        &self.erode_ab
+                    } else {
+                        &self.erode_ba
+                    },
+                    &[],
+                );
+                pass.dispatch_workgroups(groups, groups, 1);
+            }
+        }
+        if passes % 2 == 1 {
+            // Odd pass count ends in the scratch buffer; copy it home.
+            encoder.copy_buffer_to_buffer(
+                &self.heights_b,
+                0,
+                &self.heights_buf,
+                0,
+                self.heights_buf.size(),
+            );
+        }
+        self.encode_reduce(&mut encoder);
+        queue.submit(Some(encoder.finish()));
+    }
+
+    /// Gaussian raise/lower centered at uv ∈ [0,1]²; refreshes min/max.
+    pub fn brush(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        uv: [f32; 2],
+        radius: f32,
+        amount: f32,
+    ) {
+        #[repr(C)]
+        #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+        struct Bp {
+            size: u32,
+            _a: u32,
+            _b: u32,
+            _c: u32,
+            cx: f32,
+            cz: f32,
+            radius: f32,
+            amount: f32,
+        }
+        queue.write_buffer(
+            &self.bp_buf,
+            0,
+            bytemuck::bytes_of(&Bp {
+                size: self.size,
+                _a: 0,
+                _b: 0,
+                _c: 0,
+                cx: uv[0],
+                cz: uv[1],
+                radius,
+                amount,
+            }),
+        );
+        let groups = self.size.div_ceil(16);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("brush"),
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("brush pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.brush_pipeline);
+            pass.set_bind_group(0, &self.brush_bg, &[]);
+            pass.dispatch_workgroups(groups, groups, 1);
+        }
+        self.encode_reduce(&mut encoder);
+        queue.submit(Some(encoder.finish()));
+    }
+
+    /// Min/max reduction dispatches appended to an existing encoder.
+    fn encode_reduce(&self, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("reduce pass"),
+            timestamp_writes: None,
+        });
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_pipeline(&self.reduce1);
+        pass.dispatch_workgroups(NUM_GROUPS as u32, 1, 1);
+        pass.set_pipeline(&self.reduce2);
+        pass.dispatch_workgroups(1, 1, 1);
     }
 
     fn data_buffers(device: &wgpu::Device, size: u32) -> (wgpu::Buffer, wgpu::Buffer) {
@@ -178,6 +472,19 @@ impl NoiseGen {
         let (heights, minmax) = Self::data_buffers(device, size);
         self.bind_group =
             Self::make_bind_group(device, &self.bgl, &self.params_buf, &heights, &minmax);
+        self.heights_b = Self::scratch_buffer(device, size);
+        let (ab, ba, brush) = Self::make_erode_groups(
+            device,
+            &self.erode_bgl,
+            &self.brush_bgl,
+            &self.ep_buf,
+            &self.bp_buf,
+            &heights,
+            &self.heights_b,
+        );
+        self.erode_ab = ab;
+        self.erode_ba = ba;
+        self.brush_bg = brush;
         self.heights_buf = heights;
         self.minmax_buf = minmax;
         self.size = size;

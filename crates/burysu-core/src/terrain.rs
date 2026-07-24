@@ -210,6 +210,55 @@ fn diamond_square(size: u32, p: &NoiseParams) -> Vec<f32> {
     data
 }
 
+/// Erosion kinds (M3). Thermal moves material down slopes steeper than a
+/// talus angle; "hydraulic" here is a simplified superlinear downhill
+/// transport (steeper ⇒ disproportionately more carried) — the full
+/// water/sediment pipe model is deferred to renderer polish.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErosionKind {
+    Thermal,
+    Hydraulic,
+}
+
+pub const EROSION_TALUS: f32 = 0.006;
+pub const EROSION_RATE_THERMAL: f32 = 0.5;
+pub const EROSION_RATE_HYDRAULIC: f32 = 0.30;
+
+/// CPU reference for the WGSL erosion kernels (validated by burysu-gpu
+/// tests, same contract as the noise stack). One call = `passes` full-grid
+/// relaxation passes with clamped edges; mass-conserving by construction
+/// (every transfer is computed identically by both cells of a pair).
+pub fn erode_reference(data: &mut [f32], size: u32, kind: ErosionKind, passes: u32) {
+    let n = size as i32;
+    let at = |d: &[f32], x: i32, y: i32| -> f32 {
+        d[(y.clamp(0, n - 1) * n + x.clamp(0, n - 1)) as usize]
+    };
+    let xfer = |from: f32, to: f32| -> f32 {
+        let d = from - to;
+        match kind {
+            ErosionKind::Thermal => (d - EROSION_TALUS).max(0.0) * EROSION_RATE_THERMAL * 0.25,
+            ErosionKind::Hydraulic => d.max(0.0).powf(1.5) * EROSION_RATE_HYDRAULIC * 0.25,
+        }
+    };
+    let mut src = data.to_vec();
+    let mut dst = vec![0.0f32; src.len()];
+    for _ in 0..passes {
+        for y in 0..n {
+            for x in 0..n {
+                let h = at(&src, x, y);
+                let mut delta = 0.0;
+                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let hn = at(&src, x + dx, y + dy);
+                    delta += xfer(hn, h) - xfer(h, hn);
+                }
+                dst[(y * n + x) as usize] = h + delta;
+            }
+        }
+        std::mem::swap(&mut src, &mut dst);
+    }
+    data.copy_from_slice(&src);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,6 +313,36 @@ mod tests {
             for j in i + 1..all.len() {
                 assert_ne!(all[i], all[j], "kinds {i} and {j} produced identical maps");
             }
+        }
+    }
+
+    #[test]
+    fn erosion_conserves_mass_and_smooths() {
+        for kind in [ErosionKind::Thermal, ErosionKind::Hydraulic] {
+            let mut data = generate_raw(64, &NoiseParams::default());
+            let before_sum: f64 = data.iter().map(|v| *v as f64).sum();
+            let roughness = |d: &[f32]| -> f64 {
+                let mut r = 0.0;
+                for y in 0..63usize {
+                    for x in 0..63usize {
+                        let h = d[y * 64 + x] as f64;
+                        r += (h - d[y * 64 + x + 1] as f64).abs()
+                            + (h - d[(y + 1) * 64 + x] as f64).abs();
+                    }
+                }
+                r
+            };
+            let before_rough = roughness(&data);
+            erode_reference(&mut data, 64, kind, 20);
+            let after_sum: f64 = data.iter().map(|v| *v as f64).sum();
+            assert!(
+                (before_sum - after_sum).abs() < 0.05,
+                "{kind:?} lost mass: {before_sum} → {after_sum}"
+            );
+            assert!(
+                roughness(&data) < before_rough * 0.95,
+                "{kind:?} did not smooth"
+            );
         }
     }
 

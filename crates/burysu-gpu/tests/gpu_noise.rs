@@ -2,7 +2,7 @@
 //! (FSD §7). Needs any Vulkan/Metal/DX adapter — lavapipe (CPU) is enough,
 //! which is what CI installs. Skips with a note when no adapter exists.
 
-use burysu_core::{generate_raw, NoiseKind, NoiseParams};
+use burysu_core::{erode_reference, generate_raw, ErosionKind, NoiseKind, NoiseParams};
 use burysu_gpu::NoiseGen;
 
 const SIZE: u32 = 256;
@@ -75,6 +75,64 @@ fn gpu_matches_cpu_reference() {
     gen.generate(&device, &queue, &NoiseParams::default());
     let small = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
     assert_eq!(small.len(), 128 * 128);
+}
+
+#[test]
+fn gpu_erosion_matches_cpu_reference() {
+    let Some((device, queue)) = gpu_device() else {
+        eprintln!("gpu_noise: no GPU adapter available, skipping");
+        return;
+    };
+    let gen = NoiseGen::new(&device, 128);
+    let params = NoiseParams::default();
+
+    for (kind, passes) in [(ErosionKind::Thermal, 15), (ErosionKind::Hydraulic, 14)] {
+        gen.generate(&device, &queue, &params);
+        let mut cpu = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
+        erode_reference(&mut cpu, 128, kind, passes);
+
+        gen.erode(&device, &queue, kind, passes);
+        let gpu = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
+
+        let max_err = gpu
+            .iter()
+            .zip(&cpu)
+            .map(|(g, c)| (g - c).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_err <= 5e-4,
+            "{kind:?} x{passes}: GPU/CPU max abs diff {max_err}"
+        );
+    }
+}
+
+#[test]
+fn gpu_brush_raises_center() {
+    let Some((device, queue)) = gpu_device() else {
+        eprintln!("gpu_noise: no GPU adapter available, skipping");
+        return;
+    };
+    let gen = NoiseGen::new(&device, 128);
+    gen.generate(&device, &queue, &NoiseParams::default());
+    let before = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
+    gen.brush(&device, &queue, [0.5, 0.5], 0.1, 0.2);
+    let after = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
+    let center = 64 * 128 + 64;
+    let corner = 2 * 128 + 2;
+    // Pixel (64,64) sits at uv 64/127 ≈ 0.504, so the gaussian gives
+    // slightly under the full 0.2 amount.
+    let d = (64.0 / 127.0f32 - 0.5) / 0.1;
+    let expected = 0.2 * (-3.0 * 2.0 * d * d).exp();
+    assert!(
+        (after[center] - before[center] - expected).abs() < 1e-3,
+        "center bump wrong: {} → {} (expected +{expected})",
+        before[center],
+        after[center]
+    );
+    assert!(
+        (after[corner] - before[corner]).abs() < 1e-6,
+        "corner should be untouched"
+    );
 }
 
 #[test]

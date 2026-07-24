@@ -47,7 +47,7 @@ burysu/
 Each milestone ends **demoable in a browser** and green in CI. The Pi 5 is
 involved from M0, not saved for the end — it is the risk, so it goes first.
 
-### M0 — Foundation & Pi 5 spike (de-risk)
+### M0 — ✅ (2026-07-23)  Foundation & Pi 5 spike (de-risk)
 - Toolchain: workspace scaffolding, wasm-pack + Vite build, CI (fmt, clippy,
   tests, wasm build, size check against NFR-2).
 - "Hello terrain": wgpu clear + a hardcoded displaced grid rendering in Chrome.
@@ -56,7 +56,7 @@ involved from M0, not saved for the end — it is the risk, so it goes first.
   revise the FSD budgets before anything is built on top of them.
 - Exit: triangle-to-terrain on both reference machines; budgets confirmed or amended.
 
-### M1 — Terrain core
+### M1 — Terrain core ✅ (2026-07-23)
 - Noise kernels (fBm, ridged, billow) as WGSL compute with CPU reference
   implementations for determinism tests. Diamond-square stays CPU-side by
   design: it is O(n²) midpoint displacement with no per-pixel octave loop
@@ -67,14 +67,19 @@ involved from M0, not saved for the end — it is the risk, so it goes first.
 - Heightmap PNG import/export.
 - Exit: seeded terrain generation < 1 s at 512² on Pi 5 (NFR-4 checkpoint).
 
-### M2 — Document model & command API
+### M2 — Document model & command API ✅ (2026-07-23)
 - Scene graph, all v1.0 object types, transforms, picking.
 - Command/event/query API frozen (FSD §6.3); undo/redo with tile-based terrain
   snapshots; `.burysu` serialization + round-trip property tests.
 - Minimal debug UI (imgui-style throwaway) to drive it — real UI waits for M4.
 - Exit: scripted Playwright test builds a scene via API, saves, reloads, compares.
 
-### M3 — Sky, materials, preview renderer complete
+### M3 — Sky, materials, preview renderer complete ✅ (2026-07-24)
+Notes: hydraulic erosion ships as simplified superlinear downhill transport
+(full water/sediment pipe model deferred to renderer polish); erosion and
+brush edits are made undoable via whole-heightmap PNG snapshots in SetKind
+commands — the tile-based optimization from M2's notes remains open if
+snapshot size becomes a problem at 1024²+.
 - Analytic sky model + fog + 2D cloud layer in the preview pipeline; shadow map.
 - Procedural material system (altitude/slope/orientation, 4 layers) in preview.
 - Erosion kernels (thermal, hydraulic) + brush compute path.
