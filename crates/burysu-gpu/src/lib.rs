@@ -17,6 +17,8 @@ use glam::{EulerRot, Mat4, Quat, Vec3};
 use mesh::{MeshData, MeshKind};
 
 const GRID_N: u32 = 256;
+/// FSD §5 device-tier default (Pi keeps 1024²).
+const SHADOW_MAP_SIZE: u32 = 1024;
 const EXTENT: f32 = 2.0;
 const HEIGHT_SCALE: f32 = 0.55;
 pub const DEFAULT_HM_SIZE: u32 = 256;
@@ -65,6 +67,7 @@ struct ObjectDraw {
     model: Mat4,
     mats_tex: wgpu::Texture,
     bind_group: wgpu::BindGroup,
+    shadow_bind_group: wgpu::BindGroup,
     transparent: bool,
 }
 
@@ -103,6 +106,15 @@ pub struct Renderer {
     invvp_tex: wgpu::Texture,
     sky_pipeline: wgpu::RenderPipeline,
     sky_bind_group: wgpu::BindGroup,
+    // --- shadow map (M3) ---
+    shadow_map: wgpu::Texture,
+    shadow_depth: wgpu::TextureView,
+    sun_dir: Vec3,
+    terrain_shadow_pipeline: wgpu::RenderPipeline,
+    mesh_shadow_pipeline: wgpu::RenderPipeline,
+    terrain_shadow_bgl: wgpu::BindGroupLayout,
+    terrain_shadow_bind_group: wgpu::BindGroup,
+    mesh_shadow_bgl: wgpu::BindGroupLayout,
 }
 
 impl Renderer {
@@ -215,12 +227,12 @@ impl Renderer {
         let hm_texture = create_hm_texture(&device, DEFAULT_HM_SIZE);
 
         // Environment + inverse-VP textures (M3 sky/fog; V3D-safe fs inputs).
-        let small_tex = |label: &str, w: u32| {
+        let small_tex = |label: &str, w: u32, h: u32| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d {
                     width: w,
-                    height: 1,
+                    height: h,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
@@ -231,8 +243,26 @@ impl Renderer {
                 view_formats: &[],
             })
         };
-        let env_tex = small_tex("environment", 8);
-        let invvp_tex = small_tex("inverse vp", 4);
+        let env_tex = small_tex("environment", 8, 1);
+        let invvp_tex = small_tex("inverse vp", 4, 1);
+
+        // Sun-depth shadow map: r32float color target sampled with
+        // textureLoad — comparison samplers stay off the V3D risk list.
+        let shadow_map = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("shadow map"),
+            size: wgpu::Extent3d {
+                width: SHADOW_MAP_SIZE,
+                height: SHADOW_MAP_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_depth = create_depth(&device, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
 
         // --- Uniforms + bind group
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -251,21 +281,8 @@ impl Renderer {
                 | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        // mvp as a 4×1 rgba32float texture (one column per texel).
-        let mvp_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("mvp"),
-            size: wgpu::Extent3d {
-                width: 4,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba32Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        // 4×2 rgba32float: row 0 camera view-proj, row 1 sun view-proj.
+        let mvp_tex = small_tex("view-proj", 4, 2);
 
         // Per-stage uniform buffers (no VERTEX|FRAGMENT sharing) — V3D GLES
         // misreads shared blocks / multi-slot structs in the fragment stage.
@@ -314,6 +331,16 @@ impl Renderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let bind_group = make_bind_group(
@@ -323,6 +350,7 @@ impl Renderer {
             &norm_buf,
             &mvp_tex,
             &env_tex,
+            &shadow_map,
             &hm_texture,
         );
 
@@ -402,6 +430,16 @@ impl Renderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: false },
@@ -543,6 +581,114 @@ impl Renderer {
             ],
         });
 
+        // --- Shadow pass pipelines (M3): render sun-view depth to r32float.
+        // Separate (smaller) layouts: the shadow pass must not have the
+        // shadow map itself bound while writing it.
+        let terrain_shadow_bgl =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("terrain shadow bgl"),
+                entries: &[
+                    uniform_entry(0, wgpu::ShaderStages::VERTEX),
+                    tex_entry(1, wgpu::ShaderStages::VERTEX),
+                    uniform_entry(2, wgpu::ShaderStages::VERTEX),
+                    tex_entry(3, wgpu::ShaderStages::VERTEX),
+                ],
+            });
+        let mesh_shadow_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mesh shadow bgl"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::VERTEX),
+                tex_entry(1, wgpu::ShaderStages::VERTEX),
+            ],
+        });
+        let shadow_target = [Some(wgpu::ColorTargetState {
+            format: wgpu::TextureFormat::R32Float,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let shadow_depth_state = wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24Plus,
+            depth_write_enabled: true,
+            depth_compare: wgpu::CompareFunction::Less,
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        };
+        let terrain_shadow_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("terrain shadow"),
+                layout: Some(
+                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("terrain shadow layout"),
+                        bind_group_layouts: &[&terrain_shadow_bgl],
+                        push_constant_ranges: &[],
+                    }),
+                ),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_shadow"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_shadow"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &shadow_target,
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(shadow_depth_state.clone()),
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            });
+        let mesh_shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mesh shadow"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("mesh shadow layout"),
+                    bind_group_layouts: &[&mesh_shadow_bgl],
+                    push_constant_ranges: &[],
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: &mesh_shader,
+                entry_point: Some("vs_shadow"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: 24,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &mesh_shader,
+                entry_point: Some("fs_shadow"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &shadow_target,
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(shadow_depth_state),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let terrain_shadow_bind_group = make_terrain_shadow_bind_group(
+            &device,
+            &terrain_shadow_bgl,
+            &uniform_buf,
+            &norm_buf,
+            &mvp_tex,
+            &hm_texture,
+        );
+
         let mut meshes = HashMap::new();
         for kind in MeshKind::ALL {
             let data = MeshData::generate(kind);
@@ -598,6 +744,14 @@ impl Renderer {
             invvp_tex,
             sky_pipeline,
             sky_bind_group,
+            shadow_map,
+            shadow_depth,
+            sun_dir: Vec3::new(0.55, 0.65, 0.3).normalize(),
+            terrain_shadow_pipeline,
+            mesh_shadow_pipeline,
+            terrain_shadow_bgl,
+            terrain_shadow_bind_group,
+            mesh_shadow_bgl,
         };
         renderer.write_environment(&Sky::default());
         renderer.regenerate(&NoiseParams::default(), DEFAULT_HM_SIZE);
@@ -666,7 +820,7 @@ impl Renderer {
                 label: Some("object mats"),
                 size: wgpu::Extent3d {
                     width: 4,
-                    height: 2,
+                    height: 3,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
@@ -707,6 +861,29 @@ impl Renderer {
                         binding: 2,
                         resource: wgpu::BindingResource::TextureView(&env_view),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(
+                            &self
+                                .shadow_map
+                                .create_view(&wgpu::TextureViewDescriptor::default()),
+                        ),
+                    },
+                ],
+            });
+            let mats_view = mats_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let shadow_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("object shadow bg"),
+                layout: &self.mesh_shadow_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: color_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&mats_view),
+                    },
                 ],
             });
             self.object_draws.push(ObjectDraw {
@@ -714,6 +891,7 @@ impl Renderer {
                 model,
                 mats_tex,
                 bind_group,
+                shadow_bind_group,
                 transparent: color[3] < 1.0,
             });
         }
@@ -843,6 +1021,15 @@ impl Renderer {
                 &self.norm_buf,
                 &self.mvp_tex,
                 &self.env_tex,
+                &self.shadow_map,
+                &self.hm_texture,
+            );
+            self.terrain_shadow_bind_group = make_terrain_shadow_bind_group(
+                &self.device,
+                &self.terrain_shadow_bgl,
+                &self.uniform_buf,
+                &self.norm_buf,
+                &self.mvp_tex,
                 &self.hm_texture,
             );
         }
@@ -890,9 +1077,10 @@ impl Renderer {
     }
 
     /// Environment texture (sky.wgsl layout) from the document sky.
-    fn write_environment(&self, sky: &Sky) {
+    fn write_environment(&mut self, sky: &Sky) {
         let p = sky.palette();
         let sun = sky.sun_direction();
+        self.sun_dir = Vec3::from(sun).normalize_or(Vec3::Y);
         let texels: [[f32; 4]; 8] = [
             [sun[0], sun[1], sun[2], p.sun_intensity],
             [
@@ -938,9 +1126,64 @@ impl Renderer {
         let vp = camera.view_proj(self.aspect);
         write_matrix_row(&self.queue, &self.mvp_tex, 0, &vp);
         write_matrix_row(&self.queue, &self.invvp_tex, 0, &vp.inverse());
-        // Per-object combined MVPs (row 0 of each object's matrix texture).
+        let sun_vp = sun_view_proj(self.sun_dir);
+        write_matrix_row(&self.queue, &self.mvp_tex, 1, &sun_vp);
+        // Per-object matrices: row 0 camera MVP, row 2 sun MVP.
         for draw in &self.object_draws {
             write_matrix_row(&self.queue, &draw.mats_tex, 0, &(vp * draw.model));
+            write_matrix_row(&self.queue, &draw.mats_tex, 2, &(sun_vp * draw.model));
+        }
+    }
+
+    /// Sun-view depth prepass feeding `shadow_factor` in the main shaders.
+    fn encode_shadow_pass(&self, encoder: &mut wgpu::CommandEncoder) {
+        let view = self
+            .shadow_map
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("shadow pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    // 1.0 = "nothing between here and the sun".
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.shadow_depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        if self.terrain_visible {
+            pass.set_pipeline(&self.terrain_shadow_pipeline);
+            pass.set_bind_group(0, &self.terrain_shadow_bind_group, &[]);
+            pass.set_index_buffer(self.tri_index_buf.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..self.tri_index_count, 0, 0..1);
+        }
+        let mut pipeline_set = false;
+        for draw in self.object_draws.iter().filter(|d| !d.transparent) {
+            if !pipeline_set {
+                pass.set_pipeline(&self.mesh_shadow_pipeline);
+                pipeline_set = true;
+            }
+            let mesh = &self.meshes[&draw.mesh];
+            pass.set_bind_group(0, &draw.shadow_bind_group, &[]);
+            pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
+            pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..mesh.index_count, 0, 0..1);
         }
     }
 
@@ -1036,6 +1279,7 @@ impl Renderer {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        self.encode_shadow_pass(&mut encoder);
         self.encode_scene(&mut encoder, &view, wireframe);
         self.queue.submit(Some(encoder.finish()));
         frame.present();
@@ -1068,6 +1312,7 @@ impl Renderer {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        self.encode_shadow_pass(&mut encoder);
         self.encode_scene(&mut encoder, view, wireframe);
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -1114,6 +1359,19 @@ impl Renderer {
             Ok(pixels)
         }
     }
+}
+
+/// Orthographic sun view-projection covering the scene footprint.
+fn sun_view_proj(sun_dir: Vec3) -> Mat4 {
+    let eye = sun_dir * 4.0;
+    let up = if sun_dir.y.abs() > 0.95 {
+        Vec3::Z
+    } else {
+        Vec3::Y
+    };
+    let view = Mat4::look_at_rh(eye, Vec3::ZERO, up);
+    let proj = Mat4::orthographic_rh(-1.9, 1.9, -1.9, 1.9, 0.5, 8.0);
+    proj * view
 }
 
 /// Write a 4-column matrix into one row of a 4×N rgba32float texture.
@@ -1212,6 +1470,41 @@ fn create_hm_texture(device: &wgpu::Device, size: u32) -> wgpu::Texture {
     })
 }
 
+fn make_terrain_shadow_bind_group(
+    device: &wgpu::Device,
+    bgl: &wgpu::BindGroupLayout,
+    uniform_buf: &wgpu::Buffer,
+    norm_buf: &wgpu::Buffer,
+    mvp_tex: &wgpu::Texture,
+    hm_texture: &wgpu::Texture,
+) -> wgpu::BindGroup {
+    let hm_view = hm_texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let mvp_view = mvp_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("terrain shadow bg"),
+        layout: bgl,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&hm_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: norm_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(&mvp_view),
+            },
+        ],
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn make_bind_group(
     device: &wgpu::Device,
     bgl: &wgpu::BindGroupLayout,
@@ -1219,11 +1512,13 @@ fn make_bind_group(
     norm_buf: &wgpu::Buffer,
     mvp_tex: &wgpu::Texture,
     env_tex: &wgpu::Texture,
+    shadow_map: &wgpu::Texture,
     hm_texture: &wgpu::Texture,
 ) -> wgpu::BindGroup {
     let hm_view = hm_texture.create_view(&wgpu::TextureViewDescriptor::default());
     let mvp_view = mvp_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let env_view = env_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let shadow_view = shadow_map.create_view(&wgpu::TextureViewDescriptor::default());
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("terrain bg"),
         layout: bgl,
@@ -1247,6 +1542,10 @@ fn make_bind_group(
             wgpu::BindGroupEntry {
                 binding: 4,
                 resource: wgpu::BindingResource::TextureView(&env_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(&shadow_view),
             },
         ],
     })

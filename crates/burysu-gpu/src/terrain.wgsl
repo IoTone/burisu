@@ -26,16 +26,31 @@ struct Norm {
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var heightmap: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> norm: Norm;
+// 4×2: row 0 = camera view-proj columns, row 1 = sun (shadow) view-proj.
 @group(0) @binding(3) var mvp_tex: texture_2d<f32>;
 // Environment (fragment): texel 0 = sun_dir + intensity, 1 = fog rgb +
 // density, 4 = sun color. See sky.wgsl for the full layout.
 @group(0) @binding(4) var env: texture_2d<f32>;
+// Sun-view depth (r32float color target, sampled with textureLoad — the
+// V3D-safe alternative to comparison samplers).
+@group(0) @binding(5) var shadow_map: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) height: f32,
+    // Shadow-map coordinate: uv in [0,1] + sun-view depth (ortho ⇒ w = 1).
+    @location(2) shadow: vec3<f32>,
 };
+
+fn mat_row(row: i32) -> mat4x4<f32> {
+    return mat4x4<f32>(
+        textureLoad(mvp_tex, vec2<i32>(0, row), 0),
+        textureLoad(mvp_tex, vec2<i32>(1, row), 0),
+        textureLoad(mvp_tex, vec2<i32>(2, row), 0),
+        textureLoad(mvp_tex, vec2<i32>(3, row), 0),
+    );
+}
 
 // x/z are in grid-vertex coordinates; the heightmap may be higher-res.
 fn height_at(x: i32, z: i32) -> f32 {
@@ -63,18 +78,56 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
     let dx = (height_at(x + 1, z) - height_at(x - 1, z)) * hs / (2.0 * step);
     let dz = (height_at(x, z + 1) - height_at(x, z - 1)) * hs / (2.0 * step);
 
-    let mvp = mat4x4<f32>(
-        textureLoad(mvp_tex, vec2<i32>(0, 0), 0),
-        textureLoad(mvp_tex, vec2<i32>(1, 0), 0),
-        textureLoad(mvp_tex, vec2<i32>(2, 0), 0),
-        textureLoad(mvp_tex, vec2<i32>(3, 0), 0),
-    );
-
     var out: VsOut;
-    out.pos = mvp * vec4<f32>(fx, h * hs, fz, 1.0);
+    let world = vec4<f32>(fx, h * hs, fz, 1.0);
+    out.pos = mat_row(0) * world;
+    let sc = mat_row(1) * world;
+    out.shadow = vec3<f32>(sc.xy * vec2<f32>(0.5, -0.5) + 0.5, sc.z);
     out.normal = normalize(vec3<f32>(-dx, 1.0, -dz));
     out.height = h;
     return out;
+}
+
+// Depth-only pass from the sun: same displacement, sun view-proj, depth out.
+struct ShadowVsOut {
+    @builtin(position) pos: vec4<f32>,
+};
+
+@vertex
+fn vs_shadow(@builtin(vertex_index) vi: u32) -> ShadowVsOut {
+    let n = u32(params.v.x);
+    let x = i32(vi % n);
+    let z = i32(vi / n);
+    let extent = params.v.y;
+    let h = height_at(x, z);
+    let fx = (f32(x) / f32(n - 1u) - 0.5) * extent;
+    let fz = (f32(z) / f32(n - 1u) - 0.5) * extent;
+    var out: ShadowVsOut;
+    out.pos = mat_row(1) * vec4<f32>(fx, h * params.v.z, fz, 1.0);
+    return out;
+}
+
+@fragment
+fn fs_shadow(in: ShadowVsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(in.pos.z, 0.0, 0.0, 1.0);
+}
+
+// 2×2 PCF over the r32float sun-depth map; 1 = fully lit.
+fn shadow_factor(sc: vec3<f32>) -> f32 {
+    if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z > 1.0) {
+        return 1.0;
+    }
+    let dim = i32(textureDimensions(shadow_map).x);
+    let base = vec2<i32>(sc.xy * f32(dim));
+    var sum = 0.0;
+    for (var dy = 0; dy < 2; dy++) {
+        for (var dx = 0; dx < 2; dx++) {
+            let p = clamp(base + vec2<i32>(dx, dy), vec2<i32>(0), vec2<i32>(dim - 1));
+            let stored = textureLoad(shadow_map, p, 0).r;
+            sum += select(1.0, 0.0, stored < sc.z - 0.0025);
+        }
+    }
+    return sum / 4.0;
 }
 
 @fragment
@@ -95,7 +148,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     albedo = mix(albedo, snow, snowiness);
 
     let ambient = 0.25;
-    let lit = albedo * sun_color * sun.w * (ambient + (1.0 - ambient) * ndl);
+    let lit = albedo * sun_color * sun.w * (ambient + (1.0 - ambient) * ndl * shadow_factor(in.shadow));
     // Distance fog: fragment builtin w is 1/clip_w → view depth = 1/w.
     let dist = 1.0 / in.pos.w;
     let f = 1.0 - exp(-pow(dist * fog.a * 0.55, 2.0));

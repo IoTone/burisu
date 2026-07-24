@@ -11,32 +11,68 @@ struct Color {
 @group(0) @binding(0) var<uniform> color: Color;
 @group(0) @binding(1) var mats: texture_2d<f32>;
 @group(0) @binding(2) var env: texture_2d<f32>;
+@group(0) @binding(3) var shadow_map: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) tint: vec4<f32>,
+    @location(2) shadow: vec3<f32>,
 };
+
+fn mat_row(row: i32) -> mat4x4<f32> {
+    return mat4x4<f32>(
+        textureLoad(mats, vec2<i32>(0, row), 0),
+        textureLoad(mats, vec2<i32>(1, row), 0),
+        textureLoad(mats, vec2<i32>(2, row), 0),
+        textureLoad(mats, vec2<i32>(3, row), 0),
+    );
+}
 
 @vertex
 fn vs_main(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>) -> VsOut {
-    let mvp = mat4x4<f32>(
-        textureLoad(mats, vec2<i32>(0, 0), 0),
-        textureLoad(mats, vec2<i32>(1, 0), 0),
-        textureLoad(mats, vec2<i32>(2, 0), 0),
-        textureLoad(mats, vec2<i32>(3, 0), 0),
-    );
-    let model = mat4x4<f32>(
-        textureLoad(mats, vec2<i32>(0, 1), 0),
-        textureLoad(mats, vec2<i32>(1, 1), 0),
-        textureLoad(mats, vec2<i32>(2, 1), 0),
-        textureLoad(mats, vec2<i32>(3, 1), 0),
-    );
     var out: VsOut;
-    out.pos = mvp * vec4<f32>(position, 1.0);
-    out.normal = (model * vec4<f32>(normal, 0.0)).xyz;
+    out.pos = mat_row(0) * vec4<f32>(position, 1.0);
+    out.normal = (mat_row(1) * vec4<f32>(normal, 0.0)).xyz;
+    // Row 2 = sun view-proj × model.
+    let sc = mat_row(2) * vec4<f32>(position, 1.0);
+    out.shadow = vec3<f32>(sc.xy * vec2<f32>(0.5, -0.5) + 0.5, sc.z);
     out.tint = color.v;
     return out;
+}
+
+struct ShadowVsOut {
+    @builtin(position) pos: vec4<f32>,
+};
+
+@vertex
+fn vs_shadow(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>) -> ShadowVsOut {
+    var out: ShadowVsOut;
+    out.pos = mat_row(2) * vec4<f32>(position, 1.0);
+    return out;
+}
+
+@fragment
+fn fs_shadow(in: ShadowVsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(in.pos.z, 0.0, 0.0, 1.0);
+}
+
+// 2×2 PCF over the r32float sun-depth map; 1 = fully lit.
+fn shadow_factor(sc: vec3<f32>) -> f32 {
+    if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z > 1.0) {
+        return 1.0;
+    }
+    let dim = i32(textureDimensions(shadow_map).x);
+    let base = vec2<i32>(sc.xy * f32(dim));
+    var sum = 0.0;
+    for (var dy = 0; dy < 2; dy++) {
+        for (var dx = 0; dx < 2; dx++) {
+            let p = clamp(base + vec2<i32>(dx, dy), vec2<i32>(0), vec2<i32>(dim - 1));
+            let stored = textureLoad(shadow_map, p, 0).r;
+            sum += select(1.0, 0.0, stored < sc.z - 0.0025);
+        }
+    }
+    return sum / 4.0;
 }
 
 @fragment
@@ -48,7 +84,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Two-sided lambert so thin planes light from both sides.
     let ndl = abs(dot(n, normalize(sun.xyz)));
     let ambient = 0.3;
-    let lit = in.tint.rgb * sun_color * sun.w * (ambient + (1.0 - ambient) * ndl);
+    let lit = in.tint.rgb * sun_color * sun.w * (ambient + (1.0 - ambient) * ndl * shadow_factor(in.shadow));
     let dist = 1.0 / in.pos.w;
     let f = 1.0 - exp(-pow(dist * fog.a * 0.55, 2.0));
     return vec4<f32>(mix(lit, fog.rgb, f), in.tint.a);
