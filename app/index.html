@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>burysu — terrain lab (M1)</title>
+  <title>burysu — scene lab (M2)</title>
   <style>
     :root { color-scheme: dark; }
     body {
@@ -18,11 +18,17 @@
     #fps { color: #88c0d0; min-width: 12ch; }
     #error { color: #d08770; max-width: 60ch; text-align: center; white-space: pre-wrap; }
     details { max-width: 90vw; }
+    .filebtn { cursor: pointer; text-decoration: underline; }
+    #objects { display: flex; flex-direction: column; gap: 2px; min-width: 40ch; font-size: 12px; }
+    #objects .obj { display: flex; justify-content: space-between; gap: 12px;
+      background: #333b4d55; padding: 2px 8px; border-radius: 4px; }
+    #objects i { opacity: 0.6; }
+    #objects button { font-size: 11px; }
     pre { font-size: 11px; max-height: 30vh; overflow: auto; background: #262b36; padding: 8px; border-radius: 6px; }
   </style>
 </head>
 <body>
-  <h3>burysu — terrain lab (M1)</h3>
+  <h3>burysu — scene lab (M2)</h3>
   <canvas id="viewport" width="1280" height="720"></canvas>
   <div id="hud">
     <span id="fps">—</span>
@@ -30,11 +36,22 @@
     <span id="status"></span>
   </div>
   <div id="hud">
-    <span>drag orbit · wheel zoom · <b>1</b>-<b>4</b> style · <b>r</b> reseed · <b>g</b> 256/512 · <b>w</b> wireframe</span>
+    <span>drag orbit · wheel zoom · <b>1</b>-<b>4</b> style · <b>r</b> reseed · <b>g</b> 256/512 · <b>w</b> wire · <b>z</b>/<b>y</b> undo/redo</span>
+  </div>
+  <div id="hud">
+    <button id="add-cube">+ cube</button>
+    <button id="add-sphere">+ sphere</button>
+    <button id="add-torus">+ torus</button>
+    <button id="add-water">+ water</button>
+    <button id="add-light">+ light</button>
+    <button id="save">save .burysu</button>
+    <label for="load" class="filebtn">load .burysu</label>
+    <input type="file" id="load" accept=".burysu,.json" style="display:none" />
     <button id="export">export PNG</button>
-    <label for="import" style="cursor:pointer;text-decoration:underline">import PNG</label>
+    <label for="import" class="filebtn">import PNG</label>
     <input type="file" id="import" accept="image/png" style="display:none" />
   </div>
+  <div id="objects"></div>
   <div id="error"></div>
   <details>
     <summary>Adapter limits (copy into docs/pi5-findings.md)</summary>

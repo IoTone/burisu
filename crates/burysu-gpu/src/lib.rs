@@ -4,12 +4,17 @@
 //! headless native tests (FSD §7).
 
 mod camera;
+mod mesh;
 mod noise;
 
 pub use camera::OrbitCamera;
 pub use noise::NoiseGen;
 
-use burysu_core::{Heightmap, NoiseParams};
+use std::collections::HashMap;
+
+use burysu_core::{Heightmap, NoiseParams, ObjectKind, Scene, TerrainSource};
+use glam::{EulerRot, Mat4, Quat, Vec3};
+use mesh::{MeshData, MeshKind};
 
 const GRID_N: u32 = 256;
 const EXTENT: f32 = 2.0;
@@ -44,6 +49,25 @@ enum Target {
     },
 }
 
+/// One uploaded unit mesh, shared by all objects of its kind.
+struct GpuMesh {
+    vertex_buf: wgpu::Buffer,
+    index_buf: wgpu::Buffer,
+    index_count: u32,
+}
+
+/// A scene object mirrored into GPU state (everything except terrain).
+/// Matrices ride a 4×2 rgba32float texture per object — row 0 is the
+/// combined MVP (rewritten every frame), row 1 the model matrix (rewritten
+/// on scene sync) — following the V3D layout rules (pi5-findings.md).
+struct ObjectDraw {
+    mesh: MeshKind,
+    model: Mat4,
+    mats_tex: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    transparent: bool,
+}
+
 pub struct Renderer {
     target: Target,
     device: wgpu::Device,
@@ -63,6 +87,16 @@ pub struct Renderer {
     noise: NoiseGen,
     depth_view: wgpu::TextureView,
     aspect: f32,
+    // --- scene mirror (M2) ---
+    mesh_bgl: wgpu::BindGroupLayout,
+    mesh_opaque: wgpu::RenderPipeline,
+    mesh_transparent: wgpu::RenderPipeline,
+    meshes: HashMap<MeshKind, GpuMesh>,
+    object_draws: Vec<ObjectDraw>,
+    /// (source, size) of the currently mirrored terrain, to skip regens.
+    terrain_cache: Option<(TerrainSource, u32)>,
+    terrain_visible: bool,
+    terrain_height_scale: f32,
 }
 
 impl Renderer {
@@ -310,6 +344,97 @@ impl Renderer {
         let fill_pipeline = make_pipeline("fs_main", wgpu::PrimitiveTopology::TriangleList);
         let wire_pipeline = make_pipeline("fs_wire", wgpu::PrimitiveTopology::LineList);
 
+        // --- Object mesh pipelines (scene mirror, M2) ---
+        let mesh_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mesh"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("mesh.wgsl").into()),
+        });
+        let mesh_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mesh bgl"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::VERTEX),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let mesh_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mesh layout"),
+            bind_group_layouts: &[&mesh_bgl],
+            push_constant_ranges: &[],
+        });
+        let make_mesh_pipeline = |transparent: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(if transparent { "mesh alpha" } else { "mesh" }),
+                layout: Some(&mesh_layout),
+                vertex: wgpu::VertexState {
+                    module: &mesh_shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[wgpu::VertexBufferLayout {
+                        array_stride: 24,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                    }],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &mesh_shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: transparent.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth24Plus,
+                    depth_write_enabled: !transparent,
+                    depth_compare: wgpu::CompareFunction::Less,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let mesh_opaque = make_mesh_pipeline(false);
+        let mesh_transparent = make_mesh_pipeline(true);
+
+        let mut meshes = HashMap::new();
+        for kind in MeshKind::ALL {
+            let data = MeshData::generate(kind);
+            let vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("mesh vertices"),
+                size: (data.vertices.len() * 4) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&vertex_buf, 0, bytemuck::cast_slice(&data.vertices));
+            let index_buf = make_index_buf(&device, &queue, "mesh indices", &data.indices);
+            meshes.insert(
+                kind,
+                GpuMesh {
+                    vertex_buf,
+                    index_buf,
+                    index_count: data.indices.len() as u32,
+                },
+            );
+        }
+
         let depth_view = create_depth(&device, width, height);
 
         let mut renderer = Self {
@@ -331,9 +456,119 @@ impl Renderer {
             noise,
             depth_view,
             aspect: width as f32 / height as f32,
+            mesh_bgl,
+            mesh_opaque,
+            mesh_transparent,
+            meshes,
+            object_draws: Vec::new(),
+            terrain_cache: None,
+            terrain_visible: true,
+            terrain_height_scale: HEIGHT_SCALE,
         };
         renderer.regenerate(&NoiseParams::default(), DEFAULT_HM_SIZE);
         Ok(renderer)
+    }
+
+    /// Mirror the document scene into GPU state: regenerate/upload the
+    /// terrain when its source changed, and rebuild the per-object draw
+    /// list (transforms, colors, visibility). Cheap when nothing changed
+    /// except transforms.
+    pub fn sync_scene(&mut self, scene: &Scene) -> Result<(), String> {
+        // --- Terrain: mirror the first visible terrain object.
+        let terrain = scene
+            .objects
+            .iter()
+            .find(|o| !o.hidden && matches!(o.kind, ObjectKind::Terrain { .. }));
+        self.terrain_visible = terrain.is_some();
+        if let Some(obj) = terrain {
+            let ObjectKind::Terrain {
+                source,
+                size,
+                height_scale,
+            } = &obj.kind
+            else {
+                unreachable!()
+            };
+            self.terrain_height_scale = *height_scale;
+            let cache_key = (source.clone(), *size);
+            if self.terrain_cache.as_ref() != Some(&cache_key) {
+                match source {
+                    TerrainSource::Procedural(params) => self.regenerate(params, *size),
+                    TerrainSource::ImportedPng { base64 } => {
+                        let bytes = base64_decode(base64)
+                            .ok_or_else(|| "invalid base64 heightmap".to_string())?;
+                        let hm = Heightmap::from_png(&bytes)?;
+                        self.import_heightmap(&hm)?;
+                    }
+                }
+                self.terrain_cache = Some(cache_key);
+            }
+        }
+
+        // --- Everything else becomes an ObjectDraw.
+        self.object_draws.clear();
+        for obj in scene.objects.iter().filter(|o| !o.hidden) {
+            let Some(mesh) = MeshKind::for_object(&obj.kind) else {
+                continue;
+            };
+            let (color, base_scale, extra_translation) =
+                object_appearance(&obj.kind, self.terrain_height_scale);
+            let t = &obj.transform;
+            let model = Mat4::from_scale_rotation_translation(
+                Vec3::from(t.scale) * base_scale,
+                Quat::from_euler(EulerRot::XYZ, t.rotation[0], t.rotation[1], t.rotation[2]),
+                Vec3::from(t.translation) + extra_translation,
+            );
+
+            let mats_tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("object mats"),
+                size: wgpu::Extent3d {
+                    width: 4,
+                    height: 2,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            write_matrix_row(&self.queue, &mats_tex, 1, &model);
+
+            let color_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("object color"),
+                size: 16,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.queue
+                .write_buffer(&color_buf, 0, bytemuck::cast_slice(&color));
+
+            let view = mats_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("object bg"),
+                layout: &self.mesh_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: color_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                ],
+            });
+            self.object_draws.push(ObjectDraw {
+                mesh,
+                model,
+                mats_tex,
+                bind_group,
+                transparent: color[3] < 1.0,
+            });
+        }
+        Ok(())
     }
 
     pub fn heightmap_size(&self) -> u32 {
@@ -501,30 +736,16 @@ impl Renderer {
 
     fn write_frame_uniforms(&self, camera: &OrbitCamera, t: f32) {
         let uniforms = Uniforms {
-            params: [GRID_N as f32, EXTENT, HEIGHT_SCALE, t],
+            params: [GRID_N as f32, EXTENT, self.terrain_height_scale, t],
         };
         self.queue
             .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
-        let mvp = camera.view_proj(self.aspect).to_cols_array_2d();
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.mvp_tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            bytemuck::cast_slice(&mvp),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(64),
-                rows_per_image: Some(1),
-            },
-            wgpu::Extent3d {
-                width: 4,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-        );
+        let vp = camera.view_proj(self.aspect);
+        write_matrix_row(&self.queue, &self.mvp_tex, 0, &vp);
+        // Per-object combined MVPs (row 0 of each object's matrix texture).
+        for draw in &self.object_draws {
+            write_matrix_row(&self.queue, &draw.mats_tex, 0, &(vp * draw.model));
+        }
     }
 
     fn encode_scene(
@@ -559,15 +780,41 @@ impl Renderer {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_bind_group(0, &self.bind_group, &[]);
-        if wireframe {
-            pass.set_pipeline(&self.wire_pipeline);
-            pass.set_index_buffer(self.wire_index_buf.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..self.wire_index_count, 0, 0..1);
-        } else {
-            pass.set_pipeline(&self.fill_pipeline);
-            pass.set_index_buffer(self.tri_index_buf.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..self.tri_index_count, 0, 0..1);
+        if self.terrain_visible {
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            if wireframe {
+                pass.set_pipeline(&self.wire_pipeline);
+                pass.set_index_buffer(self.wire_index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.wire_index_count, 0, 0..1);
+            } else {
+                pass.set_pipeline(&self.fill_pipeline);
+                pass.set_index_buffer(self.tri_index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.tri_index_count, 0, 0..1);
+            }
+        }
+        // Scene objects: opaque first, then transparent (water) on top.
+        for transparent in [false, true] {
+            let pipeline = if transparent {
+                &self.mesh_transparent
+            } else {
+                &self.mesh_opaque
+            };
+            let mut pipeline_set = false;
+            for draw in self
+                .object_draws
+                .iter()
+                .filter(|d| d.transparent == transparent)
+            {
+                if !pipeline_set {
+                    pass.set_pipeline(pipeline);
+                    pipeline_set = true;
+                }
+                let mesh = &self.meshes[&draw.mesh];
+                pass.set_bind_group(0, &draw.bind_group, &[]);
+                pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
+                pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+            }
         }
     }
 
@@ -668,6 +915,91 @@ impl Renderer {
             Ok(pixels)
         }
     }
+}
+
+/// Write a 4-column matrix into one row of a 4×N rgba32float texture.
+fn write_matrix_row(queue: &wgpu::Queue, tex: &wgpu::Texture, row: u32, mat: &Mat4) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d { x: 0, y: row, z: 0 },
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytemuck::cast_slice(&mat.to_cols_array()),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(64),
+            rows_per_image: Some(1),
+        },
+        wgpu::Extent3d {
+            width: 4,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+/// Viewport appearance per object kind: (rgba color, base scale, extra
+/// translation). Alpha < 1 routes the draw through the blending pipeline.
+fn object_appearance(kind: &ObjectKind, terrain_height_scale: f32) -> ([f32; 4], Vec3, Vec3) {
+    match kind {
+        ObjectKind::Terrain { .. } => unreachable!("terrain has its own pipeline"),
+        ObjectKind::WaterPlane { level } => (
+            [0.25, 0.45, 0.65, 0.55],
+            Vec3::ONE,
+            Vec3::new(0.0, level * terrain_height_scale, 0.0),
+        ),
+        ObjectKind::GroundPlane => (
+            [0.36, 0.40, 0.33, 1.0],
+            Vec3::new(4.0, 1.0, 4.0),
+            Vec3::ZERO,
+        ),
+        ObjectKind::Sphere => ([0.62, 0.56, 0.50, 1.0], Vec3::splat(0.25), Vec3::ZERO),
+        ObjectKind::Cube => ([0.56, 0.46, 0.40, 1.0], Vec3::splat(0.22), Vec3::ZERO),
+        ObjectKind::Cylinder => ([0.50, 0.52, 0.56, 1.0], Vec3::splat(0.22), Vec3::ZERO),
+        ObjectKind::Cone => ([0.56, 0.50, 0.44, 1.0], Vec3::splat(0.24), Vec3::ZERO),
+        ObjectKind::Torus => ([0.52, 0.46, 0.56, 1.0], Vec3::splat(0.28), Vec3::ZERO),
+        ObjectKind::PointLight { color, .. } => (
+            [color[0], color[1], color[2], 1.0],
+            Vec3::splat(0.06),
+            Vec3::ZERO,
+        ),
+        ObjectKind::Camera { .. } => ([0.35, 0.62, 0.72, 1.0], Vec3::splat(0.08), Vec3::ZERO),
+    }
+}
+
+/// Minimal base64 (standard alphabet, padding optional) — one less dep.
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => (c - b'A') as u32,
+            b'a'..=b'z' => (c - b'a' + 26) as u32,
+            b'0'..=b'9' => (c - b'0' + 52) as u32,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        })
+    };
+    let bytes: Vec<u8> = s.bytes().filter(|b| !b" \n\r\t=".contains(b)).collect();
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.chunks(4) {
+        let mut acc = 0u32;
+        for (i, b) in chunk.iter().enumerate() {
+            acc |= val(*b)? << (18 - 6 * i);
+        }
+        let n = chunk.len();
+        if n >= 2 {
+            out.push((acc >> 16) as u8);
+        }
+        if n >= 3 {
+            out.push((acc >> 8) as u8);
+        }
+        if n == 4 {
+            out.push(acc as u8);
+        }
+    }
+    Some(out)
 }
 
 /// Triangle-list and line-list index sets for an n×n vertex grid.

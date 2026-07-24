@@ -113,6 +113,7 @@ dependencies = [
  "burysu-gpu",
  "console_error_panic_hook",
  "js-sys",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

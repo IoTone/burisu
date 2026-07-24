@@ -1,6 +1,8 @@
-//! Browser entry point: create the WebGPU surface from a canvas, hand it to
-//! the renderer, and drive the requestAnimationFrame loop plus all input
-//! (orbit camera, keyboard, PNG import/export).
+//! Browser entry point: the M2 debug shell. Owns the [`Document`], mirrors
+//! it into the renderer after every command, and exposes the command API to
+//! the page (buttons, keyboard) and the JS console (`burysu_dispatch`).
+//! This UI is deliberately throwaway — the real shell arrives at M4; the
+//! command traffic it generates is the product being tested.
 
 // This crate is web-only; it compiles to nothing on native targets so that
 // plain `cargo test` over the workspace works.
@@ -9,7 +11,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use burysu_core::{Heightmap, NoiseKind, NoiseParams};
+use burysu_core::{
+    io, Command, Document, Event, Heightmap, NoiseKind, NoiseParams, ObjectKind, Scene,
+    TerrainSource, Transform,
+};
 use burysu_gpu::{OrbitCamera, Renderer};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -17,6 +22,11 @@ use wasm_bindgen_futures::spawn_local;
 
 /// Shared handle to the rAF callback, so the closure can reschedule itself.
 type FrameCallback = Rc<RefCell<Option<Closure<dyn FnMut()>>>>;
+
+thread_local! {
+    /// Set once by `run`; lets `burysu_dispatch` (JS console) reach the app.
+    static APP: RefCell<Option<SharedApp>> = const { RefCell::new(None) };
+}
 
 #[wasm_bindgen(start)]
 fn init() {
@@ -26,8 +36,7 @@ fn init() {
 struct App {
     renderer: Renderer,
     camera: OrbitCamera,
-    params: NoiseParams,
-    hm_size: u32,
+    doc: Document,
     wireframe: bool,
     /// Auto-orbit until the user grabs the camera.
     interacted: bool,
@@ -39,33 +48,134 @@ type SharedApp = Rc<RefCell<App>>;
 
 impl App {
     fn status(&self) -> String {
+        let terrain = self.first_terrain().map(|(_, k)| match k {
+            ObjectKind::Terrain {
+                source: TerrainSource::Procedural(p),
+                size,
+                ..
+            } => format!("{:?} · seed {} · {size}²", p.kind, p.seed),
+            ObjectKind::Terrain { size, .. } => format!("imported · {size}²"),
+            _ => unreachable!(),
+        });
         format!(
-            "{:?} · seed {} · {}²{}",
-            self.params.kind,
-            self.params.seed,
-            self.hm_size,
-            if self.wireframe { " · wire" } else { "" }
+            "{} objects · {}{}· undo {} ",
+            self.doc.scene.objects.len(),
+            terrain.as_deref().unwrap_or("no terrain "),
+            if self.wireframe { " · wire " } else { " " },
+            self.doc.undo_depth(),
         )
+    }
+
+    fn first_terrain(&self) -> Option<(burysu_core::ObjectId, &ObjectKind)> {
+        self.doc
+            .scene
+            .objects
+            .iter()
+            .find(|o| matches!(o.kind, ObjectKind::Terrain { .. }))
+            .map(|o| (o.id, &o.kind))
+    }
+
+    /// Mirror document → renderer + DOM after any change.
+    fn after_change(&mut self) {
+        if let Err(e) = self.renderer.sync_scene(&self.doc.scene) {
+            web_sys::console::error_1(&format!("sync failed: {e}").into());
+        }
+        set_text("status", &self.status());
+        self.rebuild_panel();
+    }
+
+    fn rebuild_panel(&self) {
+        let Some(panel) = document().and_then(|d| d.get_element_by_id("objects")) else {
+            return;
+        };
+        let mut html = String::new();
+        for o in &self.doc.scene.objects {
+            let kind = match &o.kind {
+                ObjectKind::Terrain { .. } => "terrain",
+                ObjectKind::WaterPlane { .. } => "water",
+                ObjectKind::GroundPlane => "ground",
+                ObjectKind::Sphere => "sphere",
+                ObjectKind::Cube => "cube",
+                ObjectKind::Cylinder => "cylinder",
+                ObjectKind::Cone => "cone",
+                ObjectKind::Torus => "torus",
+                ObjectKind::PointLight { .. } => "light",
+                ObjectKind::Camera { .. } => "camera",
+            };
+            html.push_str(&format!(
+                "<div class=\"obj\"><span>#{} {} <i>({kind})</i></span>\
+                 <span><button data-act=\"hide\" data-id=\"{}\">{}</button>\
+                 <button data-act=\"del\" data-id=\"{}\">✕</button></span></div>",
+                o.id.0,
+                html_escape(&o.name),
+                o.id.0,
+                if o.hidden { "show" } else { "hide" },
+                o.id.0,
+            ));
+        }
+        panel.set_inner_html(&html);
+    }
+
+    fn dispatch(&mut self, command: Command) {
+        match self.doc.dispatch(command) {
+            Ok(_) => self.after_change(),
+            Err(e) => set_text("status", &format!("error: {e}")),
+        }
     }
 }
 
+fn document() -> Option<web_sys::Document> {
+    web_sys::window().and_then(|w| w.document())
+}
+
 fn set_text(id: &str, text: &str) {
-    if let Some(el) = web_sys::window()
-        .and_then(|w| w.document())
-        .and_then(|d| d.get_element_by_id(id))
-    {
+    if let Some(el) = document().and_then(|d| d.get_element_by_id(id)) {
         el.set_text_content(Some(text));
     }
 }
 
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;")
+}
+
+fn default_terrain() -> Command {
+    Command::AddObject {
+        name: "terrain".into(),
+        kind: ObjectKind::Terrain {
+            source: TerrainSource::Procedural(NoiseParams::default()),
+            size: burysu_gpu::DEFAULT_HM_SIZE,
+            height_scale: 0.55,
+        },
+        transform: Transform::default(),
+    }
+}
+
+/// Dispatch a JSON command from the JS console and return the events, e.g.
+/// `burysu_dispatch('{"cmd":"set_hidden","id":0,"hidden":true}')`.
+#[wasm_bindgen]
+pub fn burysu_dispatch(json: &str) -> String {
+    APP.with(|slot| {
+        let Some(app) = slot.borrow().clone() else {
+            return "\"engine not running\"".to_string();
+        };
+        let command: Command = match serde_json::from_str(json) {
+            Ok(c) => c,
+            Err(e) => return format!("\"bad command: {e}\""),
+        };
+        let mut app = app.borrow_mut();
+        match app.doc.dispatch(command) {
+            Ok(events) => {
+                app.after_change();
+                serde_json::to_string(&events).unwrap()
+            }
+            Err(e) => format!("\"{e}\""),
+        }
+    })
+}
+
 /// Start rendering into the canvas with the given element id.
-/// Resolves once the render loop is running; rejects with a message suitable
-/// for showing on the capability page (FR-APP-2).
-///
-/// `?present=readback` in the page URL switches to the presentation fallback:
-/// WebGPU renders offscreen and frames are blitted through a 2D canvas —
-/// for platforms where Chromium can't composite WebGPU canvases (Pi 5 /
-/// Linux-GLES, docs/pi5-findings.md).
+/// `?present=readback` switches to the presentation fallback (Pi 5 /
+/// Linux-GLES — docs/pi5-findings.md).
 #[wasm_bindgen]
 pub async fn run(canvas_id: String) -> Result<(), JsValue> {
     let window = web_sys::window().ok_or("no window")?;
@@ -103,14 +213,55 @@ pub async fn run(canvas_id: String) -> Result<(), JsValue> {
     let app: SharedApp = Rc::new(RefCell::new(App {
         renderer,
         camera: OrbitCamera::default(),
-        params: NoiseParams::default(),
-        hm_size: burysu_gpu::DEFAULT_HM_SIZE,
+        doc: Document::default(),
         wireframe: false,
         interacted: false,
         dragging: false,
         last_pointer: (0.0, 0.0),
     }));
-    set_text("status", &app.borrow().status());
+    APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
+
+    {
+        let mut a = app.borrow_mut();
+        a.dispatch(default_terrain());
+        // ?demo=scene populates one of everything — used by remote smoke
+        // tests and screenshots to exercise the whole object set.
+        let demo = window
+            .location()
+            .search()
+            .map(|s| s.contains("demo=scene"))
+            .unwrap_or(false);
+        if demo {
+            let objs: [(&str, ObjectKind, [f32; 3]); 5] = [
+                ("cube", ObjectKind::Cube, [-0.6, 0.75, 0.2]),
+                ("sphere", ObjectKind::Sphere, [0.5, 0.85, -0.3]),
+                ("torus", ObjectKind::Torus, [0.1, 0.95, 0.55]),
+                (
+                    "water",
+                    ObjectKind::WaterPlane { level: 0.3 },
+                    [0.0, 0.0, 0.0],
+                ),
+                (
+                    "light",
+                    ObjectKind::PointLight {
+                        color: [1.0, 0.9, 0.4],
+                        intensity: 1.0,
+                    },
+                    [0.0, 1.2, 0.0],
+                ),
+            ];
+            for (name, kind, translation) in objs {
+                a.dispatch(Command::AddObject {
+                    name: name.into(),
+                    kind,
+                    transform: Transform {
+                        translation,
+                        ..Transform::default()
+                    },
+                });
+            }
+        }
+    }
     attach_input(&canvas, &document, &app);
 
     if readback {
@@ -252,8 +403,8 @@ fn listen<F: FnMut(web_sys::Event) + 'static>(target: &web_sys::EventTarget, eve
     closure.forget(); // listeners live for the page lifetime
 }
 
-/// Pointer-drag orbit, wheel zoom, keyboard (1-4 style, r reseed, g size,
-/// w wireframe), and the PNG import/export controls.
+/// Pointer-drag orbit, wheel zoom, keyboard, add-object buttons, the object
+/// panel (hide/delete), save/load, and PNG heightmap import/export.
 fn attach_input(
     canvas: &web_sys::HtmlCanvasElement,
     document: &web_sys::Document,
@@ -298,16 +449,56 @@ fn attach_input(
     listen(document, "keydown", move |e| {
         let e: web_sys::KeyboardEvent = e.dyn_into().unwrap();
         let mut app = a.borrow_mut();
-        match e.key().as_str() {
-            "1" => app.params.kind = NoiseKind::Fbm,
-            "2" => app.params.kind = NoiseKind::Ridged,
-            "3" => app.params.kind = NoiseKind::Billow,
-            "4" => app.params.kind = NoiseKind::DiamondSquare,
-            "r" => app.params.seed = app.params.seed.wrapping_add(1),
-            "g" => app.hm_size = if app.hm_size == 256 { 512 } else { 256 },
+        let key = e.key();
+        // Terrain parameter keys mutate the first terrain via SetKind.
+        let terrain_edit = |app: &App, f: &dyn Fn(&mut NoiseParams, &mut u32)| -> Option<Command> {
+            let (id, kind) = app.first_terrain()?;
+            let ObjectKind::Terrain {
+                source,
+                size,
+                height_scale,
+            } = kind
+            else {
+                unreachable!()
+            };
+            let mut params = match source {
+                TerrainSource::Procedural(p) => *p,
+                TerrainSource::ImportedPng { .. } => NoiseParams::default(),
+            };
+            let mut new_size = *size;
+            f(&mut params, &mut new_size);
+            Some(Command::SetKind {
+                id,
+                kind: ObjectKind::Terrain {
+                    source: TerrainSource::Procedural(params),
+                    size: new_size,
+                    height_scale: *height_scale,
+                },
+            })
+        };
+        let cmd = match key.as_str() {
+            "1" => terrain_edit(&app, &|p, _| p.kind = NoiseKind::Fbm),
+            "2" => terrain_edit(&app, &|p, _| p.kind = NoiseKind::Ridged),
+            "3" => terrain_edit(&app, &|p, _| p.kind = NoiseKind::Billow),
+            "4" => terrain_edit(&app, &|p, _| p.kind = NoiseKind::DiamondSquare),
+            "r" => terrain_edit(&app, &|p, _| p.seed = p.seed.wrapping_add(1)),
+            "g" => terrain_edit(&app, &|_, s| *s = if *s == 256 { 512 } else { 256 }),
             "w" => {
                 app.wireframe = !app.wireframe;
-                set_text("status", &app.status());
+                let s = app.status();
+                set_text("status", &s);
+                return;
+            }
+            "z" => {
+                if app.doc.undo().is_some() {
+                    app.after_change();
+                }
+                return;
+            }
+            "y" => {
+                if app.doc.redo().is_some() {
+                    app.after_change();
+                }
                 return;
             }
             "d" => {
@@ -318,23 +509,114 @@ fn attach_input(
                 return;
             }
             _ => return,
+        };
+        if let Some(cmd) = cmd {
+            app.dispatch(cmd);
         }
-        let t0 = js_sys::Date::now();
-        let (params, size) = (app.params, app.hm_size);
-        app.renderer.regenerate(&params, size);
-        let done = app.renderer.wait_idle();
-        set_text("status", &app.status());
-        drop(app);
-        // Time to completed GPU work — the NFR-4 checkpoint signal on the Pi.
-        spawn_local(async move {
-            done.await;
-            let ms = js_sys::Date::now() - t0;
-            web_sys::console::log_1(
-                &format!("burysu: regen {size}² {:?} in {ms:.0} ms", params.kind).into(),
-            );
-        });
     });
 
+    // Add-object buttons (#add-cube etc.).
+    let adds: [(&str, ObjectKind, f32); 5] = [
+        ("add-cube", ObjectKind::Cube, 0.8),
+        ("add-sphere", ObjectKind::Sphere, 0.9),
+        ("add-torus", ObjectKind::Torus, 0.9),
+        ("add-water", ObjectKind::WaterPlane { level: 0.35 }, 0.0),
+        (
+            "add-light",
+            ObjectKind::PointLight {
+                color: [1.0, 0.9, 0.4],
+                intensity: 1.0,
+            },
+            1.2,
+        ),
+    ];
+    for (btn_id, kind, y) in adds {
+        if let Some(btn) = document.get_element_by_id(btn_id) {
+            let a = app.clone();
+            let name = btn_id.trim_start_matches("add-").to_string();
+            listen(&btn, "click", move |_| {
+                a.borrow_mut().dispatch(Command::AddObject {
+                    name: name.clone(),
+                    kind: kind.clone(),
+                    transform: Transform {
+                        translation: [0.0, y, 0.0],
+                        ..Transform::default()
+                    },
+                });
+            });
+        }
+    }
+
+    // Object panel: delegated clicks for hide/delete.
+    if let Some(panel) = document.get_element_by_id("objects") {
+        let a = app.clone();
+        listen(&panel, "click", move |e| {
+            let Some(el) = e
+                .target()
+                .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
+            else {
+                return;
+            };
+            let (Some(act), Some(id)) = (el.get_attribute("data-act"), el.get_attribute("data-id"))
+            else {
+                return;
+            };
+            let Ok(id) = id.parse::<u32>() else { return };
+            let id = burysu_core::ObjectId(id);
+            let mut app = a.borrow_mut();
+            let cmd = match act.as_str() {
+                "del" => Command::RemoveObject { id },
+                "hide" => {
+                    let hidden = app.doc.scene.get(id).map(|o| o.hidden).unwrap_or(false);
+                    Command::SetHidden {
+                        id,
+                        hidden: !hidden,
+                    }
+                }
+                _ => return,
+            };
+            app.dispatch(cmd);
+        });
+    }
+
+    // Save / load .burysu.
+    if let Some(btn) = document.get_element_by_id("save") {
+        let a = app.clone();
+        listen(&btn, "click", move |_| {
+            let json = io::save_scene(&a.borrow().doc.scene);
+            if let Err(e) = download_bytes(json.as_bytes(), "scene.burysu") {
+                web_sys::console::error_1(&format!("save failed: {e:?}").into());
+            }
+        });
+    }
+    if let Some(input) = document.get_element_by_id("load") {
+        let a = app.clone();
+        listen(&input, "change", move |e| {
+            let input: web_sys::HtmlInputElement = e.target().unwrap().dyn_into().unwrap();
+            let Some(file) = input.files().and_then(|f| f.get(0)) else {
+                return;
+            };
+            let a = a.clone();
+            spawn_local(async move {
+                let result: Result<(), String> = async {
+                    let text = wasm_bindgen_futures::JsFuture::from(file.text())
+                        .await
+                        .map_err(|e| format!("read failed: {e:?}"))?;
+                    let scene: Scene = io::load_scene(&text.as_string().unwrap_or_default())?;
+                    let mut app = a.borrow_mut();
+                    app.doc = Document::new(scene);
+                    app.after_change();
+                    Ok(())
+                }
+                .await;
+                if let Err(e) = result {
+                    set_text("status", &format!("load failed: {e}"));
+                }
+            });
+        });
+    }
+
+    // Heightmap PNG export (GPU readback) / import (becomes a SetKind).
     if let Some(btn) = document.get_element_by_id("export") {
         let a = app.clone();
         listen(&btn, "click", move |_| {
@@ -346,13 +628,11 @@ fn attach_input(
                 }
                 .await;
                 if let Err(e) = result {
-                    web_sys::console::error_1(&format!("export failed: {e}").into());
                     set_text("status", &format!("export failed: {e}"));
                 }
             });
         });
     }
-
     if let Some(input) = document.get_element_by_id("import") {
         let a = app.clone();
         listen(&input, "change", move |e| {
@@ -362,23 +642,39 @@ fn attach_input(
             };
             let a = a.clone();
             spawn_local(async move {
-                let result = async {
+                let result: Result<(), String> = async {
                     let buf = wasm_bindgen_futures::JsFuture::from(file.array_buffer())
                         .await
                         .map_err(|e| format!("read failed: {e:?}"))?;
                     let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+                    // Validate + normalize size before it enters the document.
                     let hm = Heightmap::from_png(&bytes)?;
+                    if !hm.size.is_power_of_two() || !(64..=2048).contains(&hm.size) {
+                        return Err(format!(
+                            "heightmap size must be a power of two in [64, 2048], got {}",
+                            hm.size
+                        ));
+                    }
                     let mut app = a.borrow_mut();
-                    app.renderer.import_heightmap(&hm)?;
-                    app.hm_size = hm.size;
-                    let status = app.status();
-                    drop(app);
-                    set_text("status", &format!("{status} · imported"));
-                    Ok::<(), String>(())
+                    let Some((id, ObjectKind::Terrain { height_scale, .. })) = app.first_terrain()
+                    else {
+                        return Err("no terrain object to import into".into());
+                    };
+                    let (height_scale, size) = (*height_scale, hm.size);
+                    app.dispatch(Command::SetKind {
+                        id,
+                        kind: ObjectKind::Terrain {
+                            source: TerrainSource::ImportedPng {
+                                base64: base64_encode(&bytes),
+                            },
+                            size,
+                            height_scale,
+                        },
+                    });
+                    Ok(())
                 }
                 .await;
                 if let Err(e) = result {
-                    web_sys::console::error_1(&format!("import failed: {e}").into());
                     set_text("status", &format!("import failed: {e}"));
                 }
             });
@@ -399,6 +695,30 @@ fn download_bytes(bytes: &[u8], filename: &str) -> Result<(), JsValue> {
     a.click();
     web_sys::Url::revoke_object_url(&url)?;
     Ok(())
+}
+
+/// Standard-alphabet base64 with padding (matches the decoder in burysu-gpu).
+fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let acc = (chunk[0] as u32) << 16
+            | (chunk.get(1).copied().unwrap_or(0) as u32) << 8
+            | chunk.get(2).copied().unwrap_or(0) as u32;
+        out.push(ALPHABET[(acc >> 18) as usize & 63] as char);
+        out.push(ALPHABET[(acc >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(acc >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[acc as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 fn request_frame(cb: &FrameCallback) {
