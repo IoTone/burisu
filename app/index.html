@@ -22,6 +22,9 @@
     #objects { display: flex; flex-direction: column; gap: 2px; min-width: 40ch; font-size: 12px; }
     #objects .obj { display: flex; justify-content: space-between; gap: 12px;
       background: #333b4d55; padding: 2px 8px; border-radius: 4px; }
+    #objects .obj.sel { background: #88c0d044; outline: 1px solid #88c0d0; }
+    #objects .name { background: none; border: none; color: inherit; cursor: pointer;
+      font: inherit; padding: 0; }
     #objects i { opacity: 0.6; }
     #objects button { font-size: 11px; }
     pre { font-size: 11px; max-height: 30vh; overflow: auto; background: #262b36; padding: 8px; border-radius: 6px; }
@@ -36,7 +39,7 @@
     <span id="status"></span>
   </div>
   <div id="hud">
-    <span>drag orbit · wheel zoom · <b>1</b>-<b>4</b> style · <b>r</b> reseed · <b>g</b> 256/512 · <b>w</b> wire · <b>z</b>/<b>y</b> undo/redo</span>
+    <span>drag orbit · wheel zoom · <b>1</b>-<b>4</b> style · <b>r</b> reseed · <b>g</b> 256/512 · <b>w</b> wire · <b>z</b>/<b>y</b> undo/redo · click select · arrows move · <b>del</b> remove</span>
   </div>
   <div id="hud">
     <button id="add-cube">+ cube</button>

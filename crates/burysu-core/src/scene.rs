@@ -70,6 +70,31 @@ pub enum ObjectKind {
     },
 }
 
+/// Height scale assumed for water levels when no terrain is in the scene.
+pub const DEFAULT_TERRAIN_HEIGHT_SCALE: f32 = 0.55;
+
+impl ObjectKind {
+    /// Viewport placement defaults: (base scale, extra translation). Shared
+    /// by the renderer and the picker so clicks always match pixels.
+    /// `terrain_height_scale` anchors water levels to the terrain.
+    pub fn placement(&self, terrain_height_scale: f32) -> ([f32; 3], [f32; 3]) {
+        match self {
+            ObjectKind::Terrain { .. } => ([1.0; 3], [0.0; 3]),
+            ObjectKind::WaterPlane { level } => {
+                ([1.0; 3], [0.0, level * terrain_height_scale, 0.0])
+            }
+            ObjectKind::GroundPlane => ([4.0, 1.0, 4.0], [0.0; 3]),
+            ObjectKind::Sphere => ([0.25; 3], [0.0; 3]),
+            ObjectKind::Cube => ([0.22; 3], [0.0; 3]),
+            ObjectKind::Cylinder => ([0.22; 3], [0.0; 3]),
+            ObjectKind::Cone => ([0.24; 3], [0.0; 3]),
+            ObjectKind::Torus => ([0.28; 3], [0.0; 3]),
+            ObjectKind::PointLight { .. } => ([0.06; 3], [0.0; 3]),
+            ObjectKind::Camera { .. } => ([0.08; 3], [0.0; 3]),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Object {
     pub id: ObjectId,

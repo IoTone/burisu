@@ -48,4 +48,14 @@ impl OrbitCamera {
         let proj = Mat4::perspective_rh(50f32.to_radians(), aspect, 0.05, 50.0);
         proj * view
     }
+
+    /// World-space picking ray through NDC coordinates (x, y ∈ [-1, 1],
+    /// y up). Origin is the eye; direction spans near→far plane
+    /// (unnormalized, as `pick_scene` expects).
+    pub fn screen_ray(&self, aspect: f32, ndc_x: f32, ndc_y: f32) -> ([f32; 3], [f32; 3]) {
+        let inv = self.view_proj(aspect).inverse();
+        let near = inv.project_point3(glam::Vec3::new(ndc_x, ndc_y, 0.0));
+        let far = inv.project_point3(glam::Vec3::new(ndc_x, ndc_y, 1.0));
+        (near.to_array(), (far - near).to_array())
+    }
 }

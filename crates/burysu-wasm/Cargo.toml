@@ -34,6 +34,7 @@ web-sys = { version = "0.3", features = [
     "WheelEvent",
     "KeyboardEvent",
     "Blob",
+    "DomRect",
     "CanvasRenderingContext2d",
     "ImageData",
     "Location",

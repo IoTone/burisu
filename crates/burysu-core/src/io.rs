@@ -19,6 +19,64 @@ struct SceneFile {
     scene: Scene,
 }
 
+/// Standard-alphabet base64 encode (padding included) — shared by the
+/// heightmap embedding (FR-DOC-1) and its consumers; one less dependency.
+pub fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let acc = (u32::from(chunk[0]) << 16)
+            | (u32::from(chunk.get(1).copied().unwrap_or(0)) << 8)
+            | u32::from(chunk.get(2).copied().unwrap_or(0));
+        out.push(ALPHABET[(acc >> 18) as usize & 63] as char);
+        out.push(ALPHABET[(acc >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(acc >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[acc as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Base64 decode (standard alphabet, whitespace/padding tolerant).
+pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => u32::from(c - b'A'),
+            b'a'..=b'z' => u32::from(c - b'a') + 26,
+            b'0'..=b'9' => u32::from(c - b'0') + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        })
+    };
+    let bytes: Vec<u8> = s.bytes().filter(|b| !b" \n\r\t=".contains(b)).collect();
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.chunks(4) {
+        let mut acc = 0u32;
+        for (i, b) in chunk.iter().enumerate() {
+            acc |= val(*b)? << (18 - 6 * i);
+        }
+        let n = chunk.len();
+        if n >= 2 {
+            out.push((acc >> 16) as u8);
+        }
+        if n >= 3 {
+            out.push((acc >> 8) as u8);
+        }
+        if n == 4 {
+            out.push(acc as u8);
+        }
+    }
+    Some(out)
+}
+
 /// Serialize a scene to `.burysu` (versioned JSON).
 pub fn save_scene(scene: &Scene) -> String {
     serde_json::to_string_pretty(&SceneFile {

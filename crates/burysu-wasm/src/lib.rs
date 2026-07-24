@@ -12,8 +12,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use burysu_core::{
-    io, Command, Document, Event, Heightmap, NoiseKind, NoiseParams, ObjectKind, Scene,
-    TerrainSource, Transform,
+    io, Command, Document, Event, Heightmap, NoiseKind, NoiseParams, ObjectId, ObjectKind, Query,
+    Scene, TerrainPick, TerrainSource, Transform,
 };
 use burysu_gpu::{OrbitCamera, Renderer};
 use wasm_bindgen::prelude::*;
@@ -33,15 +33,27 @@ fn init() {
     console_error_panic_hook::set_once();
 }
 
+/// CPU heightfield mirror of the first visible terrain, for picking.
+struct TerrainPickCache {
+    source: TerrainSource,
+    size: u32,
+    height_scale: f32,
+    heights: Heightmap,
+}
+
 struct App {
     renderer: Renderer,
     camera: OrbitCamera,
     doc: Document,
     wireframe: bool,
+    selected: Option<ObjectId>,
+    terrain_pick: Option<TerrainPickCache>,
     /// Auto-orbit until the user grabs the camera.
     interacted: bool,
     dragging: bool,
     last_pointer: (f32, f32),
+    /// Pointer-down position, to tell clicks from drags.
+    press_pointer: (f32, f32),
 }
 
 type SharedApp = Rc<RefCell<App>>;
@@ -57,8 +69,13 @@ impl App {
             ObjectKind::Terrain { size, .. } => format!("imported · {size}²"),
             _ => unreachable!(),
         });
+        let sel = self
+            .selected
+            .and_then(|id| self.doc.scene.get(id))
+            .map(|o| format!(" · selected #{} {}", o.id.0, o.name))
+            .unwrap_or_default();
         format!(
-            "{} objects · {}{}· undo {} ",
+            "{} objects · {}{}· undo {}{sel}",
             self.doc.scene.objects.len(),
             terrain.as_deref().unwrap_or("no terrain "),
             if self.wireframe { " · wire " } else { " " },
@@ -77,11 +94,79 @@ impl App {
 
     /// Mirror document → renderer + DOM after any change.
     fn after_change(&mut self) {
+        // Drop selection when its object is gone.
+        if let Some(id) = self.selected {
+            if self.doc.scene.get(id).is_none() {
+                self.selected = None;
+            }
+        }
+        self.refresh_terrain_pick();
+        self.renderer.set_selected(self.selected);
         if let Err(e) = self.renderer.sync_scene(&self.doc.scene) {
             web_sys::console::error_1(&format!("sync failed: {e}").into());
         }
         set_text("status", &self.status());
         self.rebuild_panel();
+    }
+
+    fn select(&mut self, selected: Option<ObjectId>) {
+        if self.selected != selected {
+            self.selected = selected;
+            self.after_change();
+        }
+    }
+
+    /// Keep a CPU copy of the terrain heights for picking; regenerate only
+    /// when the terrain source changes.
+    fn refresh_terrain_pick(&mut self) {
+        let terrain = self.doc.scene.objects.iter().find_map(|o| match &o.kind {
+            ObjectKind::Terrain {
+                source,
+                size,
+                height_scale,
+            } if !o.hidden => Some((source.clone(), *size, *height_scale)),
+            _ => None,
+        });
+        let Some((source, size, height_scale)) = terrain else {
+            self.terrain_pick = None;
+            return;
+        };
+        let up_to_date = self.terrain_pick.as_ref().is_some_and(|c| {
+            c.source == source && c.size == size && c.height_scale == height_scale
+        });
+        if up_to_date {
+            return;
+        }
+        let heights = match &source {
+            TerrainSource::Procedural(params) => Some(Heightmap::generate(size, params)),
+            TerrainSource::ImportedPng { base64 } => {
+                io::base64_decode(base64).and_then(|bytes| Heightmap::from_png(&bytes).ok())
+            }
+        };
+        self.terrain_pick = heights.map(|heights| TerrainPickCache {
+            source,
+            size,
+            height_scale,
+            heights,
+        });
+    }
+
+    fn terrain_pick_ref(&self) -> Option<TerrainPick<'_>> {
+        self.terrain_pick.as_ref().map(|c| TerrainPick {
+            heights: &c.heights,
+            height_scale: c.height_scale,
+        })
+    }
+
+    /// Pick at canvas-relative NDC coordinates and select the hit.
+    fn pick_at(&mut self, ndc_x: f32, ndc_y: f32, aspect: f32) {
+        let (origin, dir) = self.camera.screen_ray(aspect, ndc_x, ndc_y);
+        let hit = burysu_core::pick_scene(
+            &self.doc.scene,
+            &burysu_core::Ray { origin, dir },
+            self.terrain_pick_ref().as_ref(),
+        );
+        self.select(hit.map(|h| h.id));
     }
 
     fn rebuild_panel(&self) {
@@ -103,9 +188,11 @@ impl App {
                 ObjectKind::Camera { .. } => "camera",
             };
             html.push_str(&format!(
-                "<div class=\"obj\"><span>#{} {} <i>({kind})</i></span>\
+                "<div class=\"obj{}\"><button data-act=\"sel\" data-id=\"{}\" class=\"name\">#{} {} <i>({kind})</i></button>\
                  <span><button data-act=\"hide\" data-id=\"{}\">{}</button>\
                  <button data-act=\"del\" data-id=\"{}\">✕</button></span></div>",
+                if self.selected == Some(o.id) { " sel" } else { "" },
+                o.id.0,
                 o.id.0,
                 html_escape(&o.name),
                 o.id.0,
@@ -173,6 +260,25 @@ pub fn burysu_dispatch(json: &str) -> String {
     })
 }
 
+/// Answer a JSON query from the JS console, e.g.
+/// `burysu_query('{"query":"stats"}')` or
+/// `burysu_query('{"query":"pick","origin":[0,2,0],"dir":[0,-1,0]}')`.
+#[wasm_bindgen]
+pub fn burysu_query(json: &str) -> String {
+    APP.with(|slot| {
+        let Some(app) = slot.borrow().clone() else {
+            return "\"engine not running\"".to_string();
+        };
+        let query: Query = match serde_json::from_str(json) {
+            Ok(q) => q,
+            Err(e) => return format!("\"bad query: {e}\""),
+        };
+        let app = app.borrow();
+        let result = app.doc.query(&query, app.terrain_pick_ref().as_ref());
+        serde_json::to_string(&result).unwrap()
+    })
+}
+
 /// Start rendering into the canvas with the given element id.
 /// `?present=readback` switches to the presentation fallback (Pi 5 /
 /// Linux-GLES — docs/pi5-findings.md).
@@ -215,9 +321,12 @@ pub async fn run(canvas_id: String) -> Result<(), JsValue> {
         camera: OrbitCamera::default(),
         doc: Document::default(),
         wireframe: false,
+        selected: None,
+        terrain_pick: None,
         interacted: false,
         dragging: false,
         last_pointer: (0.0, 0.0),
+        press_pointer: (0.0, 0.0),
     }));
     APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
 
@@ -417,6 +526,7 @@ fn attach_input(
         app.interacted = true;
         app.dragging = true;
         app.last_pointer = (e.client_x() as f32, e.client_y() as f32);
+        app.press_pointer = app.last_pointer;
     });
     let a = app.clone();
     listen(canvas, "pointermove", move |e| {
@@ -430,9 +540,28 @@ fn attach_input(
         app.last_pointer = (x, y);
         app.camera.rotate((lx - x) * 0.005, (y - ly) * 0.005);
     });
-    for evt in ["pointerup", "pointerleave"] {
+    {
         let a = app.clone();
-        listen(canvas, evt, move |_| {
+        let cv = canvas.clone();
+        listen(canvas, "pointerup", move |e| {
+            let e: web_sys::PointerEvent = e.dyn_into().unwrap();
+            let mut app = a.borrow_mut();
+            app.dragging = false;
+            let (px, py) = (e.client_x() as f32, e.client_y() as f32);
+            let (sx, sy) = app.press_pointer;
+            if (px - sx).abs() + (py - sy).abs() > 5.0 {
+                return; // that was a drag, not a click
+            }
+            let rect = cv.get_bounding_client_rect();
+            let ndc_x = ((px - rect.left() as f32) / rect.width() as f32) * 2.0 - 1.0;
+            let ndc_y = 1.0 - ((py - rect.top() as f32) / rect.height() as f32) * 2.0;
+            let aspect = cv.width() as f32 / cv.height() as f32;
+            app.pick_at(ndc_x, ndc_y, aspect);
+        });
+    }
+    {
+        let a = app.clone();
+        listen(canvas, "pointerleave", move |_| {
             a.borrow_mut().dragging = false;
         });
     }
@@ -499,6 +628,29 @@ fn attach_input(
                 if app.doc.redo().is_some() {
                     app.after_change();
                 }
+                return;
+            }
+            "Delete" | "Backspace" => {
+                if let Some(id) = app.selected {
+                    app.dispatch(Command::RemoveObject { id });
+                }
+                return;
+            }
+            "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" => {
+                let Some(id) = app.selected else { return };
+                let Some(obj) = app.doc.scene.get(id) else {
+                    return;
+                };
+                e.prevent_default();
+                let mut tr = obj.transform;
+                let step = 0.05;
+                match key.as_str() {
+                    "ArrowLeft" => tr.translation[0] -= step,
+                    "ArrowRight" => tr.translation[0] += step,
+                    "ArrowUp" => tr.translation[2] -= step,
+                    _ => tr.translation[2] += step,
+                }
+                app.dispatch(Command::SetTransform { id, transform: tr });
                 return;
             }
             "d" => {
@@ -665,7 +817,7 @@ fn attach_input(
                         id,
                         kind: ObjectKind::Terrain {
                             source: TerrainSource::ImportedPng {
-                                base64: base64_encode(&bytes),
+                                base64: io::base64_encode(&bytes),
                             },
                             size,
                             height_scale,
@@ -695,30 +847,6 @@ fn download_bytes(bytes: &[u8], filename: &str) -> Result<(), JsValue> {
     a.click();
     web_sys::Url::revoke_object_url(&url)?;
     Ok(())
-}
-
-/// Standard-alphabet base64 with padding (matches the decoder in burysu-gpu).
-fn base64_encode(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let acc = (chunk[0] as u32) << 16
-            | (chunk.get(1).copied().unwrap_or(0) as u32) << 8
-            | chunk.get(2).copied().unwrap_or(0) as u32;
-        out.push(ALPHABET[(acc >> 18) as usize & 63] as char);
-        out.push(ALPHABET[(acc >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[(acc >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[acc as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    out
 }
 
 fn request_frame(cb: &FrameCallback) {

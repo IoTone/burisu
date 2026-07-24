@@ -97,6 +97,7 @@ pub struct Renderer {
     terrain_cache: Option<(TerrainSource, u32)>,
     terrain_visible: bool,
     terrain_height_scale: f32,
+    selected: Option<burysu_core::ObjectId>,
 }
 
 impl Renderer {
@@ -464,6 +465,7 @@ impl Renderer {
             terrain_cache: None,
             terrain_visible: true,
             terrain_height_scale: HEIGHT_SCALE,
+            selected: None,
         };
         renderer.regenerate(&NoiseParams::default(), DEFAULT_HM_SIZE);
         Ok(renderer)
@@ -495,7 +497,7 @@ impl Renderer {
                 match source {
                     TerrainSource::Procedural(params) => self.regenerate(params, *size),
                     TerrainSource::ImportedPng { base64 } => {
-                        let bytes = base64_decode(base64)
+                        let bytes = burysu_core::io::base64_decode(base64)
                             .ok_or_else(|| "invalid base64 heightmap".to_string())?;
                         let hm = Heightmap::from_png(&bytes)?;
                         self.import_heightmap(&hm)?;
@@ -511,13 +513,19 @@ impl Renderer {
             let Some(mesh) = MeshKind::for_object(&obj.kind) else {
                 continue;
             };
-            let (color, base_scale, extra_translation) =
-                object_appearance(&obj.kind, self.terrain_height_scale);
+            let mut color = object_color(&obj.kind);
+            if self.selected == Some(obj.id) {
+                // Selection tint: push toward white, keep water translucent.
+                for c in color[..3].iter_mut() {
+                    *c = (*c + 0.35).min(1.0);
+                }
+            }
+            let (base_scale, extra_translation) = obj.kind.placement(self.terrain_height_scale);
             let t = &obj.transform;
             let model = Mat4::from_scale_rotation_translation(
-                Vec3::from(t.scale) * base_scale,
+                Vec3::from(t.scale) * Vec3::from(base_scale),
                 Quat::from_euler(EulerRot::XYZ, t.rotation[0], t.rotation[1], t.rotation[2]),
-                Vec3::from(t.translation) + extra_translation,
+                Vec3::from(t.translation) + Vec3::from(extra_translation),
             );
 
             let mats_tex = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -573,6 +581,11 @@ impl Renderer {
 
     pub fn heightmap_size(&self) -> u32 {
         self.noise.size()
+    }
+
+    /// Highlight an object (call `sync_scene` afterwards to apply the tint).
+    pub fn set_selected(&mut self, selected: Option<burysu_core::ObjectId>) {
+        self.selected = selected;
     }
 
     /// The wgpu device — exposed so the platform layer can install an
@@ -942,64 +955,21 @@ fn write_matrix_row(queue: &wgpu::Queue, tex: &wgpu::Texture, row: u32, mat: &Ma
 
 /// Viewport appearance per object kind: (rgba color, base scale, extra
 /// translation). Alpha < 1 routes the draw through the blending pipeline.
-fn object_appearance(kind: &ObjectKind, terrain_height_scale: f32) -> ([f32; 4], Vec3, Vec3) {
+/// Viewport color per object kind (placement geometry lives in
+/// burysu-core `ObjectKind::placement` so picking always matches pixels).
+fn object_color(kind: &ObjectKind) -> [f32; 4] {
     match kind {
         ObjectKind::Terrain { .. } => unreachable!("terrain has its own pipeline"),
-        ObjectKind::WaterPlane { level } => (
-            [0.25, 0.45, 0.65, 0.55],
-            Vec3::ONE,
-            Vec3::new(0.0, level * terrain_height_scale, 0.0),
-        ),
-        ObjectKind::GroundPlane => (
-            [0.36, 0.40, 0.33, 1.0],
-            Vec3::new(4.0, 1.0, 4.0),
-            Vec3::ZERO,
-        ),
-        ObjectKind::Sphere => ([0.62, 0.56, 0.50, 1.0], Vec3::splat(0.25), Vec3::ZERO),
-        ObjectKind::Cube => ([0.56, 0.46, 0.40, 1.0], Vec3::splat(0.22), Vec3::ZERO),
-        ObjectKind::Cylinder => ([0.50, 0.52, 0.56, 1.0], Vec3::splat(0.22), Vec3::ZERO),
-        ObjectKind::Cone => ([0.56, 0.50, 0.44, 1.0], Vec3::splat(0.24), Vec3::ZERO),
-        ObjectKind::Torus => ([0.52, 0.46, 0.56, 1.0], Vec3::splat(0.28), Vec3::ZERO),
-        ObjectKind::PointLight { color, .. } => (
-            [color[0], color[1], color[2], 1.0],
-            Vec3::splat(0.06),
-            Vec3::ZERO,
-        ),
-        ObjectKind::Camera { .. } => ([0.35, 0.62, 0.72, 1.0], Vec3::splat(0.08), Vec3::ZERO),
+        ObjectKind::WaterPlane { .. } => [0.25, 0.45, 0.65, 0.55],
+        ObjectKind::GroundPlane => [0.36, 0.40, 0.33, 1.0],
+        ObjectKind::Sphere => [0.62, 0.56, 0.50, 1.0],
+        ObjectKind::Cube => [0.56, 0.46, 0.40, 1.0],
+        ObjectKind::Cylinder => [0.50, 0.52, 0.56, 1.0],
+        ObjectKind::Cone => [0.56, 0.50, 0.44, 1.0],
+        ObjectKind::Torus => [0.52, 0.46, 0.56, 1.0],
+        ObjectKind::PointLight { color, .. } => [color[0], color[1], color[2], 1.0],
+        ObjectKind::Camera { .. } => [0.35, 0.62, 0.72, 1.0],
     }
-}
-
-/// Minimal base64 (standard alphabet, padding optional) — one less dep.
-fn base64_decode(s: &str) -> Option<Vec<u8>> {
-    let val = |c: u8| -> Option<u32> {
-        Some(match c {
-            b'A'..=b'Z' => (c - b'A') as u32,
-            b'a'..=b'z' => (c - b'a' + 26) as u32,
-            b'0'..=b'9' => (c - b'0' + 52) as u32,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        })
-    };
-    let bytes: Vec<u8> = s.bytes().filter(|b| !b" \n\r\t=".contains(b)).collect();
-    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
-    for chunk in bytes.chunks(4) {
-        let mut acc = 0u32;
-        for (i, b) in chunk.iter().enumerate() {
-            acc |= val(*b)? << (18 - 6 * i);
-        }
-        let n = chunk.len();
-        if n >= 2 {
-            out.push((acc >> 16) as u8);
-        }
-        if n >= 3 {
-            out.push((acc >> 8) as u8);
-        }
-        if n == 4 {
-            out.push(acc as u8);
-        }
-    }
-    Some(out)
 }
 
 /// Triangle-list and line-list index sets for an n×n vertex grid.

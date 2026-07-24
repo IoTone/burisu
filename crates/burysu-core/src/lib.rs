@@ -4,9 +4,13 @@
 
 pub mod command;
 pub mod io;
+pub mod pick;
+pub mod query;
 pub mod scene;
 pub mod terrain;
 
 pub use command::{Command, CommandError, Document, Event};
+pub use pick::{pick_scene, PickHit, Ray, TerrainPick};
+pub use query::{Query, QueryResult};
 pub use scene::{Object, ObjectId, ObjectKind, Scene, Sky, TerrainSource, Transform};
 pub use terrain::{generate_raw, Heightmap, NoiseKind, NoiseParams};
