@@ -9,11 +9,18 @@
   import Toasts from './components/Toasts.svelte';
   import RecoveryBanner from './components/RecoveryBanner.svelte';
   import ShortcutOverlay from './components/ShortcutOverlay.svelte';
+  import Lab from './components/Lab.svelte';
+  import TerrainLab from './components/TerrainLab.svelte';
+  import SkyLab from './components/SkyLab.svelte';
+  import MaterialLab from './components/MaterialLab.svelte';
 
   // Bryce-style mode palette: create | edit | sky (UX §4-A).
   let mode = $state('create');
   let drawerOpen = $state(false);
   let shortcutsOpen = $state(false);
+  /// null | 'terrain' | 'sky' | 'material'
+  let lab = $state(null);
+  const LAB_TITLES = { terrain: 'Terrain Lab', sky: 'Sky Lab', material: 'Material Lab' };
 
   onMount(async () => {
     await boot('viewport');
@@ -38,13 +45,20 @@
   </div>
 {:else}
   <div class="workspace">
-    <TopBar bind:mode ontoggledrawer={() => (drawerOpen = !drawerOpen)} />
+    <TopBar bind:mode ontoggledrawer={() => (drawerOpen = !drawerOpen)} onopenlab={(which) => (lab = which)} />
     <div class="main">
       <PresetRail {mode} />
       <div class="viewport-wrap">
         <canvas id="viewport" width="1280" height="720"></canvas>
         {#if drawerOpen && $snapshot}
           <ObjectsDrawer />
+        {/if}
+        {#if lab && $snapshot}
+          <Lab title={LAB_TITLES[lab]} onclose={() => (lab = null)}>
+            {#snippet children()}
+              {#if lab === 'terrain'}<TerrainLab />{:else if lab === 'sky'}<SkyLab />{:else}<MaterialLab />{/if}
+            {/snippet}
+          </Lab>
         {/if}
       </div>
     </div>

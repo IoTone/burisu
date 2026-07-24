@@ -14,7 +14,8 @@
     exportHeightmap,
   } from '../engine.js';
 
-  let { mode = $bindable(), ontoggledrawer } = $props();
+  let { mode = $bindable(), ontoggledrawer, onopenlab } = $props();
+  const LAB_FOR_MODE = { create: 'terrain', edit: 'material', sky: 'sky' };
 
   const MODES = [
     ['create', 'Create'],
@@ -113,6 +114,10 @@
     {/if}
   </div>
 
+  <button class="lab-btn" onclick={() => onopenlab(LAB_FOR_MODE[mode])}>
+    ⚗ {LAB_FOR_MODE[mode]} lab
+  </button>
+
   <div class="doc">
     <button onclick={undo} title="Undo (z)">↶</button>
     <button onclick={redo} title="Redo (y)">↷</button>
@@ -152,6 +157,7 @@
     margin: 0 4px;
   }
   .danger { border-color: var(--danger); }
+  .lab-btn { border-color: var(--accent); }
   .filebtn {
     background: var(--panel);
     border: 1px solid var(--line);

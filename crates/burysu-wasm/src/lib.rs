@@ -426,6 +426,61 @@ pub fn burysu_export_heightmap() {
     });
 }
 
+/// Run erosion on the GPU and snapshot the result into the document as an
+/// undoable SetKind (shared by the t/h shortcuts and `burysu_erode`).
+fn erode_and_snapshot(a: &SharedApp, kind: ErosionKind) {
+    let mut app = a.borrow_mut();
+    app.renderer.erode(kind, 40);
+    let Some((id, size, height_scale, material, fut)) = app.snapshot_terrain() else {
+        return;
+    };
+    drop(app);
+    let a2 = a.clone();
+    spawn_local(async move {
+        match fut.await.and_then(|hm| hm.to_png16()) {
+            Ok(png) => a2.borrow_mut().dispatch(Command::SetKind {
+                id,
+                kind: ObjectKind::Terrain {
+                    source: TerrainSource::ImportedPng {
+                        base64: io::base64_encode(&png),
+                    },
+                    size,
+                    height_scale,
+                    material,
+                },
+            }),
+            Err(e) => a2
+                .borrow()
+                .notify(Some(&format!("erosion snapshot failed: {e}"))),
+        }
+    });
+}
+
+/// Run 40 erosion passes ("thermal" or "hydraulic") — same as the t/h keys.
+#[wasm_bindgen]
+pub fn burysu_erode(kind: &str) {
+    let kind = if kind == "thermal" {
+        ErosionKind::Thermal
+    } else {
+        ErosionKind::Hydraulic
+    };
+    APP.with(|slot| {
+        if let Some(app) = slot.borrow().clone() {
+            erode_and_snapshot(&app, kind);
+        }
+    });
+}
+
+/// Material preset layer definitions (for the Material Lab visualization).
+#[wasm_bindgen]
+pub fn burysu_material_layers(preset: &str) -> String {
+    let layers: Vec<_> = burysu_core::material_layers(preset)
+        .iter()
+        .map(|l| serde_json::json!({ "color": l.color, "alt": l.alt, "slope": l.slope }))
+        .collect();
+    serde_json::to_string(&layers).unwrap()
+}
+
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|slot| {
         let app = slot.borrow().clone()?;
@@ -884,30 +939,8 @@ fn attach_input(
                 } else {
                     ErosionKind::Hydraulic
                 };
-                app.renderer.erode(kind, 40);
-                let Some((id, size, height_scale, material, fut)) = app.snapshot_terrain() else {
-                    return;
-                };
                 drop(app);
-                let a2 = a.clone();
-                spawn_local(async move {
-                    match fut.await.and_then(|hm| hm.to_png16()) {
-                        Ok(png) => a2.borrow_mut().dispatch(Command::SetKind {
-                            id,
-                            kind: ObjectKind::Terrain {
-                                source: TerrainSource::ImportedPng {
-                                    base64: io::base64_encode(&png),
-                                },
-                                size,
-                                height_scale,
-                                material,
-                            },
-                        }),
-                        Err(e) => a2
-                            .borrow()
-                            .notify(Some(&format!("erosion snapshot failed: {e}"))),
-                    }
-                });
+                erode_and_snapshot(&a, kind);
                 return;
             }
             "d" => {
