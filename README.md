@@ -24,6 +24,8 @@ Prerequisites: Rust (stable) with the `wasm32-unknown-unknown` target, and
 ```sh
 ./scripts/build-web.sh                  # build WASM bundle into app/pkg + size check
 python3 -m http.server -d app 8080      # then open http://localhost:8080
+./scripts/check.sh                      # full pre-commit gate: fmt, clippy, tests,
+                                        # wasm size budget, headless browser smoke
 ```
 
 You should see a slowly orbiting fractal terrain ("hello terrain", milestone

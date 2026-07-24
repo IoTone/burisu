@@ -35,3 +35,5 @@ jobs:
         run: curl -sSf https://rustwasm.github.io/wasm-pack/installer/init.sh | sh
       - name: Build web bundle + enforce payload budget (FSD NFR-2)
         run: ./scripts/build-web.sh
+      - name: Browser smoke test (Dawn-strict WGSL gate, pi5-findings B5)
+        run: CHROME=$(command -v google-chrome || command -v chromium-browser) ./scripts/smoke-web.sh
