@@ -162,8 +162,8 @@ Full setup, measurements, and the reasons behind every flag:
 | M1 | Terrain core (GPU noise, camera, PNG I/O) | ✅ |
 | M2 | Document model, command API, undo, picking | ✅ |
 | M3 | Sky, shadows, clouds, materials, erosion | ✅ |
-| M4 | Svelte workspace, Labs, autosave/recovery | 🔨 gizmos + UX validation remaining |
-| M-AI | Muse assistant (Scene Intent DSL, REPL, LLM tiers) & flyby | — |
+| M4 | Svelte workspace, Labs, gizmos, autosave/recovery | 🔨 build complete; UX hallway test remaining |
+| M-AI | Muse assistant (Scene Intent DSL, REPL, LLM tiers) & flyby | 🔨 Tier 0 + REPL/control surface done; LLM tiers + flyby remain |
 | M5 | Progressive ray-traced final renderer | — |
 | M6 | Hardening & 1.0 | — |
 

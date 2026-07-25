@@ -101,22 +101,33 @@ snapshot size becomes a problem at 1024²+.
 - Exit: UX validation round 1 (hallway test, UX §10); full flow 6.2 works.
   **This is a human-in-the-loop step** — the build is ready for it.
 
-### M-AI — Muse assistant & flyby (after M4)
+### M-AI — Muse assistant & flyby (after M4) 🔨 (Tier 0 + REPL complete 2026-07-25)
 - Scene Intent DSL schema + surface syntax + DSL→command compiler + preset
-  bundles ("mountains", "lake", "moonscape", …) in `burysu-muse`.
+  bundles ("mountains", "lake", "moonscape", …) in `burysu-muse`. ✅
+  - Compose + by-id manipulation verbs (move, remove, duplicate, rename,
+    hide/show, lock/unlock); scene-relative resolution (`water
+    level=valley_floor` = 30th-percentile of the live heightmap). ✅
 - REPL console with UI-action echo and `.muse` script save/replay (FR-AST-8);
-  replayed scripts double as deterministic scene-construction tests.
-- Tier 0 rule-based parser; golden utterance suite (~100 phrases) in CI.
-- Muse prompt bar UI, plan card, provenance caption (UX §5.4).
+  replayed scripts double as deterministic scene-construction tests. ✅
+  - `App::commit` choke point echoes every discrete edit to a transcript via
+    `burysu-muse::echo`; console `save`/`load` writes/replays the `.muse`. ✅
+  - **External control surface**: `burysu_repl(line) → structured JSON` exposed
+    over a `?repl=ws://host:port` WebSocket bridge, so a separate process drives
+    the engine (one line in, one result out; `created` ids to build-then-
+    manipulate). Protocol + vocabulary in [CONSOLE.md](CONSOLE.md). ✅
+- Tier 0 rule-based parser ✅; golden utterance suite (~100 phrases) in CI.
+  (~20 phrases covered today; expand to the full suite.)
+- Muse prompt bar UI, plan card, provenance caption (UX §5.4). ✅
 - Tier 2 (OpenAI-compatible endpoint) and Tier 3 (Anthropic API,
   `claude-haiku-4-5`, structured outputs) providers behind the shared
   `MuseProvider` interface; Settings ▸ Assistant panel.
 - Tier 1 (wllama in-browser model) behind an experimental flag — promoted only
   if it passes the accuracy/latency gates in ASSISTANT.md §8.
 - Flyby: spline camera paths, semantic path generators, viewport playback,
-  WebCodecs 720p30 export.
+  WebCodecs 720p30 export. (Parsed as an action today; compiler returns a
+  "arrives with M5" note — the renderer milestone lands the capability.)
 - Exit: the three headline phrases work end-to-end on Tier 0 alone, offline,
-  on the Pi 5; flyby export ≥ 1× real time at 720p30 on the Pi 5 (NFR-11).
+  on the Pi 5 ✅; flyby export ≥ 1× real time at 720p30 on the Pi 5 (NFR-11).
 
 ### M5 — Final renderer
 - Progressive tracer: heightfield ray-march + analytic primitives, shadows,
