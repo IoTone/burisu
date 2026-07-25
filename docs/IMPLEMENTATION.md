@@ -115,8 +115,10 @@ snapshot size becomes a problem at 1024²+.
     over a `?repl=ws://host:port` WebSocket bridge, so a separate process drives
     the engine (one line in, one result out; `created` ids to build-then-
     manipulate). Protocol + vocabulary in [CONSOLE.md](CONSOLE.md). ✅
-- Tier 0 rule-based parser ✅; golden utterance suite (~100 phrases) in CI.
-  (~20 phrases covered today; expand to the full suite.)
+- Tier 0 rule-based parser ✅; golden utterance suite (~100 phrases) in CI ✅
+  (`burysu-muse/tests/golden.rs` — 91 positive + 15 nonsense, each also run
+  through `plan()` to prove it compiles; caught and fixed two precision bugs:
+  "clear skies" wiping the scene, and "torus" being mis-singularized). ✅
 - Muse prompt bar UI, plan card, provenance caption (UX §5.4). ✅
 - Tier 2 (OpenAI-compatible endpoint) and Tier 3 (Anthropic API,
   `claude-haiku-4-5`, structured outputs) providers behind the shared

@@ -110,9 +110,16 @@ pub fn interpret(text: &str) -> Interpretation {
     // --- sky ---
     for w in &words {
         if let Some(p) = parse::sky_from(w) {
-            // "clear"/"day" alone is weak; require an explicit atmosphere word.
-            if matches!(p, SkyPreset::ClearDay) && !has_any(&["sunny", "noon", "clear"]) {
-                continue;
+            // "clear"/"day" alone is weak *and* overloaded — "clear" is also the
+            // wipe verb. Only read ClearDay when there's real sky evidence: an
+            // unambiguous atmosphere word, or "clear" qualifying a sky noun
+            // ("clear skies"). This keeps "clear the scene" from setting a sky.
+            if matches!(p, SkyPreset::ClearDay) {
+                let skyward = has_any(&["sunny", "noon"])
+                    || (has("clear") && has_any(&["sky", "skies", "day"]));
+                if !skyward {
+                    continue;
+                }
             }
             actions.push(Action::Sky { preset: p });
             matched.push((*w).to_string());
@@ -152,7 +159,10 @@ pub fn interpret(text: &str) -> Interpretation {
 
     // --- primitives ("add three spheres", "a cube") ---
     for (i, w) in words.iter().enumerate() {
-        if let Some(shape) = parse::shape_from(&parse::singular(w)) {
+        // Try the word as-is first, then singularized — otherwise the crude
+        // singularizer eats the trailing 's' of words like "torus" → "toru".
+        if let Some(shape) = parse::shape_from(w).or_else(|| parse::shape_from(&parse::singular(w)))
+        {
             let count = i
                 .checked_sub(1)
                 .and_then(|j| word_count(words[j]))
@@ -163,7 +173,12 @@ pub fn interpret(text: &str) -> Interpretation {
     }
 
     // --- clear ---
-    if phrase("start over") || has_any(&["clear", "reset", "empty"]) {
+    // "clear" is overloaded with the sky sense; only treat it as a wipe when it
+    // isn't qualifying a sky ("clear skies" is weather, not a reset).
+    let clearing = phrase("start over")
+        || has_any(&["reset", "empty", "wipe"])
+        || (has("clear") && !has_any(&["sky", "skies", "day", "sunny", "noon"]));
+    if clearing {
         actions.push(Action::Clear);
         matched.push("clear".into());
     }
