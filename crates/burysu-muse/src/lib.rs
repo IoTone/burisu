@@ -1,284 +1,330 @@
-//! burysu-muse: the Scene Intent DSL (docs/ASSISTANT.md).
+//! burysu-muse: the Muse assistant's language core (docs/ASSISTANT.md).
 //!
-//! First cut: the human-typable surface syntax and its parser (FR-AST-8).
-//! Still to come: the Tier-0 natural-language intent engine (NL → these same
-//! actions) and the DSL→engine-command compiler.
+//! Three layers, all GPU-free and native-tested:
+//! - [`dsl`] — the Scene Intent DSL: a closed, versioned, *semantic*
+//!   vocabulary ([`Action`]).
+//! - [`parse`] — the human-typable surface syntax (typed DSL / REPL).
+//! - [`interpret`] — the Tier-0 natural-language engine (keywords, no model).
+//! - [`compile`] — lowers actions to engine [`Command`](burysu_core::Command)s,
+//!   resolving semantics ("valley_floor", "large") against the live scene.
 //!
-//! Grammar (v1 sketch):
-//!   line    := verb arg* (key '=' value)*
-//!   verb    := 'add' | 'sky' | 'flyby' | 'render'
-//! Errors are positional (byte offset into the line) per the REPL contract.
+//! [`plan`] is the one-call entry the app uses: it auto-detects typed DSL vs
+//! natural language, then compiles. Optional LLM tiers (later) emit the same
+//! `Action`s and reuse [`compile`] and the whole undo/validation story.
 
-pub const DSL_VERSION: u32 = 1;
+pub mod compile;
+pub mod dsl;
+pub mod interpret;
+pub mod parse;
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum Action {
-    AddTerrain {
-        style: TerrainStyle,
-        scale: Scale,
-        seed: Option<u32>,
-    },
-    AddWater {
-        level: WaterLevel,
-    },
-    SkyPreset(String),
-    Flyby {
-        kind: FlybyKind,
-        target: String,
-        duration_s: f32,
-    },
-    Render {
-        preset: RenderPreset,
-    },
-}
+pub use compile::{compile, Compiled};
+pub use dsl::{Action, DSL_VERSION};
+pub use interpret::{interpret, Interpretation};
+pub use parse::{parse_line, parse_program, ParseError};
+
+use burysu_core::Scene;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TerrainStyle {
-    RidgedMountains,
-    RollingHills,
-    Moonscape,
+pub enum Source {
+    /// Parsed as typed surface-syntax DSL.
+    Dsl,
+    /// Interpreted from natural language (Tier 0).
+    Nl,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Scale {
-    Small,
-    Medium,
-    Large,
+/// A resolved plan: the actions, how they were obtained, the compiled
+/// commands + post-ops, and the content words matched (for the plan card).
+#[derive(Debug, Clone)]
+pub struct Plan {
+    pub source: Source,
+    pub actions: Vec<Action>,
+    pub compiled: Compiled,
+    pub matched: Vec<String>,
+    pub understood: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum WaterLevel {
-    ValleyFloor,
-    /// Absolute height in normalized [0,1] terrain space.
-    Absolute(f32),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FlybyKind {
-    Orbit,
-    ThroughValley,
-    Flyover,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RenderPreset {
-    Viewport,
-    P720,
-    P1080,
-    P1440,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ParseError {
-    /// Byte offset into the input line where the problem starts.
-    pub at: usize,
-    pub message: String,
-}
-
-impl std::fmt::Display for ParseError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "at {}: {}", self.at, self.message)
-    }
-}
-
-/// Parse a single DSL line. Empty / comment (`#`) lines yield `Ok(None)`.
-pub fn parse_line(line: &str) -> Result<Option<Action>, ParseError> {
-    let mut toks = tokenize(line);
-    let Some((verb, verb_at)) = toks.next() else {
-        return Ok(None);
-    };
-    if verb.starts_with('#') {
-        return Ok(None);
-    }
-
-    let action = match verb {
-        "add" => parse_add(&mut toks)?,
-        "sky" => {
-            let (preset, _) = expect_word(&mut toks, "sky preset name")?;
-            Action::SkyPreset(preset.to_string())
-        }
-        "flyby" => parse_flyby(&mut toks)?,
-        "render" => parse_render(&mut toks)?,
-        _ => {
-            return Err(err(verb_at, format!("unknown command `{verb}`")));
-        }
-    };
-
-    if let Some((extra, at)) = toks.next() {
-        return Err(err(at, format!("unexpected `{extra}`")));
-    }
-    Ok(Some(action))
-}
-
-fn parse_add<'a>(toks: &mut impl Iterator<Item = (&'a str, usize)>) -> Result<Action, ParseError> {
-    let (what, what_at) = expect_word(toks, "object kind (terrain, water, ...)")?;
-    match what {
-        "terrain" => {
-            let mut style = TerrainStyle::RidgedMountains;
-            let mut scale = Scale::Medium;
-            let mut seed = None;
-            for (tok, at) in toks {
-                match key_value(tok, at)? {
-                    ("style", v) => {
-                        style = match v {
-                            "ridged_mountains" => TerrainStyle::RidgedMountains,
-                            "rolling_hills" => TerrainStyle::RollingHills,
-                            "moonscape" => TerrainStyle::Moonscape,
-                            _ => return Err(err(at, format!("unknown style `{v}`"))),
-                        }
-                    }
-                    ("scale", v) => {
-                        scale = match v {
-                            "small" => Scale::Small,
-                            "medium" => Scale::Medium,
-                            "large" => Scale::Large,
-                            _ => return Err(err(at, format!("unknown scale `{v}`"))),
-                        }
-                    }
-                    ("seed", v) => {
-                        seed = Some(v.parse().map_err(|_| err(at, format!("bad seed `{v}`")))?)
-                    }
-                    (k, _) => return Err(err(at, format!("unknown option `{k}`"))),
-                }
-            }
-            Ok(Action::AddTerrain { style, scale, seed })
-        }
-        "water" => {
-            let mut level = WaterLevel::ValleyFloor;
-            for (tok, at) in toks {
-                match key_value(tok, at)? {
-                    ("level", "valley_floor") => level = WaterLevel::ValleyFloor,
-                    ("level", v) => {
-                        level = WaterLevel::Absolute(
-                            v.parse().map_err(|_| err(at, format!("bad level `{v}`")))?,
-                        )
-                    }
-                    (k, _) => return Err(err(at, format!("unknown option `{k}`"))),
-                }
-            }
-            Ok(Action::AddWater { level })
-        }
-        _ => Err(err(what_at, format!("cannot add `{what}` (yet)"))),
-    }
-}
-
-fn parse_flyby<'a>(
-    toks: &mut impl Iterator<Item = (&'a str, usize)>,
-) -> Result<Action, ParseError> {
-    let (kind_s, kind_at) = expect_word(toks, "flyby kind (orbit, through_valley, flyover)")?;
-    let kind = match kind_s {
-        "orbit" => FlybyKind::Orbit,
-        "through_valley" => FlybyKind::ThroughValley,
-        "flyover" => FlybyKind::Flyover,
-        _ => return Err(err(kind_at, format!("unknown flyby kind `{kind_s}`"))),
-    };
-    let (target, _) = expect_word(toks, "target object id")?;
-    let mut duration_s = 12.0;
-    for (tok, at) in toks {
-        match key_value(tok, at)? {
-            ("duration", v) => {
-                let v = v.strip_suffix('s').unwrap_or(v);
-                duration_s = v
-                    .parse()
-                    .map_err(|_| err(at, format!("bad duration `{v}`")))?;
-            }
-            (k, _) => return Err(err(at, format!("unknown option `{k}`"))),
+/// Turn a line of input — typed DSL or a natural-language phrase — into a
+/// compiled plan against the current scene. Typed DSL is tried first; any
+/// parse failure falls through to the Tier-0 interpreter (so free text like
+/// "mountains and a lake" just works).
+pub fn plan(text: &str, scene: &Scene) -> Plan {
+    if let Ok(actions) = parse_program(text) {
+        if !actions.is_empty() {
+            let matched = actions.iter().map(Action::describe).collect();
+            return Plan {
+                source: Source::Dsl,
+                compiled: compile(&actions, scene),
+                matched,
+                understood: true,
+                actions,
+            };
         }
     }
-    Ok(Action::Flyby {
-        kind,
-        target: target.to_string(),
-        duration_s,
-    })
-}
-
-fn parse_render<'a>(
-    toks: &mut impl Iterator<Item = (&'a str, usize)>,
-) -> Result<Action, ParseError> {
-    let preset = match toks.next() {
-        None => RenderPreset::Viewport,
-        Some(("720p", _)) => RenderPreset::P720,
-        Some(("1080p", _)) => RenderPreset::P1080,
-        Some(("1440p", _)) => RenderPreset::P1440,
-        Some((other, at)) => return Err(err(at, format!("unknown resolution `{other}`"))),
-    };
-    Ok(Action::Render { preset })
-}
-
-fn tokenize(line: &str) -> impl Iterator<Item = (&str, usize)> {
-    line.split_whitespace()
-        .map(move |tok| (tok, tok.as_ptr() as usize - line.as_ptr() as usize))
-}
-
-fn expect_word<'a>(
-    toks: &mut impl Iterator<Item = (&'a str, usize)>,
-    what: &str,
-) -> Result<(&'a str, usize), ParseError> {
-    toks.next()
-        .ok_or_else(|| err(usize::MAX, format!("expected {what}")))
-}
-
-fn key_value(tok: &str, at: usize) -> Result<(&str, &str), ParseError> {
-    tok.split_once('=')
-        .ok_or_else(|| err(at, format!("expected key=value, got `{tok}`")))
-}
-
-fn err(at: usize, message: String) -> ParseError {
-    ParseError { at, message }
+    let interp = interpret(text);
+    Plan {
+        source: Source::Nl,
+        compiled: compile(&interp.actions, scene),
+        actions: interp.actions,
+        matched: interp.matched,
+        understood: interp.understood,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dsl::*;
+    use burysu_core::{Command, Document, ObjectKind};
+
+    fn scene_with_default_terrain() -> Scene {
+        // The app always boots with a terrain; mirror that for compile tests.
+        let mut doc = Document::default();
+        doc.dispatch(Command::AddObject {
+            name: "terrain".into(),
+            kind: ObjectKind::Terrain {
+                source: burysu_core::TerrainSource::Procedural(Default::default()),
+                size: 256,
+                height_scale: 0.55,
+                material: "verdant".into(),
+            },
+            transform: Default::default(),
+        })
+        .unwrap();
+        doc.scene
+    }
+
+    // ---- Tier-0 interpreter: the headline phrases ----
 
     #[test]
-    fn parses_the_headline_lines() {
+    fn headline_mountains_and_a_lake() {
+        let i = interpret("I want mountains and a lake");
+        assert!(i.understood);
         assert_eq!(
-            parse_line("add terrain style=ridged_mountains scale=large").unwrap(),
-            Some(Action::AddTerrain {
-                style: TerrainStyle::RidgedMountains,
+            i.actions,
+            vec![
+                Action::Terrain {
+                    style: Style::Mountains,
+                    scale: Scale::Medium,
+                    seed: None
+                },
+                Action::Water {
+                    level: Level::ValleyFloor
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn headline_moonscape() {
+        let i = interpret("give me a moonscape");
+        assert_eq!(
+            i.actions,
+            vec![Action::Terrain {
+                style: Style::Moonscape,
+                scale: Scale::Medium,
+                seed: None
+            }]
+        );
+    }
+
+    #[test]
+    fn headline_flyby_is_exclusive() {
+        // "through the mountain" must NOT also build terrain.
+        let i = interpret("make a render flyby through the mountain");
+        assert_eq!(
+            i.actions,
+            vec![Action::Flyby {
+                kind: FlybyKind::ThroughValley,
+                duration_s: 12.0
+            }]
+        );
+    }
+
+    #[test]
+    fn understands_a_spread_of_phrases() {
+        type Check = dyn Fn(&[Action]) -> bool;
+        let cases: &[(&str, &Check)] = &[
+            ("towering snowy peaks", &|a| {
+                matches!(
+                    a,
+                    [Action::Terrain {
+                        style: Style::Snowy,
+                        scale: Scale::Large,
+                        ..
+                    }]
+                )
+            }),
+            ("a gentle desert with dunes", &|a| {
+                matches!(
+                    a[0],
+                    Action::Terrain {
+                        style: Style::Dunes,
+                        scale: Scale::Small,
+                        ..
+                    }
+                )
+            }),
+            ("rolling hills at dusk", &|a| {
+                a.contains(&Action::Sky {
+                    preset: SkyPreset::Dusk,
+                }) && matches!(
+                    a[0],
+                    Action::Terrain {
+                        style: Style::Hills,
+                        ..
+                    }
+                )
+            }),
+            ("erode it heavily with rain", &|a| {
+                a == [Action::Erode {
+                    kind: Erosion::Hydraulic,
+                    amount: Amount::Heavy,
+                }]
+            }),
+            ("add three spheres", &|a| {
+                a == [Action::Object {
+                    shape: Shape::Sphere,
+                    count: 3,
+                }]
+            }),
+            ("volcanic wasteland", &|a| {
+                matches!(
+                    a[0],
+                    Action::Terrain {
+                        style: Style::Volcano,
+                        ..
+                    }
+                )
+            }),
+        ];
+        for (text, check) in cases {
+            let i = interpret(text);
+            assert!(i.understood, "not understood: {text:?}");
+            assert!(
+                check(&i.actions),
+                "wrong actions for {text:?}: {:?}",
+                i.actions
+            );
+        }
+    }
+
+    #[test]
+    fn gibberish_is_not_understood() {
+        assert!(!interpret("qwerty zxcvb").understood);
+    }
+
+    // ---- surface DSL parser ----
+
+    #[test]
+    fn parses_typed_dsl() {
+        assert_eq!(
+            parse_line("terrain mountains scale=large seed=7").unwrap(),
+            Some(Action::Terrain {
+                style: Style::Mountains,
                 scale: Scale::Large,
-                seed: None,
+                seed: Some(7)
             })
         );
         assert_eq!(
-            parse_line("add water level=valley_floor").unwrap(),
-            Some(Action::AddWater {
-                level: WaterLevel::ValleyFloor
+            parse_line("add a cube x3").unwrap(),
+            Some(Action::Object {
+                shape: Shape::Cube,
+                count: 3
             })
         );
         assert_eq!(
             parse_line("sky dusk").unwrap(),
-            Some(Action::SkyPreset("dusk".into()))
-        );
-        assert_eq!(
-            parse_line("flyby through_valley terrain-1 duration=12s").unwrap(),
-            Some(Action::Flyby {
-                kind: FlybyKind::ThroughValley,
-                target: "terrain-1".into(),
-                duration_s: 12.0,
+            Some(Action::Sky {
+                preset: SkyPreset::Dusk
             })
         );
-        assert_eq!(
-            parse_line("render 1080p").unwrap(),
-            Some(Action::Render {
-                preset: RenderPreset::P1080
-            })
+        assert_eq!(parse_line("# comment").unwrap(), None);
+    }
+
+    #[test]
+    fn parse_errors_are_positional() {
+        let e = parse_line("terrain bogus").unwrap_err();
+        assert_eq!(e.at, 8); // points at `bogus`
+    }
+
+    // ---- compiler: DSL → engine commands ----
+
+    #[test]
+    fn compiles_mountains_and_lake_to_commands() {
+        let scene = scene_with_default_terrain();
+        let p = plan("mountains and a lake", &scene);
+        assert_eq!(p.source, Source::Nl);
+        // Reshape the existing terrain (SetKind), then add water (AddObject).
+        assert!(matches!(p.compiled.commands[0], Command::SetKind { .. }));
+        assert!(matches!(
+            p.compiled.commands[1],
+            Command::AddObject {
+                kind: ObjectKind::WaterPlane { .. },
+                ..
+            }
+        ));
+        // The water sits at a resolved (non-default-sentinel) level.
+        if let Command::AddObject {
+            kind: ObjectKind::WaterPlane { level },
+            ..
+        } = &p.compiled.commands[1]
+        {
+            assert!(*level > 0.0 && *level < 1.0);
+        }
+    }
+
+    #[test]
+    fn moonscape_bundles_terrain_and_night_sky() {
+        let scene = scene_with_default_terrain();
+        let p = plan("moonscape", &scene);
+        // SetKind (diamond-square + volcanic) then SetSky night.
+        assert!(matches!(p.compiled.commands[0], Command::SetKind { .. }));
+        assert!(
+            matches!(&p.compiled.commands[1], Command::SetSky { sky } if sky.preset == "night"),
+            "moonscape should set a night sky: {:?}",
+            p.compiled.commands
         );
     }
 
     #[test]
-    fn blank_and_comment_lines_are_noops() {
-        assert_eq!(parse_line("").unwrap(), None);
-        assert_eq!(parse_line("   ").unwrap(), None);
-        assert_eq!(parse_line("# a comment").unwrap(), None);
+    fn erosion_becomes_a_post_op_not_a_command() {
+        let scene = scene_with_default_terrain();
+        let p = plan("erode it heavily", &scene);
+        assert!(p.compiled.commands.is_empty());
+        assert_eq!(p.compiled.erosions, vec![("thermal".to_string(), 80)]);
     }
 
     #[test]
-    fn errors_are_positional() {
-        let e = parse_line("add terrain style=bogus").unwrap_err();
-        assert_eq!(e.at, 12); // points at `style=bogus`
-        let e = parse_line("teleport home").unwrap_err();
-        assert_eq!(e.at, 0);
+    fn flyby_compiles_to_a_note() {
+        let scene = scene_with_default_terrain();
+        let p = plan("fly through the valley", &scene);
+        assert!(p.compiled.commands.is_empty());
+        assert_eq!(p.compiled.notes.len(), 1);
+        assert!(p.compiled.notes[0].contains("M5"));
+    }
+
+    #[test]
+    fn typed_dsl_program_round_trips_through_plan() {
+        let scene = scene_with_default_terrain();
+        let p = plan("terrain dunes scale=large\nsky clear-day\ncube x2", &scene);
+        assert_eq!(p.source, Source::Dsl);
+        assert_eq!(p.actions.len(), 3);
+        // dunes SetKind, sky SetSky, two cube AddObjects.
+        assert_eq!(p.compiled.commands.len(), 4);
+    }
+
+    #[test]
+    fn every_action_serializes_to_stable_json() {
+        let a = Action::Terrain {
+            style: Style::Moonscape,
+            scale: Scale::Large,
+            seed: Some(3),
+        };
+        let json = serde_json::to_string(&a).unwrap();
+        assert_eq!(
+            json,
+            r#"{"op":"terrain","style":"moonscape","scale":"large","seed":3}"#
+        );
+        assert_eq!(serde_json::from_str::<Action>(&json).unwrap(), a);
     }
 }

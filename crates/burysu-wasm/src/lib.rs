@@ -463,9 +463,9 @@ pub fn burysu_export_heightmap() {
 
 /// Run erosion on the GPU and snapshot the result into the document as an
 /// undoable SetKind (shared by the t/h shortcuts and `burysu_erode`).
-fn erode_and_snapshot(a: &SharedApp, kind: ErosionKind) {
+fn erode_and_snapshot(a: &SharedApp, kind: ErosionKind, passes: u32) {
     let mut app = a.borrow_mut();
-    app.renderer.erode(kind, 40);
+    app.renderer.erode(kind, passes);
     let Some((id, size, height_scale, material, fut)) = app.snapshot_terrain() else {
         return;
     };
@@ -501,9 +501,67 @@ pub fn burysu_erode(kind: &str) {
     };
     APP.with(|slot| {
         if let Some(app) = slot.borrow().clone() {
-            erode_and_snapshot(&app, kind);
+            erode_and_snapshot(&app, kind, 40);
         }
     });
+}
+
+/// The Muse assistant (M-AI, docs/ASSISTANT.md): interpret a typed-DSL line
+/// or a natural-language phrase, dispatch the compiled commands, run any
+/// erosion post-ops, and return a plan card as JSON:
+/// `{ understood, source, actions:[..], matched:[..], notes:[..], applied }`.
+#[wasm_bindgen]
+pub fn burysu_muse(text: &str) -> String {
+    // Phase 1: plan + dispatch synchronously; collect erosion post-ops.
+    let (card, erosions) = APP.with(|slot| {
+        let Some(app) = slot.borrow().clone() else {
+            return ("{\"understood\":false,\"error\":\"engine not running\"}".to_string(), vec![]);
+        };
+        let mut app = app.borrow_mut();
+        let plan = burysu_muse::plan(text, &app.doc.scene);
+        let mut applied = 0usize;
+        for c in &plan.compiled.commands {
+            if app.doc.dispatch(c.clone()).is_ok() {
+                applied += 1;
+            }
+        }
+        let erosions: Vec<(ErosionKind, u32)> = plan
+            .compiled
+            .erosions
+            .iter()
+            .map(|(k, p)| {
+                let kind = if k == "hydraulic" {
+                    ErosionKind::Hydraulic
+                } else {
+                    ErosionKind::Thermal
+                };
+                (kind, *p)
+            })
+            .collect();
+        if applied > 0 {
+            app.after_change();
+        }
+        let card = serde_json::json!({
+            "understood": plan.understood,
+            "source": match plan.source { burysu_muse::Source::Dsl => "dsl", burysu_muse::Source::Nl => "nl" },
+            "actions": plan.actions.iter().map(burysu_muse::Action::describe).collect::<Vec<_>>(),
+            "matched": plan.matched,
+            "notes": plan.compiled.notes,
+            "applied": applied,
+        });
+        (card.to_string(), erosions)
+    });
+    // Phase 2: erosion runs on the GPU + async readback, outside the borrow.
+    if !erosions.is_empty() {
+        APP.with(|slot| {
+            if let Some(app) = slot.borrow().clone() {
+                for (kind, passes) in erosions {
+                    erode_and_snapshot(&app, kind, passes);
+                }
+            }
+        });
+    }
+    card
 }
 
 /// Material preset layer definitions (for the Material Lab visualization).
@@ -889,6 +947,16 @@ fn attach_input(
     let a = app.clone();
     listen(document, "keydown", move |e| {
         let e: web_sys::KeyboardEvent = e.dyn_into().unwrap();
+        // Let text fields (the Muse bar, number inputs, labs) own the keyboard.
+        if let Some(el) = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
+        {
+            let tag = el.tag_name();
+            if tag == "INPUT" || tag == "TEXTAREA" || el.is_content_editable() {
+                return;
+            }
+        }
         let mut app = a.borrow_mut();
         let key = e.key();
         // Terrain parameter keys mutate the first terrain via SetKind.
@@ -1000,7 +1068,7 @@ fn attach_input(
                     ErosionKind::Hydraulic
                 };
                 drop(app);
-                erode_and_snapshot(&a, kind);
+                erode_and_snapshot(&a, kind, 40);
                 return;
             }
             "d" => {

@@ -104,6 +104,11 @@ dependencies = [
 [[package]]
 name = "burysu-muse"
 version = "0.1.0"
+dependencies = [
+ "burysu-core",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "burysu-wasm"
@@ -111,6 +116,7 @@ version = "0.1.0"
 dependencies = [
  "burysu-core",
  "burysu-gpu",
+ "burysu-muse",
  "console_error_panic_hook",
  "js-sys",
  "serde_json",

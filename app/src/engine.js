@@ -20,6 +20,7 @@ import init, {
   burysu_set_transform,
   burysu_effective_sky,
   burysu_set_sky,
+  burysu_muse,
 } from '../pkg/burysu.js';
 
 /** Latest engine snapshot: { scene, selected, undo_depth, can_redo, status_line, error } */
@@ -197,4 +198,9 @@ export function effectiveSkyParams() {
 /** Push a sky object; `coalesce` continues the current undo step. */
 export function applySky(sky, coalesce) {
   burysu_set_sky(JSON.stringify(sky), coalesce);
+}
+
+/** Muse assistant: interpret a phrase or typed DSL, apply it, return the plan card. */
+export function muse(text) {
+  return JSON.parse(burysu_muse(text));
 }

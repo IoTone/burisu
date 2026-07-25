@@ -28,6 +28,9 @@
       ['w', 'wireframe'],
       ['?', 'this overlay'],
     ]],
+    ['Assistant', [
+      ['/', 'focus the Muse bar (describe a scene in words)'],
+    ]],
   ];
 </script>
 

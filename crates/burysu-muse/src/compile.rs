@@ -1,0 +1,257 @@
+//! DSL → engine commands (docs/ASSISTANT.md §2). This is where the semantic,
+//! scene-relative vocabulary is *resolved*: "valley_floor" becomes an actual
+//! water level (a percentile of the terrain's heights), "large" becomes a
+//! concrete resolution and height scale. Deterministic code does the judgment
+//! a small model is bad at.
+//!
+//! Actions are lowered against a scratch [`Document`] that accumulates each
+//! command's effect, so later actions see earlier ones ("mountains and a
+//! lake" resolves the lake against the just-made mountains).
+
+use burysu_core::{
+    Command, Document, Heightmap, NoiseKind, NoiseParams, ObjectId, ObjectKind, Scene, Sky,
+    TerrainSource, Transform,
+};
+
+use crate::dsl::*;
+
+/// The result of compiling a plan: engine commands to dispatch, plus GPU
+/// post-ops the pure-CPU compiler can't express (erosion runs on the GPU and
+/// snapshots back into the document — the platform layer performs these), and
+/// human notes for anything recognized-but-not-executed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Compiled {
+    pub commands: Vec<Command>,
+    /// (erosion kind as "thermal"/"hydraulic", pass count).
+    pub erosions: Vec<(String, u32)>,
+    pub notes: Vec<String>,
+}
+
+pub fn compile(actions: &[Action], scene: &Scene) -> Compiled {
+    let mut doc = Document::new(scene.clone());
+    let mut out = Compiled::default();
+    for action in actions {
+        match lower(action, &doc.scene) {
+            Ok(lowered) => {
+                for c in &lowered.commands {
+                    let _ = doc.dispatch(c.clone());
+                }
+                out.commands.extend(lowered.commands);
+                out.erosions.extend(lowered.erosions);
+            }
+            Err(note) => out.notes.push(note),
+        }
+    }
+    out
+}
+
+struct Lowered {
+    commands: Vec<Command>,
+    erosions: Vec<(String, u32)>,
+}
+impl Lowered {
+    fn cmds(commands: Vec<Command>) -> Self {
+        Self {
+            commands,
+            erosions: Vec::new(),
+        }
+    }
+}
+
+fn lower(action: &Action, scene: &Scene) -> Result<Lowered, String> {
+    Ok(match action {
+        Action::Terrain { style, scale, seed } => {
+            let (size, height_scale) = scale_size_height(*scale);
+            let params = NoiseParams {
+                kind: style_noise(*style),
+                seed: seed.unwrap_or(0),
+                ..NoiseParams::default()
+            };
+            let kind = ObjectKind::Terrain {
+                source: TerrainSource::Procedural(params),
+                size,
+                height_scale,
+                material: style_material(*style).to_string(),
+            };
+            let mut commands = match first_terrain(scene) {
+                Some(id) => vec![Command::SetKind { id, kind }],
+                None => vec![Command::AddObject {
+                    name: "terrain".into(),
+                    kind,
+                    transform: Transform::default(),
+                }],
+            };
+            // A style may carry an atmosphere (moonscape → night); a later
+            // explicit Sky action still wins by dispatch order.
+            if let Some(preset) = style_sky(*style) {
+                commands.push(Command::SetSky {
+                    sky: sky_with_preset(scene, preset),
+                });
+            }
+            Lowered::cmds(commands)
+        }
+
+        Action::Water { level } => {
+            let l = resolve_level(scene, *level);
+            Lowered::cmds(vec![Command::AddObject {
+                name: "water".into(),
+                kind: ObjectKind::WaterPlane { level: l },
+                transform: Transform::default(),
+            }])
+        }
+
+        Action::Object { shape, count } => {
+            let n = (*count).clamp(1, 32);
+            let commands = (0..n)
+                .map(|i| {
+                    let a = std::f32::consts::TAU * i as f32 / n as f32;
+                    let (r, y) = (if n > 1 { 0.5 } else { 0.0 }, 0.85);
+                    Command::AddObject {
+                        name: shape.word().into(),
+                        kind: shape_kind(*shape),
+                        transform: Transform {
+                            translation: [a.cos() * r, y, a.sin() * r],
+                            ..Transform::default()
+                        },
+                    }
+                })
+                .collect();
+            Lowered::cmds(commands)
+        }
+
+        Action::Sky { preset } => Lowered::cmds(vec![Command::SetSky {
+            sky: sky_with_preset(scene, preset.as_str()),
+        }]),
+
+        Action::Material { material } => match terrain_kind(scene) {
+            Some((id, mut kind)) => {
+                if let ObjectKind::Terrain { material: m, .. } = &mut kind {
+                    *m = material.as_str().to_string();
+                }
+                Lowered::cmds(vec![Command::SetKind { id, kind }])
+            }
+            None => return Err("No terrain to paint yet.".into()),
+        },
+
+        Action::Erode { kind, amount } => Lowered {
+            commands: Vec::new(),
+            erosions: vec![(
+                match kind {
+                    Erosion::Thermal => "thermal".into(),
+                    Erosion::Hydraulic => "hydraulic".into(),
+                },
+                amount.passes(),
+            )],
+        },
+
+        Action::Clear => {
+            let keep = first_terrain(scene);
+            let commands = scene
+                .objects
+                .iter()
+                .filter(|o| Some(o.id) != keep)
+                .map(|o| Command::RemoveObject { id: o.id })
+                .collect();
+            Lowered::cmds(commands)
+        }
+
+        Action::Flyby { .. } => {
+            return Err("Camera flyby arrives with the renderer milestone (M5).".into())
+        }
+    })
+}
+
+// ---- style / scale mappings ----
+
+fn style_noise(s: Style) -> NoiseKind {
+    match s {
+        Style::Mountains | Style::Volcano | Style::Snowy => NoiseKind::Ridged,
+        Style::Hills | Style::Plains => NoiseKind::Fbm,
+        Style::Dunes => NoiseKind::Billow,
+        Style::Moonscape => NoiseKind::DiamondSquare,
+    }
+}
+fn style_material(s: Style) -> &'static str {
+    match s {
+        Style::Mountains | Style::Hills | Style::Plains => "verdant",
+        Style::Dunes => "desert",
+        Style::Moonscape | Style::Volcano => "volcanic",
+        Style::Snowy => "arctic",
+    }
+}
+fn style_sky(s: Style) -> Option<&'static str> {
+    match s {
+        Style::Moonscape => Some("night"),
+        _ => None,
+    }
+}
+fn scale_size_height(s: Scale) -> (u32, f32) {
+    match s {
+        Scale::Small => (256, 0.35),
+        Scale::Medium => (256, 0.55),
+        Scale::Large => (512, 0.78),
+    }
+}
+fn shape_kind(s: Shape) -> ObjectKind {
+    match s {
+        Shape::Sphere => ObjectKind::Sphere,
+        Shape::Cube => ObjectKind::Cube,
+        Shape::Cylinder => ObjectKind::Cylinder,
+        Shape::Cone => ObjectKind::Cone,
+        Shape::Torus => ObjectKind::Torus,
+    }
+}
+
+fn first_terrain(scene: &Scene) -> Option<ObjectId> {
+    scene
+        .objects
+        .iter()
+        .find(|o| matches!(o.kind, ObjectKind::Terrain { .. }))
+        .map(|o| o.id)
+}
+fn terrain_kind(scene: &Scene) -> Option<(ObjectId, ObjectKind)> {
+    scene
+        .objects
+        .iter()
+        .find(|o| matches!(o.kind, ObjectKind::Terrain { .. }))
+        .map(|o| (o.id, o.kind.clone()))
+}
+
+/// A preset sky that keeps the current sun position and drops overrides.
+fn sky_with_preset(scene: &Scene, preset: &str) -> Sky {
+    Sky {
+        preset: preset.to_string(),
+        sun_azimuth: scene.sky.sun_azimuth,
+        sun_elevation: scene.sky.sun_elevation,
+        params: None,
+    }
+}
+
+/// Resolve a water level against the first terrain's heights (the semantic
+/// judgment that keeps the DSL relative). Percentile of the normalized
+/// heightmap; falls back to a fixed level when there's nothing to sample.
+fn resolve_level(scene: &Scene, level: Level) -> f32 {
+    let pct = match level {
+        Level::Absolute(f) => return f.clamp(0.0, 1.0),
+        Level::ValleyFloor => 0.30,
+        Level::Shallow => 0.15,
+        Level::Deep => 0.45,
+    };
+    let heights = scene.objects.iter().find_map(|o| match &o.kind {
+        ObjectKind::Terrain {
+            source: TerrainSource::Procedural(params),
+            size,
+            ..
+        } => Some(Heightmap::generate(*size, params)),
+        _ => None,
+    });
+    match heights {
+        Some(hm) => {
+            let mut v = hm.data;
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let i = ((pct * v.len() as f32) as usize).min(v.len() - 1);
+            v[i]
+        }
+        None => 0.30,
+    }
+}

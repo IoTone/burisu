@@ -4,3 +4,8 @@ description = "Scene Intent DSL: surface syntax, parser, and (later) intent engi
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+burysu-core = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

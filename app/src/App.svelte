@@ -15,6 +15,7 @@
   import MaterialLab from './components/MaterialLab.svelte';
   import Gizmo from './components/Gizmo.svelte';
   import TransformHud from './components/TransformHud.svelte';
+  import MusePrompt from './components/MusePrompt.svelte';
 
   // Bryce-style mode palette: create | edit | sky (UX §4-A).
   let mode = $state('create');
@@ -23,13 +24,24 @@
   /// null | 'terrain' | 'sky' | 'material'
   let lab = $state(null);
   const LAB_TITLES = { terrain: 'Terrain Lab', sky: 'Sky Lab', material: 'Material Lab' };
+  let museEl;
+
+  function typingInField() {
+    const t = document.activeElement?.tagName;
+    return t === 'INPUT' || t === 'TEXTAREA' || document.activeElement?.isContentEditable;
+  }
 
   onMount(async () => {
     await boot('viewport');
     await startPersistence();
     document.addEventListener('keydown', (e) => {
+      if (typingInField()) return;
       if (e.key === '?') shortcutsOpen = !shortcutsOpen;
       if (e.key === 'Escape') shortcutsOpen = false;
+      if (e.key === '/') {
+        e.preventDefault();
+        museEl?.focus();
+      }
     });
   });
 </script>
@@ -55,6 +67,7 @@
         {#if $snapshot && !lab}
           <Gizmo />
           <TransformHud />
+          <MusePrompt bind:this={museEl} />
         {/if}
         {#if drawerOpen && $snapshot}
           <ObjectsDrawer />
