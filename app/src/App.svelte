@@ -16,15 +16,18 @@
   import Gizmo from './components/Gizmo.svelte';
   import TransformHud from './components/TransformHud.svelte';
   import MusePrompt from './components/MusePrompt.svelte';
+  import Console from './components/Console.svelte';
 
   // Bryce-style mode palette: create | edit | sky (UX §4-A).
   let mode = $state('create');
   let drawerOpen = $state(false);
   let shortcutsOpen = $state(false);
+  let consoleOpen = $state(false);
   /// null | 'terrain' | 'sky' | 'material'
   let lab = $state(null);
   const LAB_TITLES = { terrain: 'Terrain Lab', sky: 'Sky Lab', material: 'Material Lab' };
   let museEl;
+  let consoleEl;
 
   function typingInField() {
     const t = document.activeElement?.tagName;
@@ -41,6 +44,12 @@
       if (e.key === '/') {
         e.preventDefault();
         museEl?.focus();
+      }
+      // Backtick toggles the REPL console (the control-surface seam).
+      if (e.key === '`') {
+        e.preventDefault();
+        consoleOpen = !consoleOpen;
+        if (consoleOpen) requestAnimationFrame(() => consoleEl?.focus());
       }
     });
   });
@@ -67,7 +76,10 @@
         {#if $snapshot && !lab}
           <Gizmo />
           <TransformHud />
-          <MusePrompt bind:this={museEl} />
+          {#if !consoleOpen}<MusePrompt bind:this={museEl} />{/if}
+        {/if}
+        {#if consoleOpen && $snapshot}
+          <Console bind:this={consoleEl} onclose={() => (consoleOpen = false)} />
         {/if}
         {#if drawerOpen && $snapshot}
           <ObjectsDrawer />

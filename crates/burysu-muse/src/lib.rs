@@ -14,11 +14,13 @@
 
 pub mod compile;
 pub mod dsl;
+pub mod echo;
 pub mod interpret;
 pub mod parse;
 
 pub use compile::{compile, Compiled};
 pub use dsl::{Action, DSL_VERSION};
+pub use echo::echo;
 pub use interpret::{interpret, Interpretation};
 pub use parse::{parse_line, parse_program, ParseError};
 
@@ -371,8 +373,14 @@ mod tests {
         assert_eq!(repl_parse("select #7"), Repl::Select(Some(7)));
         assert_eq!(repl_parse("select none"), Repl::Select(None));
         assert_eq!(repl_parse("sel"), Repl::Select(None));
-        assert_eq!(repl_parse("mountains and a lake"), Repl::Plan("mountains and a lake".into()));
-        assert_eq!(repl_parse("terrain dunes"), Repl::Plan("terrain dunes".into()));
+        assert_eq!(
+            repl_parse("mountains and a lake"),
+            Repl::Plan("mountains and a lake".into())
+        );
+        assert_eq!(
+            repl_parse("terrain dunes"),
+            Repl::Plan("terrain dunes".into())
+        );
     }
 
     #[test]
@@ -414,7 +422,12 @@ mod tests {
         ));
 
         let p = plan(&format!("remove {id}"), &scene);
-        assert_eq!(p.compiled.commands, vec![Command::RemoveObject { id: burysu_core::ObjectId(id) }]);
+        assert_eq!(
+            p.compiled.commands,
+            vec![Command::RemoveObject {
+                id: burysu_core::ObjectId(id)
+            }]
+        );
 
         // Referencing a missing object is a note, not a command.
         let p = plan("remove 999", &scene);

@@ -78,6 +78,23 @@ context-sensitive preset rail, live viewport, status bar.*
 ![Crash recovery](docs/img/m4-recovery.jpg)
 *The disaster drill: SIGKILL the browser, relaunch, restore the autosave.*
 
+### Console & control language
+- A **REPL console** (`` ` ``) and a **natural-language bar** (`/`) that both
+  speak one command language: `terrain mountains scale=large`, `water
+  level=deep`, `move #3 to 1 0 2`, `list`, `undo` — or just *"mountains and a
+  lake at dusk"*. The natural-language tier is a keyword engine (no LLM,
+  microseconds, zero RAM); optional LLM backends layer on top emitting the
+  same DSL.
+- **Semantic, scene-relative vocabulary**: `water level=valley_floor` resolves
+  to the 30th percentile of the *actual* terrain heights, not a fixed number.
+- **Macro recorder**: every discrete edit — typed, clicked, or applied in a lab
+  — is echoed to a transcript you can **save as a replayable `.muse` script**
+  and load back.
+- **External control surface**: open the app with `?repl=ws://host:port` and an
+  outside program drives the engine over WebSocket — one line in, one
+  structured JSON result out (with the `created` ids to build-then-manipulate).
+  Full protocol and vocabulary in [docs/CONSOLE.md](docs/CONSOLE.md).
+
 ### Engine
 - Rust → `wasm32-unknown-unknown` with `wgpu`; the same crates run natively
   for headless GPU tests (noise/erosion kernels validated against CPU
@@ -131,6 +148,7 @@ Full setup, measurements, and the reasons behind every flag:
 
 - [Functional Specification (FSD)](docs/FSD.md) — scope, requirements, architecture, budgets, risks
 - [UX Plan](docs/UX.md) — design language, application anatomy, labs, flows, accessibility
+- [Console & Control Language](docs/CONSOLE.md) — how to use the REPL, the full command vocabulary, `.muse` macros, and the WebSocket external-control protocol
 - [Assistant Design](docs/ASSISTANT.md) — the "Muse": a REPL-first scene DSL (Poplog-inspired), text/STT intent parsing, tiered optional LLM backends, camera flyby
 - [Implementation Roadmap](docs/IMPLEMENTATION.md) — stack decision, repo layout, milestones
 - [WebGPU Platform Notes](docs/WEBGPU-PLATFORM-NOTES.md) — the bug catalog from bring-up: x86 vs Pi, driver bugs, workarounds, testing traps

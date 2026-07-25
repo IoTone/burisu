@@ -161,11 +161,37 @@ fn lower(action: &Action, scene: &Scene) -> Result<Lowered, String> {
             if let Some(t) = to {
                 transform.translation = *t;
             } else if let Some(b) = by {
-                for i in 0..3 {
-                    transform.translation[i] += b[i];
+                for (t, d) in transform.translation.iter_mut().zip(b) {
+                    *t += d;
                 }
             }
             Lowered::cmds(vec![Command::SetTransform { id: oid, transform }])
+        }
+
+        Action::SetVisible { id, hidden } => {
+            require(scene, *id)?;
+            Lowered::cmds(vec![Command::SetHidden {
+                id: ObjectId(*id),
+                hidden: *hidden,
+            }])
+        }
+        Action::SetLock { id, locked } => {
+            require(scene, *id)?;
+            Lowered::cmds(vec![Command::SetLocked {
+                id: ObjectId(*id),
+                locked: *locked,
+            }])
+        }
+        Action::Duplicate { id } => {
+            require(scene, *id)?;
+            Lowered::cmds(vec![Command::DuplicateObject { id: ObjectId(*id) }])
+        }
+        Action::Rename { id, name } => {
+            require(scene, *id)?;
+            Lowered::cmds(vec![Command::RenameObject {
+                id: ObjectId(*id),
+                name: name.clone(),
+            }])
         }
 
         Action::Clear => {
@@ -224,6 +250,13 @@ fn shape_kind(s: Shape) -> ObjectKind {
         Shape::Cone => ObjectKind::Cone,
         Shape::Torus => ObjectKind::Torus,
     }
+}
+
+fn require(scene: &Scene, id: u32) -> Result<(), String> {
+    if scene.get(ObjectId(id)).is_none() {
+        return Err(format!("No object #{id}."));
+    }
+    Ok(())
 }
 
 fn first_terrain(scene: &Scene) -> Option<ObjectId> {

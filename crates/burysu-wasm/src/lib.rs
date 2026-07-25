@@ -57,7 +57,12 @@ struct App {
     last_pointer: (f32, f32),
     /// Pointer-down position, to tell clicks from drags.
     press_pointer: (f32, f32),
+    /// DSL echo of discrete commands — the macro recorder / `.muse` source.
+    transcript: Vec<String>,
 }
+
+/// Keep the transcript from growing without bound.
+const TRANSCRIPT_CAP: usize = 1000;
 
 type SharedApp = Rc<RefCell<App>>;
 
@@ -117,12 +122,14 @@ impl App {
             let Some(cb) = sub.borrow().clone() else {
                 return;
             };
+            let tail = self.transcript.len().saturating_sub(200);
             let snapshot = serde_json::json!({
                 "scene": self.doc.scene,
                 "selected": self.selected.map(|id| id.0),
                 "undo_depth": self.doc.undo_depth(),
                 "can_redo": self.doc.can_redo(),
                 "status_line": self.status(),
+                "transcript": &self.transcript[tail..],
                 "error": error,
             });
             let _ = cb.call1(&JsValue::NULL, &JsValue::from_str(&snapshot.to_string()));
@@ -193,6 +200,9 @@ impl App {
     /// After a GPU terrain edit (erosion, brush), snapshot the heights into
     /// the document as an ImportedPng SetKind — that's what makes the edit
     /// undoable and serializable. Returns the fields + readback future.
+    // The tuple carries an `impl Future`, which can't live in a type alias
+    // without TAIT; the shape is local to two call sites.
+    #[allow(clippy::type_complexity)]
     fn snapshot_terrain(
         &mut self,
     ) -> Option<(
@@ -220,9 +230,31 @@ impl App {
     }
 
     fn dispatch(&mut self, command: Command) {
-        match self.doc.dispatch(command) {
+        match self.commit(command) {
             Ok(_) => self.after_change(),
             Err(e) => self.notify(Some(&e.to_string())),
+        }
+    }
+
+    /// Dispatch a command and record its DSL echo in the transcript. This is
+    /// the single choke point for discrete edits (palettes, drawer, Muse,
+    /// REPL) so the macro recorder captures them; continuous drags (gizmo,
+    /// lab sliders) deliberately don't echo.
+    fn commit(
+        &mut self,
+        command: Command,
+    ) -> Result<Vec<burysu_core::Event>, burysu_core::CommandError> {
+        let echo = burysu_muse::echo(&command);
+        let events = self.doc.dispatch(command)?;
+        self.record(echo);
+        Ok(events)
+    }
+
+    fn record<I: IntoIterator<Item = String>>(&mut self, lines: I) {
+        self.transcript.extend(lines);
+        if self.transcript.len() > TRANSCRIPT_CAP {
+            let drop = self.transcript.len() - TRANSCRIPT_CAP;
+            self.transcript.drain(0..drop);
         }
     }
 }
@@ -263,7 +295,7 @@ pub fn burysu_dispatch(json: &str) -> String {
             Err(e) => return format!("\"bad command: {e}\""),
         };
         let mut app = app.borrow_mut();
-        match app.doc.dispatch(command) {
+        match app.commit(command) {
             Ok(events) => {
                 app.after_change();
                 serde_json::to_string(&events).unwrap()
@@ -473,22 +505,58 @@ fn erode_and_snapshot(a: &SharedApp, kind: ErosionKind, passes: u32) {
     let a2 = a.clone();
     spawn_local(async move {
         match fut.await.and_then(|hm| hm.to_png16()) {
-            Ok(png) => a2.borrow_mut().dispatch(Command::SetKind {
-                id,
-                kind: ObjectKind::Terrain {
-                    source: TerrainSource::ImportedPng {
-                        base64: io::base64_encode(&png),
+            Ok(png) => {
+                let mut app = a2.borrow_mut();
+                // Dispatch the snapshot directly (bypassing commit's echo): the
+                // imported-heightmap SetKind isn't re-derivable, so instead we
+                // record a faithful `erode <kind> <amount>` line that replays.
+                let result = app.doc.dispatch(Command::SetKind {
+                    id,
+                    kind: ObjectKind::Terrain {
+                        source: TerrainSource::ImportedPng {
+                            base64: io::base64_encode(&png),
+                        },
+                        size,
+                        height_scale,
+                        material,
                     },
-                    size,
-                    height_scale,
-                    material,
-                },
-            }),
+                });
+                match result {
+                    Ok(_) => {
+                        app.record([format!(
+                            "erode {} {}",
+                            erosion_word(kind),
+                            amount_word(passes)
+                        )]);
+                        app.after_change();
+                    }
+                    Err(e) => app.notify(Some(&e.to_string())),
+                }
+            }
             Err(e) => a2
                 .borrow()
                 .notify(Some(&format!("erosion snapshot failed: {e}"))),
         }
     });
+}
+
+/// Erosion kind → DSL word.
+fn erosion_word(kind: ErosionKind) -> &'static str {
+    match kind {
+        ErosionKind::Thermal => "thermal",
+        ErosionKind::Hydraulic => "hydraulic",
+    }
+}
+
+/// Pass count → the nearest DSL amount word (light 20 / medium 40 / heavy 80).
+fn amount_word(passes: u32) -> &'static str {
+    if passes <= 20 {
+        "light"
+    } else if passes <= 40 {
+        "medium"
+    } else {
+        "heavy"
+    }
 }
 
 /// Run 40 erosion passes ("thermal" or "hydraulic") — same as the t/h keys.
@@ -521,7 +589,7 @@ pub fn burysu_muse(text: &str) -> String {
         let plan = burysu_muse::plan(text, &app.doc.scene);
         let mut applied = 0usize;
         for c in &plan.compiled.commands {
-            if app.doc.dispatch(c.clone()).is_ok() {
+            if app.commit(c.clone()).is_ok() {
                 applied += 1;
             }
         }
@@ -596,6 +664,7 @@ pub fn burysu_repl(line: &str) -> String {
             burysu_muse::Repl::Undo => {
                 let ok = app.doc.undo().is_some();
                 if ok {
+                    app.record(["undo".to_string()]);
                     app.after_change();
                 }
                 serde_json::json!({ "ok": ok, "kind": "undo", "echo": "undo" })
@@ -603,6 +672,7 @@ pub fn burysu_repl(line: &str) -> String {
             burysu_muse::Repl::Redo => {
                 let ok = app.doc.redo().is_some();
                 if ok {
+                    app.record(["redo".to_string()]);
                     app.after_change();
                 }
                 serde_json::json!({ "ok": ok, "kind": "redo", "echo": "redo" })
@@ -640,7 +710,7 @@ pub fn burysu_repl(line: &str) -> String {
                 let mut created = Vec::new();
                 let mut applied = 0usize;
                 for c in &plan.compiled.commands {
-                    if let Ok(events) = app.doc.dispatch(c.clone()) {
+                    if let Ok(events) = app.commit(c.clone()) {
                         applied += 1;
                         for e in events {
                             if let burysu_core::Event::ObjectAdded { id } = e {
@@ -693,6 +763,23 @@ pub fn burysu_repl(line: &str) -> String {
         });
     }
     result
+}
+
+/// The full macro-recorder transcript (every discrete edit as a DSL line),
+/// newline-joined — the body of a `.muse` script the console can save. The
+/// `notify` snapshot only carries the tail; this returns the whole thing.
+#[wasm_bindgen]
+pub fn burysu_transcript() -> String {
+    with_app(|app| app.transcript.join("\n")).unwrap_or_default()
+}
+
+/// Clear the transcript (starting a fresh recording).
+#[wasm_bindgen]
+pub fn burysu_clear_transcript() {
+    with_app(|app| {
+        app.transcript.clear();
+        app.notify(None);
+    });
 }
 
 /// Material preset layer definitions (for the Material Lab visualization).
@@ -786,6 +873,7 @@ pub async fn run(canvas_id: String) -> Result<(), JsValue> {
         dragging: false,
         last_pointer: (0.0, 0.0),
         press_pointer: (0.0, 0.0),
+        transcript: Vec::new(),
     }));
     APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
 

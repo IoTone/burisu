@@ -53,6 +53,21 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<[f32; 3]>,
     },
+    SetVisible {
+        id: u32,
+        hidden: bool,
+    },
+    SetLock {
+        id: u32,
+        locked: bool,
+    },
+    Duplicate {
+        id: u32,
+    },
+    Rename {
+        id: u32,
+        name: String,
+    },
     /// Remove every object except the terrain.
     Clear,
     /// Recognized but not yet executable — camera paths arrive with the
@@ -207,6 +222,14 @@ impl Action {
                 (_, Some(b)) => format!("Move #{id} by ({:.2}, {:.2}, {:.2})", b[0], b[1], b[2]),
                 _ => format!("Move #{id}"),
             },
+            Action::SetVisible { id, hidden } => {
+                format!("{} #{id}", if *hidden { "Hide" } else { "Show" })
+            }
+            Action::SetLock { id, locked } => {
+                format!("{} #{id}", if *locked { "Lock" } else { "Unlock" })
+            }
+            Action::Duplicate { id } => format!("Duplicate #{id}"),
+            Action::Rename { id, name } => format!("Rename #{id} to {name}"),
             Action::Clear => "Clear the scene".into(),
             Action::Flyby { .. } => "Fly through the scene".into(),
         }

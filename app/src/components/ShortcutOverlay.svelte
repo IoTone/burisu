@@ -30,6 +30,7 @@
     ]],
     ['Assistant', [
       ['/', 'focus the Muse bar (describe a scene in words)'],
+      ['`', 'toggle the console (typed DSL + control commands)'],
     ]],
   ];
 </script>

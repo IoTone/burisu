@@ -118,6 +118,55 @@ companion/kiosk build where Poplog hosts the REPL — potentially a full Pop-11
 scripting environment — and drives the engine over the command API; (b)
 aligning the surface syntax so scripts port between the two worlds.
 
+### 3.1 The control surface (implemented)
+
+*(User-facing how-to — every command, `.muse` macros, worked examples — lives in
+[CONSOLE.md](CONSOLE.md). This section is the design record.)*
+
+The REPL is a real API seam, not just a UI affordance — one line of text in, one
+structured result out — so an external process can drive the engine exactly as a
+human at the console does. Three access points, one code path:
+
+- **In-browser console** — the `` ` `` (backtick) panel. Type a line, see the
+  result; `save .muse` downloads the macro transcript, `load` replays one.
+- **JS API** — `burysu_repl(line: string) -> json`, plus `burysu_transcript()`
+  / `burysu_clear_transcript()` for the macro recorder. Exported from the WASM
+  module; wrapped as `repl()` / `transcript()` in `app/src/engine.js`.
+- **WebSocket bridge** — open the app with `?repl=ws://host:port`. It connects
+  to that server and speaks the protocol below, reconnecting with backoff. This
+  is the seam a native companion (the Poplog build, §3 above) drives through.
+
+**A line is one of:** typed DSL (`terrain mountains scale=large`), a
+natural-language phrase (`a moonscape by a lake`), or a control directive —
+`list`, `help`, `undo`, `redo`, `select <id>` / `select none`. Manipulation
+verbs address objects by id: `move #3 to 1 0 2`, `remove #3`, `duplicate #3`,
+`rename #3 ridge`, `hide #3` / `show`, `lock #3` / `unlock`.
+
+**The result** is a JSON object. Every result carries `kind` and `ok`; the rest
+depends on `kind`:
+
+| `kind`   | fields |
+|----------|--------|
+| `plan`   | `source` (`"dsl"`\|`"nl"`), `understood`, `echo` (action descriptions), `created` (`[{id,name,kind}]`), `applied` (count), `notes` |
+| `list`   | `objects` (`[{id,name,kind,hidden,locked}]`) |
+| `select` | `selected` (id or null) |
+| `undo` / `redo` | `ok` (false = nothing to do) |
+| `help`   | `text` |
+| *(any)*  | `error` (string) on failure |
+
+The `created` ids are the contract that lets a driver build then manipulate:
+`terrain mountains` → `{created:[{id:0,…}]}` → `move #0 to 0 1 0`. Because every
+line routes through the frozen command API (FSD §6.3), each is atomic and
+undoable, and each discrete edit — from the REPL, the palettes, or a lab — is
+appended to the transcript as a re-parseable DSL line. That transcript *is* the
+`.muse` script: deterministic, replayable, and diffable.
+
+**WebSocket framing.** Server→engine: one REPL line per text frame (or several
+newline-separated lines, run in order). Engine→server: one JSON frame per line —
+the result object above with the input echoed back as `line` so replies
+correlate to requests. Comment lines (`#…`) and blanks in a replayed `.muse` are
+skipped.
+
 ## 4. Provider Tiers
 
 One interface, four backends, selected in Settings ▸ Assistant. Every tier is

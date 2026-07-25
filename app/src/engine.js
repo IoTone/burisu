@@ -21,6 +21,9 @@ import init, {
   burysu_effective_sky,
   burysu_set_sky,
   burysu_muse,
+  burysu_repl,
+  burysu_transcript,
+  burysu_clear_transcript,
 } from '../pkg/burysu.js';
 
 /** Latest engine snapshot: { scene, selected, undo_depth, can_redo, status_line, error } */
@@ -79,6 +82,12 @@ export async function boot(canvasId) {
       const fps = document.getElementById('fps')?.textContent ?? '—';
       console.log(`bench: ${fps} | ${desc}`);
     }, 5000);
+
+    // External control: ?repl=ws://host:port connects the engine to a driving
+    // process (docs/ASSISTANT.md §3). Each inbound text frame is one REPL line;
+    // the structured result goes back as a JSON frame.
+    const replUrl = new URLSearchParams(location.search).get('repl');
+    if (replUrl) connectReplBridge(replUrl);
   } catch (e) {
     bootError.set(`Failed to start: ${e.message ?? e}`);
   }
@@ -203,4 +212,67 @@ export function applySky(sky, coalesce) {
 /** Muse assistant: interpret a phrase or typed DSL, apply it, return the plan card. */
 export function muse(text) {
   return JSON.parse(burysu_muse(text));
+}
+
+/**
+ * The REPL / control surface (docs/ASSISTANT.md §3): one line in — typed DSL,
+ * a natural-language phrase, or a directive (undo/redo/list/help/select) —
+ * one structured result out. This is the same seam an external process drives
+ * the engine through (see the WebSocket bridge below).
+ */
+export function repl(line) {
+  return JSON.parse(burysu_repl(line));
+}
+
+/** The full macro-recorder transcript as `.muse` source (newline-joined). */
+export const transcript = () => burysu_transcript();
+/** Start a fresh recording. */
+export const clearTranscript = () => burysu_clear_transcript();
+
+/** Live external-control connection status, for a UI indicator. */
+export const replBridge = writable({ url: null, state: 'closed' });
+
+/**
+ * Connect the engine to an external driver over WebSocket. The protocol is
+ * deliberately trivial (docs/ASSISTANT.md §3):
+ *   • server → engine: one REPL line per text frame (typed DSL, a phrase, or
+ *     a directive like `list` / `undo` / `select 3`). A frame may hold several
+ *     lines separated by newlines — each is run in order.
+ *   • engine → server: one JSON frame per line — the same object `repl()`
+ *     returns, plus `{ "line": <the input> }` so replies correlate to requests.
+ * Reconnects with backoff so the driver can come and go.
+ */
+export function connectReplBridge(url, { retry = 1000 } = {}) {
+  let socket;
+  let closed = false;
+  const open = () => {
+    replBridge.set({ url, state: 'connecting' });
+    socket = new WebSocket(url);
+    socket.onopen = () => {
+      replBridge.set({ url, state: 'open' });
+      toast(`REPL bridge connected: ${url}`, 'info');
+    };
+    socket.onmessage = (ev) => {
+      for (const line of String(ev.data).split('\n')) {
+        if (!line.trim()) continue;
+        let result;
+        try {
+          result = repl(line);
+        } catch (e) {
+          result = { ok: false, error: String(e?.message ?? e) };
+        }
+        socket.send(JSON.stringify({ line, ...result }));
+      }
+    };
+    socket.onclose = () => {
+      replBridge.set({ url, state: 'closed' });
+      if (!closed) setTimeout(open, retry);
+    };
+    socket.onerror = () => socket.close();
+  };
+  open();
+  return () => {
+    closed = true;
+    socket?.close();
+  };
 }

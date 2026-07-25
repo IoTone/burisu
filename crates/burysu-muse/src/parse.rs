@@ -68,6 +68,31 @@ pub fn parse_line(line: &str) -> Result<Option<Action>, ParseError> {
                 .ok_or_else(|| err(usize::MAX, "expected an object id".into()))?,
         },
         "move" | "translate" => parse_move(rest)?,
+        "hide" => Action::SetVisible {
+            id: id_arg(rest)?,
+            hidden: true,
+        },
+        "show" => Action::SetVisible {
+            id: id_arg(rest)?,
+            hidden: false,
+        },
+        "lock" => Action::SetLock {
+            id: id_arg(rest)?,
+            locked: true,
+        },
+        "unlock" => Action::SetLock {
+            id: id_arg(rest)?,
+            locked: false,
+        },
+        "duplicate" | "copy" | "dup" => Action::Duplicate { id: id_arg(rest)? },
+        "rename" => {
+            let id = id_arg(rest)?;
+            let name = rest
+                .get(1)
+                .map(|(w, _)| (*w).to_string())
+                .ok_or_else(|| err(usize::MAX, "expected a new name".into()))?;
+            Action::Rename { id, name }
+        }
         "clear" | "reset" => Action::Clear,
         "flyby" | "orbit" => parse_flyby(&head_l, rest)?,
         other => {
@@ -190,7 +215,9 @@ fn parse_flyby(head: &str, rest: &[(&str, usize)]) -> Result<Action, ParseError>
 }
 
 fn parse_move(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
-    let (id_tok, id_at) = *rest.first().ok_or_else(|| err(usize::MAX, "expected id".into()))?;
+    let (id_tok, id_at) = *rest
+        .first()
+        .ok_or_else(|| err(usize::MAX, "expected id".into()))?;
     let id = parse_id(id_tok).ok_or_else(|| err(id_at, format!("bad object id `{id_tok}`")))?;
     let mut rest = &rest[1..];
     let mut relative = false;
@@ -230,6 +257,14 @@ fn parse_move(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
 /// Parse an object id, tolerating a leading `#`.
 pub(crate) fn parse_id(tok: &str) -> Option<u32> {
     tok.trim_start_matches('#').parse().ok()
+}
+
+/// The first token of `rest` as an object id.
+fn id_arg(rest: &[(&str, usize)]) -> Result<u32, ParseError> {
+    let (tok, at) = *rest
+        .first()
+        .ok_or_else(|| err(usize::MAX, "expected an object id".into()))?;
+    parse_id(tok).ok_or_else(|| err(at, format!("bad object id `{tok}`")))
 }
 
 fn finish_object(shape: Shape, rest: &[(&str, usize)]) -> Result<Action, ParseError> {
