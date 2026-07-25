@@ -18,6 +18,8 @@ import init, {
   burysu_new,
   burysu_project,
   burysu_set_transform,
+  burysu_effective_sky,
+  burysu_set_sky,
 } from '../pkg/burysu.js';
 
 /** Latest engine snapshot: { scene, selected, undo_depth, can_redo, status_line, error } */
@@ -185,4 +187,14 @@ export function setSky(snap, mutate) {
   const sky = structuredClone(snap.scene.sky);
   mutate(sky);
   dispatch({ cmd: 'set_sky', sky });
+}
+
+/** The current effective sky params (preset defaults or custom overrides). */
+export function effectiveSkyParams() {
+  return JSON.parse(burysu_effective_sky());
+}
+
+/** Push a sky object; `coalesce` continues the current undo step. */
+export function applySky(sky, coalesce) {
+  burysu_set_sky(JSON.stringify(sky), coalesce);
 }

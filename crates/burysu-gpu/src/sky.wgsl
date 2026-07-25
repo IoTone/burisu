@@ -4,7 +4,7 @@
 // rgba32float texture (vertex), the environment as an 8×1 (fragment).
 // Environment texels: 0 = sun_dir.xyz + intensity, 1 = fog rgb + density,
 // 2 = horizon rgb, 3 = zenith rgb, 4 = sun color rgb,
-// 5 = [time, cloud_coverage, 0, 0] (rewritten every frame).
+// 5 = [time, cloud_coverage, cloud_scale, cloud_softness] (per frame).
 
 @group(0) @binding(0) var invvp_tex: texture_2d<f32>;
 @group(0) @binding(1) var env: texture_2d<f32>;
@@ -67,9 +67,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     // --- 2D cloud layer: fBm value noise on a virtual plane, wind-scrolled.
     let tc = textureLoad(env, vec2<i32>(5, 0), 0);
-    if (d.y > 0.02 && tc.y > 0.01) {
+    let coverage = tc.y;
+    let scale = max(tc.z, 0.05);
+    let softness = max(tc.w, 0.02);
+    if (d.y > 0.02 && coverage > 0.01) {
         let hit = d.xz / d.y * 0.35; // plane height 0.35 above eye, projected
-        let uv = hit * 0.8 + vec2<f32>(tc.x * 0.008, tc.x * 0.003);
+        let uv = hit * 0.8 * scale + vec2<f32>(tc.x * 0.008, tc.x * 0.003);
         var amp = 0.55;
         var freq = 1.0;
         var n = 0.0;
@@ -78,7 +81,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             amp *= 0.5;
             freq *= 2.1;
         }
-        let cover = smoothstep(1.0 - tc.y - 0.25, 1.0 - tc.y + 0.25, n);
+        let cover = smoothstep(1.0 - coverage - softness, 1.0 - coverage + softness, n);
         // Fade at the horizon and light clouds with the sun color.
         let fade = smoothstep(0.02, 0.15, d.y);
         let cloud_col = mix(horizon, sun_color * 0.9 + vec3<f32>(0.1), 0.6);

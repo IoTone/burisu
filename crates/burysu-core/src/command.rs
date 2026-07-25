@@ -223,6 +223,21 @@ impl Document {
         }
     }
 
+    /// Set the sky, coalescing with the previous sky edit during a gesture
+    /// (a Sky Lab slider drag or dome drag) so it's one undo step. Pass
+    /// `coalesce = false` to open a fresh step (preset clicks, first move).
+    pub fn set_sky(&mut self, sky: Sky, coalesce: bool) -> Vec<Event> {
+        let coalescing = coalesce && matches!(self.undo_stack.last(), Some(Patch::SetSky { .. }));
+        if coalescing {
+            self.scene.sky = sky;
+            self.redo_stack.clear();
+            vec![Event::SkyChanged]
+        } else {
+            self.dispatch(Command::SetSky { sky })
+                .expect("SetSky is infallible")
+        }
+    }
+
     /// Undo the most recent command. `SceneReplaced` — undo crosses
     /// arbitrary state, so clients re-mirror wholesale.
     pub fn undo(&mut self) -> Option<Vec<Event>> {

@@ -112,6 +112,8 @@ pub struct Renderer {
     shadow_depth: wgpu::TextureView,
     sun_dir: Vec3,
     cloud_coverage: f32,
+    cloud_scale: f32,
+    cloud_softness: f32,
     terrain_shadow_pipeline: wgpu::RenderPipeline,
     mesh_shadow_pipeline: wgpu::RenderPipeline,
     terrain_shadow_bgl: wgpu::BindGroupLayout,
@@ -764,6 +766,8 @@ impl Renderer {
             shadow_depth,
             sun_dir: Vec3::new(0.55, 0.65, 0.3).normalize(),
             cloud_coverage: 0.28,
+            cloud_scale: 1.0,
+            cloud_softness: 0.25,
             terrain_shadow_pipeline,
             mesh_shadow_pipeline,
             terrain_shadow_bgl,
@@ -1147,6 +1151,8 @@ impl Renderer {
         let sun = sky.sun_direction();
         self.sun_dir = Vec3::from(sun).normalize_or(Vec3::Y);
         self.cloud_coverage = p.cloud_coverage;
+        self.cloud_scale = p.cloud_scale;
+        self.cloud_softness = p.cloud_softness;
         let texels: [[f32; 4]; 8] = [
             [sun[0], sun[1], sun[2], p.sun_intensity],
             [
@@ -1189,7 +1195,7 @@ impl Renderer {
         };
         self.queue
             .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
-        // Time + cloud coverage ride env texel 5 (the rest is sync-written).
+        // Env texel 5 = [time, cloud coverage, scale, softness], per frame.
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.env_tex,
@@ -1197,7 +1203,12 @@ impl Renderer {
                 origin: wgpu::Origin3d { x: 5, y: 0, z: 0 },
                 aspect: wgpu::TextureAspect::All,
             },
-            bytemuck::cast_slice(&[t, self.cloud_coverage, 0.0f32, 0.0]),
+            bytemuck::cast_slice(&[
+                t,
+                self.cloud_coverage,
+                self.cloud_scale,
+                self.cloud_softness,
+            ]),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(16),

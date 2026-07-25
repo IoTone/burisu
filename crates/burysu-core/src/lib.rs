@@ -14,5 +14,5 @@ pub use command::{Command, CommandError, Document, Event};
 pub use material::{material_layers, MaterialLayer, MATERIAL_PRESETS};
 pub use pick::{pick_scene, PickHit, Ray, TerrainPick};
 pub use query::{Query, QueryResult};
-pub use scene::{Object, ObjectId, ObjectKind, Scene, Sky, TerrainSource, Transform};
+pub use scene::{Object, ObjectId, ObjectKind, Scene, Sky, SkyParams, TerrainSource, Transform};
 pub use terrain::{erode_reference, generate_raw, ErosionKind, Heightmap, NoiseKind, NoiseParams};

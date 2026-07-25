@@ -516,6 +516,31 @@ pub fn burysu_material_layers(preset: &str) -> String {
     serde_json::to_string(&layers).unwrap()
 }
 
+/// The current effective sky parameters (preset defaults or overrides) —
+/// the Sky Lab seeds an override from this before the first slider edit.
+#[wasm_bindgen]
+pub fn burysu_effective_sky() -> String {
+    with_app(|app| serde_json::to_string(&app.doc.scene.sky.effective()).unwrap())
+        .unwrap_or_else(|| "null".to_string())
+}
+
+/// Set the sky from JSON, coalescing consecutive edits of a gesture into one
+/// undo step (`coalesce = false` opens a fresh step).
+#[wasm_bindgen]
+pub fn burysu_set_sky(json: &str, coalesce: bool) {
+    let sky: burysu_core::Sky = match serde_json::from_str(json) {
+        Ok(s) => s,
+        Err(e) => {
+            with_app(|app| app.notify(Some(&format!("bad sky: {e}"))));
+            return;
+        }
+    };
+    with_app(|app| {
+        app.doc.set_sky(sky, coalesce);
+        app.after_change();
+    });
+}
+
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|slot| {
         let app = slot.borrow().clone()?;

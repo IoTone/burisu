@@ -110,12 +110,18 @@ pub struct Object {
 }
 
 /// Sky + the one directional sun light it owns (FR-SCN-1, FR-SKY).
+/// A `preset` names the starting look; `params` holds explicit overrides when
+/// the user has tuned the sky in the Sky Lab. `None` means "follow the preset
+/// exactly" (also what old `.burysu` files deserialize to — the `#[serde
+/// (default)]` keeps them loading).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sky {
     pub preset: String,
     /// Sun direction, degrees.
     pub sun_azimuth: f32,
     pub sun_elevation: f32,
+    #[serde(default)]
+    pub params: Option<SkyParams>,
 }
 
 impl Default for Sky {
@@ -124,23 +130,41 @@ impl Default for Sky {
             preset: "clear-day".into(),
             sun_azimuth: 60.0,
             sun_elevation: 40.0,
+            params: None,
         }
     }
 }
 
-/// Colors + parameters a sky preset contributes to lighting. Shared by the
-/// preview pipeline and (later) the final tracer so they agree on light.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SkyPalette {
+/// Colors + parameters that shape the sky, fog, and clouds. Serializable so
+/// custom skies persist in the document; shared by the preview pipeline and
+/// (later) the final tracer so they agree on light.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SkyParams {
     pub horizon: [f32; 3],
     pub zenith: [f32; 3],
     pub sun_color: [f32; 3],
     pub sun_intensity: f32,
     pub fog_color: [f32; 3],
     pub fog_density: f32,
-    /// 0 = none, 1 = full overcast.
+    /// 0 = clear, 1 = full overcast.
     pub cloud_coverage: f32,
+    /// fBm feature size (higher = smaller, more frequent puffs).
+    #[serde(default = "default_cloud_scale")]
+    pub cloud_scale: f32,
+    /// Edge softness of the cloud coverage threshold.
+    #[serde(default = "default_cloud_softness")]
+    pub cloud_softness: f32,
 }
+
+fn default_cloud_scale() -> f32 {
+    1.0
+}
+fn default_cloud_softness() -> f32 {
+    0.25
+}
+
+/// Backwards-compatible alias — the palette *is* the params.
+pub type SkyPalette = SkyParams;
 
 impl Sky {
     pub const PRESETS: [&'static str; 4] = ["clear-day", "dusk", "night", "overcast"];
@@ -153,10 +177,30 @@ impl Sky {
         [el.cos() * az.sin(), el.sin(), el.cos() * az.cos()]
     }
 
-    pub fn palette(&self) -> SkyPalette {
-        match self.preset.as_str() {
-            "dusk" => SkyPalette {
+    /// The effective sky parameters: explicit overrides if set, else the
+    /// named preset's defaults.
+    pub fn effective(&self) -> SkyParams {
+        self.params
+            .unwrap_or_else(|| Self::preset_params(&self.preset))
+    }
+
+    /// Deprecated name kept for existing callers — same as `effective`.
+    pub fn palette(&self) -> SkyParams {
+        self.effective()
+    }
+
+    /// Whether the sky is following its preset (vs. custom-tuned).
+    pub fn is_linked(&self) -> bool {
+        self.params.is_none()
+    }
+
+    /// The preset's built-in parameters.
+    pub fn preset_params(name: &str) -> SkyParams {
+        match name {
+            "dusk" => SkyParams {
                 cloud_coverage: 0.35,
+                cloud_scale: 1.0,
+                cloud_softness: 0.25,
                 horizon: [0.92, 0.48, 0.25],
                 zenith: [0.18, 0.16, 0.34],
                 sun_color: [1.0, 0.55, 0.30],
@@ -164,8 +208,10 @@ impl Sky {
                 fog_color: [0.75, 0.46, 0.32],
                 fog_density: 0.30,
             },
-            "night" => SkyPalette {
+            "night" => SkyParams {
                 cloud_coverage: 0.15,
+                cloud_scale: 1.3,
+                cloud_softness: 0.3,
                 horizon: [0.08, 0.10, 0.16],
                 zenith: [0.01, 0.02, 0.05],
                 sun_color: [0.75, 0.80, 0.95], // moonlight
@@ -173,8 +219,10 @@ impl Sky {
                 fog_color: [0.05, 0.07, 0.11],
                 fog_density: 0.25,
             },
-            "overcast" => SkyPalette {
+            "overcast" => SkyParams {
                 cloud_coverage: 0.85,
+                cloud_scale: 0.8,
+                cloud_softness: 0.4,
                 horizon: [0.72, 0.74, 0.77],
                 zenith: [0.52, 0.55, 0.60],
                 sun_color: [0.9, 0.9, 0.92],
@@ -183,8 +231,10 @@ impl Sky {
                 fog_density: 0.45,
             },
             // "clear-day" and anything unknown.
-            _ => SkyPalette {
+            _ => SkyParams {
                 cloud_coverage: 0.28,
+                cloud_scale: 1.0,
+                cloud_softness: 0.25,
                 horizon: [0.74, 0.82, 0.90],
                 zenith: [0.25, 0.45, 0.72],
                 sun_color: [1.0, 0.98, 0.92],

@@ -232,11 +232,23 @@ mod tests {
                 })
                 .unwrap();
             }
+            // Half the cases carry custom sky params, exercising the
+            // Option<SkyParams> round-trip; the rest stay preset-linked.
+            let params = if case % 2 == 0 {
+                let mut p = crate::Sky::preset_params("dusk");
+                p.fog_density = rng.f32();
+                p.cloud_coverage = rng.f32();
+                p.cloud_scale = 0.5 + rng.f32();
+                Some(p)
+            } else {
+                None
+            };
             doc.dispatch(Command::SetSky {
                 sky: Sky {
                     preset: "dusk".into(),
                     sun_azimuth: rng.f32() * 360.0,
                     sun_elevation: rng.f32() * 90.0,
+                    params,
                 },
             })
             .unwrap();
