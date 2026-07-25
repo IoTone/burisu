@@ -95,8 +95,9 @@ snapshot size becomes a problem at 1024²+.
 - Notes: the engine (`burysu-wasm`) is now a pure command/event/query
   surface; the Svelte UI owns all DOM and speaks only that API. Node moved
   to nvm LTS for Vite. Deferred to their document fields / later: per-object
-  rotate/scale gizmo modes, custom material layer editing, sky
-  haze/fog/cloud per-parameter overrides, gizmo grid-snap presets.
+  rotate/scale gizmo modes, custom material layer editing, gizmo
+  grid-snap presets. Sky/fog/cloud parameters are now fully designable
+  (Sky Lab) and persist in the document.
 - Exit: UX validation round 1 (hallway test, UX §10); full flow 6.2 works.
   **This is a human-in-the-loop step** — the build is ready for it.
 

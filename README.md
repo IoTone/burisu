@@ -39,14 +39,18 @@ context-sensitive preset rail, live viewport, status bar.*
 | *Terrain Lab: generator stack + filters, viewport as live preview* | *After 3× hydraulic erosion — sediment fills the valleys* |
 
 ### Atmosphere
-- Analytic sky dome with four presets (clear-day, dusk, night, overcast),
-  a draggable **sun dome** widget, wind-scrolled 2D clouds, and distance fog.
+- Analytic sky dome with a draggable **sun dome** widget, wind-scrolled 2D
+  clouds, and distance fog. Four presets (clear-day, dusk, night, overcast)
+  are starting points — the **Sky Lab designs every parameter**: sun
+  brightness and color, horizon/zenith colors, fog color and density, and
+  cloud coverage/scale/softness. Custom skies detach from their preset and
+  save with the document.
 - **Shadow mapping**: terrain and objects cast and receive sun shadows.
 - One `set_sky` command relights the entire scene — sun, fog, sky, objects.
 
-| ![Dusk](docs/img/m3-dusk.jpg) | ![Sky Lab](docs/img/m4-sky-lab.jpg) |
+| ![Dusk](docs/img/m3-dusk.jpg) | ![Sky Lab](docs/img/m4-sky-design.jpg) |
 |---|---|
-| *Dusk preset* | *Sky Lab: drag the sun around the dome* |
+| *Dusk preset* | *Sky Lab: custom clouds, fog, and sky colors* |
 
 ### Materials
 - Four-layer procedural materials blended by altitude and slope windows;
