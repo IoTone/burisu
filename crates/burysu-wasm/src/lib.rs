@@ -564,6 +564,137 @@ pub fn burysu_muse(text: &str) -> String {
     card
 }
 
+/// A word for an object kind (REPL listings / echo).
+fn kind_word(kind: &ObjectKind) -> &'static str {
+    match kind {
+        ObjectKind::Terrain { .. } => "terrain",
+        ObjectKind::WaterPlane { .. } => "water",
+        ObjectKind::GroundPlane => "ground",
+        ObjectKind::Sphere => "sphere",
+        ObjectKind::Cube => "cube",
+        ObjectKind::Cylinder => "cylinder",
+        ObjectKind::Cone => "cone",
+        ObjectKind::Torus => "torus",
+        ObjectKind::PointLight { .. } => "light",
+        ObjectKind::Camera { .. } => "camera",
+    }
+}
+
+/// The REPL / control surface (docs/ASSISTANT.md §3): one line in — typed DSL,
+/// a natural-language phrase, or a control directive (`undo`, `list`,
+/// `select 3`, `move #3 to 1 0 2`, `remove 3`) — one structured JSON result
+/// out. This is the seam an external process drives the engine through.
+#[wasm_bindgen]
+pub fn burysu_repl(line: &str) -> String {
+    let (result, erosions) = APP.with(|slot| {
+        let Some(app) = slot.borrow().clone() else {
+            return (r#"{"ok":false,"error":"engine not running"}"#.to_string(), vec![]);
+        };
+        let mut app = app.borrow_mut();
+        let mut erosions: Vec<(ErosionKind, u32)> = Vec::new();
+        let value = match burysu_muse::repl_parse(line) {
+            burysu_muse::Repl::Undo => {
+                let ok = app.doc.undo().is_some();
+                if ok {
+                    app.after_change();
+                }
+                serde_json::json!({ "ok": ok, "kind": "undo", "echo": "undo" })
+            }
+            burysu_muse::Repl::Redo => {
+                let ok = app.doc.redo().is_some();
+                if ok {
+                    app.after_change();
+                }
+                serde_json::json!({ "ok": ok, "kind": "redo", "echo": "redo" })
+            }
+            burysu_muse::Repl::List => {
+                let objects: Vec<_> = app
+                    .doc
+                    .scene
+                    .objects
+                    .iter()
+                    .map(|o| {
+                        serde_json::json!({
+                            "id": o.id.0, "name": o.name, "kind": kind_word(&o.kind),
+                            "hidden": o.hidden, "locked": o.locked,
+                        })
+                    })
+                    .collect();
+                serde_json::json!({ "ok": true, "kind": "list", "echo": "list", "objects": objects })
+            }
+            burysu_muse::Repl::Help => {
+                serde_json::json!({ "ok": true, "kind": "help", "echo": "help", "text": burysu_muse::HELP })
+            }
+            burysu_muse::Repl::Select(id) => {
+                let target = id.map(ObjectId);
+                let exists = target.is_none_or(|i| app.doc.scene.get(i).is_some());
+                if exists {
+                    app.select(target);
+                    serde_json::json!({ "ok": true, "kind": "select", "echo": line.trim(), "selected": id })
+                } else {
+                    serde_json::json!({ "ok": false, "kind": "select", "error": format!("no object #{}", id.unwrap()) })
+                }
+            }
+            burysu_muse::Repl::Plan(text) => {
+                let plan = burysu_muse::plan(&text, &app.doc.scene);
+                let mut created = Vec::new();
+                let mut applied = 0usize;
+                for c in &plan.compiled.commands {
+                    if let Ok(events) = app.doc.dispatch(c.clone()) {
+                        applied += 1;
+                        for e in events {
+                            if let burysu_core::Event::ObjectAdded { id } = e {
+                                if let Some(o) = app.doc.scene.get(id) {
+                                    created.push(serde_json::json!({
+                                        "id": id.0, "name": o.name, "kind": kind_word(&o.kind),
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                }
+                erosions = plan
+                    .compiled
+                    .erosions
+                    .iter()
+                    .map(|(k, p)| {
+                        let kind = if k == "hydraulic" {
+                            ErosionKind::Hydraulic
+                        } else {
+                            ErosionKind::Thermal
+                        };
+                        (kind, *p)
+                    })
+                    .collect();
+                if applied > 0 {
+                    app.after_change();
+                }
+                serde_json::json!({
+                    "ok": plan.understood,
+                    "kind": "plan",
+                    "source": match plan.source { burysu_muse::Source::Dsl => "dsl", burysu_muse::Source::Nl => "nl" },
+                    "echo": plan.actions.iter().map(burysu_muse::Action::describe).collect::<Vec<_>>(),
+                    "understood": plan.understood,
+                    "created": created,
+                    "applied": applied,
+                    "notes": plan.compiled.notes,
+                })
+            }
+        };
+        (value.to_string(), erosions)
+    });
+    if !erosions.is_empty() {
+        APP.with(|slot| {
+            if let Some(app) = slot.borrow().clone() {
+                for (kind, passes) in erosions {
+                    erode_and_snapshot(&app, kind, passes);
+                }
+            }
+        });
+    }
+    result
+}
+
 /// Material preset layer definitions (for the Material Lab visualization).
 #[wasm_bindgen]
 pub fn burysu_material_layers(preset: &str) -> String {

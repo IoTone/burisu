@@ -70,11 +70,60 @@ pub fn plan(text: &str, scene: &Scene) -> Plan {
     }
 }
 
+/// A REPL line, classified. Control directives are handled by the host (they
+/// touch document history or selection, or just query); everything else is a
+/// [`plan`] over the current scene. This is the control language an external
+/// process drives the engine with — one line in, one structured result out.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Repl {
+    Undo,
+    Redo,
+    /// Enumerate the scene's objects.
+    List,
+    /// Print the command reference.
+    Help,
+    /// Select an object by id, or clear the selection (`None`).
+    Select(Option<u32>),
+    /// A compose/edit line to run through [`plan`] (typed DSL or NL).
+    Plan(String),
+}
+
+/// Classify a REPL line. Control directives (undo/redo/list/help/select) are
+/// matched first; anything else is a plan.
+pub fn repl_parse(line: &str) -> Repl {
+    let t = line.trim();
+    let mut words = t.split_whitespace();
+    let head = words.next().unwrap_or("").to_ascii_lowercase();
+    match head.as_str() {
+        "undo" => Repl::Undo,
+        "redo" => Repl::Redo,
+        "list" | "ls" | "objects" => Repl::List,
+        "help" | "commands" => Repl::Help,
+        "select" | "sel" => {
+            let arg = words.next().unwrap_or("");
+            if arg.is_empty() || arg.eq_ignore_ascii_case("none") {
+                Repl::Select(None)
+            } else {
+                Repl::Select(parse::parse_id(arg))
+            }
+        }
+        _ => Repl::Plan(t.to_string()),
+    }
+}
+
+/// The one-line command reference shown by `help`.
+pub const HELP: &str = "\
+compose:  terrain <style> [scale=..] [seed=..] · water [level=..] · sky <preset>
+          material <name> · erode [kind] [amount] · <shape> [xN] · clear
+objects:  list · select <id|none> · move <id> [to|by] x y z · remove <id>
+history:  undo · redo
+natural:  or just describe it — \"mountains and a lake\", \"a moonscape at dusk\"";
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::dsl::*;
-    use burysu_core::{Command, Document, ObjectKind};
+    use burysu_core::{Command, Document, ObjectKind, Transform};
 
     fn scene_with_default_terrain() -> Scene {
         // The app always boots with a terrain; mirror that for compile tests.
@@ -311,6 +360,66 @@ mod tests {
         assert_eq!(p.actions.len(), 3);
         // dunes SetKind, sky SetSky, two cube AddObjects.
         assert_eq!(p.compiled.commands.len(), 4);
+    }
+
+    #[test]
+    fn repl_classifies_directives_vs_plans() {
+        assert_eq!(repl_parse("undo"), Repl::Undo);
+        assert_eq!(repl_parse("  redo "), Repl::Redo);
+        assert_eq!(repl_parse("list"), Repl::List);
+        assert_eq!(repl_parse("select 3"), Repl::Select(Some(3)));
+        assert_eq!(repl_parse("select #7"), Repl::Select(Some(7)));
+        assert_eq!(repl_parse("select none"), Repl::Select(None));
+        assert_eq!(repl_parse("sel"), Repl::Select(None));
+        assert_eq!(repl_parse("mountains and a lake"), Repl::Plan("mountains and a lake".into()));
+        assert_eq!(repl_parse("terrain dunes"), Repl::Plan("terrain dunes".into()));
+    }
+
+    #[test]
+    fn manipulation_verbs_compile_to_commands() {
+        let mut scene = scene_with_default_terrain();
+        // Add a cube so we have a movable, removable object with a known id.
+        let id = {
+            let mut doc = Document::new(scene.clone());
+            let ev = doc
+                .dispatch(Command::AddObject {
+                    name: "cube".into(),
+                    kind: ObjectKind::Cube,
+                    transform: Transform::default(),
+                })
+                .unwrap();
+            scene = doc.scene;
+            match ev[0] {
+                burysu_core::Event::ObjectAdded { id } => id.0,
+                _ => unreachable!(),
+            }
+        };
+
+        let p = plan(&format!("move #{id} to 1 2 3"), &scene);
+        assert_eq!(
+            p.compiled.commands,
+            vec![Command::SetTransform {
+                id: burysu_core::ObjectId(id),
+                transform: Transform {
+                    translation: [1.0, 2.0, 3.0],
+                    ..Transform::default()
+                },
+            }]
+        );
+
+        let p = plan(&format!("move #{id} by 0.5 0 0"), &scene);
+        assert!(matches!(
+            p.compiled.commands[0],
+            Command::SetTransform { transform, .. } if transform.translation == [0.5, 0.0, 0.0]
+        ));
+
+        let p = plan(&format!("remove {id}"), &scene);
+        assert_eq!(p.compiled.commands, vec![Command::RemoveObject { id: burysu_core::ObjectId(id) }]);
+
+        // Referencing a missing object is a note, not a command.
+        let p = plan("remove 999", &scene);
+        assert!(p.compiled.commands.is_empty());
+        assert_eq!(p.compiled.notes.len(), 1);
     }
 
     #[test]

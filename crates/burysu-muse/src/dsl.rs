@@ -41,6 +41,18 @@ pub enum Action {
         #[serde(default)]
         amount: Amount,
     },
+    /// Remove one object by id (control verb, for scripted/external use).
+    Remove {
+        id: u32,
+    },
+    /// Move one object: absolute `to` or relative `by` (control verb).
+    Move {
+        id: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<[f32; 3]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<[f32; 3]>,
+    },
     /// Remove every object except the terrain.
     Clear,
     /// Recognized but not yet executable — camera paths arrive with the
@@ -189,6 +201,12 @@ impl Action {
             Action::Erode { kind, amount } => {
                 format!("Apply {} {} erosion", amount.word(), kind.word())
             }
+            Action::Remove { id } => format!("Remove #{id}"),
+            Action::Move { id, to, by } => match (to, by) {
+                (Some(t), _) => format!("Move #{id} to ({:.2}, {:.2}, {:.2})", t[0], t[1], t[2]),
+                (_, Some(b)) => format!("Move #{id} by ({:.2}, {:.2}, {:.2})", b[0], b[1], b[2]),
+                _ => format!("Move #{id}"),
+            },
             Action::Clear => "Clear the scene".into(),
             Action::Flyby { .. } => "Fly through the scene".into(),
         }

@@ -144,6 +144,30 @@ fn lower(action: &Action, scene: &Scene) -> Result<Lowered, String> {
             )],
         },
 
+        Action::Remove { id } => {
+            let oid = ObjectId(*id);
+            if scene.get(oid).is_none() {
+                return Err(format!("No object #{id} to remove."));
+            }
+            Lowered::cmds(vec![Command::RemoveObject { id: oid }])
+        }
+
+        Action::Move { id, to, by } => {
+            let oid = ObjectId(*id);
+            let obj = scene
+                .get(oid)
+                .ok_or_else(|| format!("No object #{id} to move."))?;
+            let mut transform = obj.transform;
+            if let Some(t) = to {
+                transform.translation = *t;
+            } else if let Some(b) = by {
+                for i in 0..3 {
+                    transform.translation[i] += b[i];
+                }
+            }
+            Lowered::cmds(vec![Command::SetTransform { id: oid, transform }])
+        }
+
         Action::Clear => {
             let keep = first_terrain(scene);
             let commands = scene

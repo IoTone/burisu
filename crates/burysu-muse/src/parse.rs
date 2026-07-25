@@ -63,6 +63,11 @@ pub fn parse_line(line: &str) -> Result<Option<Action>, ParseError> {
             material: word_enum(first_word(rest, "material name")?, material_from)?,
         },
         "erode" | "erosion" => parse_erode(rest)?,
+        "remove" | "delete" | "rm" => Action::Remove {
+            id: parse_id(first_word(rest, "object id")?)
+                .ok_or_else(|| err(usize::MAX, "expected an object id".into()))?,
+        },
+        "move" | "translate" => parse_move(rest)?,
         "clear" | "reset" => Action::Clear,
         "flyby" | "orbit" => parse_flyby(&head_l, rest)?,
         other => {
@@ -182,6 +187,49 @@ fn parse_flyby(head: &str, rest: &[(&str, usize)]) -> Result<Action, ParseError>
         }
     }
     Ok(Action::Flyby { kind, duration_s })
+}
+
+fn parse_move(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
+    let (id_tok, id_at) = *rest.first().ok_or_else(|| err(usize::MAX, "expected id".into()))?;
+    let id = parse_id(id_tok).ok_or_else(|| err(id_at, format!("bad object id `{id_tok}`")))?;
+    let mut rest = &rest[1..];
+    let mut relative = false;
+    if let Some((kw, _)) = rest.first() {
+        match kw.to_ascii_lowercase().as_str() {
+            "to" => rest = &rest[1..],
+            "by" => {
+                relative = true;
+                rest = &rest[1..];
+            }
+            _ => {}
+        }
+    }
+    let nums: Vec<f32> = rest
+        .iter()
+        .map(|(t, at)| t.parse().map_err(|_| err(*at, format!("bad number `{t}`"))))
+        .collect::<Result<_, _>>()?;
+    if nums.len() != 3 {
+        return Err(err(id_at, "move needs three numbers: x y z".into()));
+    }
+    let v = [nums[0], nums[1], nums[2]];
+    Ok(if relative {
+        Action::Move {
+            id,
+            to: None,
+            by: Some(v),
+        }
+    } else {
+        Action::Move {
+            id,
+            to: Some(v),
+            by: None,
+        }
+    })
+}
+
+/// Parse an object id, tolerating a leading `#`.
+pub(crate) fn parse_id(tok: &str) -> Option<u32> {
+    tok.trim_start_matches('#').parse().ok()
 }
 
 fn finish_object(shape: Shape, rest: &[(&str, usize)]) -> Result<Action, ParseError> {
