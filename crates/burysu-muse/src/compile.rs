@@ -67,20 +67,38 @@ fn lower(action: &Action, scene: &Scene) -> Result<Lowered, String> {
                 seed: seed.unwrap_or(0),
                 ..NoiseParams::default()
             };
-            let kind = ObjectKind::Terrain {
-                source: TerrainSource::Procedural(params),
-                size,
-                height_scale,
-                material: style_material(*style).to_string(),
-                erosion: None,
-                thermal_passes: 0,
-                hydraulic_passes: 0,
-            };
-            let mut commands = match first_terrain(scene) {
-                Some(id) => vec![Command::SetKind { id, kind }],
+            // A style owns the generator, the size and the palette. It does not
+            // own the erosion settings, so reshaping an existing terrain keeps
+            // them: `terrain mountains` after an hour in the Erosion panel must
+            // not throw that hour away. Same rule `Action::Material` follows.
+            let mut commands = match terrain_kind(scene) {
+                Some((id, mut kind)) => {
+                    if let ObjectKind::Terrain {
+                        source,
+                        size: sz,
+                        height_scale: hs,
+                        material,
+                        ..
+                    } = &mut kind
+                    {
+                        *source = TerrainSource::Procedural(params);
+                        *sz = size;
+                        *hs = height_scale;
+                        *material = style_material(*style).to_string();
+                    }
+                    vec![Command::SetKind { id, kind }]
+                }
                 None => vec![Command::AddObject {
                     name: "terrain".into(),
-                    kind,
+                    kind: ObjectKind::Terrain {
+                        source: TerrainSource::Procedural(params),
+                        size,
+                        height_scale,
+                        material: style_material(*style).to_string(),
+                        erosion: None,
+                        thermal_passes: 0,
+                        hydraulic_passes: 0,
+                    },
                     transform: Transform::default(),
                 }],
             };

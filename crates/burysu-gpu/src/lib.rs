@@ -28,7 +28,10 @@ const MATERIAL_TEXELS: u32 = 10;
 /// FSD §5 device-tier default (Pi keeps 1024²).
 const SHADOW_MAP_SIZE: u32 = 1024;
 const EXTENT: f32 = 2.0;
-const HEIGHT_SCALE: f32 = 0.55;
+/// Height scale to draw water and objects against when no terrain is visible.
+/// Shared with the picker rather than copied, so a click always lands where
+/// the pixel is (`pick_scene` falls back to the same constant).
+use burysu_core::scene::DEFAULT_TERRAIN_HEIGHT_SCALE as HEIGHT_SCALE;
 pub const DEFAULT_HM_SIZE: u32 = 256;
 
 // Matches terrain.wgsl `Params` — a single vec4. The mvp travels in a 4×1
@@ -817,6 +820,11 @@ impl Renderer {
             .iter()
             .find(|o| !o.hidden && matches!(o.kind, ObjectKind::Terrain { .. }));
         self.terrain_visible = terrain.is_some();
+        // Reset rather than retain: water level and object placement are
+        // expressed in terrain-height units, and the picker falls back to this
+        // same constant when no terrain is visible. Keeping the hidden
+        // terrain's scale would draw water at one height and pick it at another.
+        self.terrain_height_scale = HEIGHT_SCALE;
         if let Some(obj) = terrain {
             let ObjectKind::Terrain {
                 source,

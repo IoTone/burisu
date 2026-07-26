@@ -291,14 +291,18 @@ impl NoiseGen {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ridge map"),
             size: (size as u64 * size as u64) * 4,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            // COPY_DST so a filter with nothing to carve can clear it — see
+            // the zero-strength path in `erosion_filter`.
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
     }
 
-    /// The ridge map from the last filter run. Stale (and unread) when the
-    /// terrain has no erosion filter — the material's sediment opacity is zero
-    /// then, so nothing samples it.
+    /// The ridge map from the last filter run, or zeros if the last run had no
+    /// strength. Unread when the terrain has no erosion filter at all — the
+    /// material's sediment opacity is zero then, so nothing samples it.
     pub fn ridge_buf(&self) -> &wgpu::Buffer {
         &self.ridge_buf
     }
@@ -485,6 +489,15 @@ impl NoiseGen {
     ) {
         let p = params.sanitized();
         if p.strength <= 0.0 {
+            // No gullies means no ridge map. Returning without saying so would
+            // leave the previous run's ridges in the buffer, and the material
+            // would keep painting sediment down gullies that are no longer
+            // there — visible the moment the strength slider reaches zero.
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("erosion filter (off)"),
+            });
+            encoder.clear_buffer(&self.ridge_buf, 0, None);
+            queue.submit(Some(encoder.finish()));
             return;
         }
         queue.write_buffer(
