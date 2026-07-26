@@ -29,16 +29,18 @@ struct Norm {
 // 4×2: row 0 = camera view-proj columns, row 1 = sun (shadow) view-proj.
 @group(0) @binding(3) var mvp_tex: texture_2d<f32>;
 // Environment (fragment): texel 0 = sun_dir + intensity, 1 = fog rgb +
-// density, 4 = sun color. See sky.wgsl for the full layout.
+// density, 4 = sun color, 6 = sediment opacity. Renderer::write_environment
+// owns the full layout.
 @group(0) @binding(4) var env: texture_2d<f32>;
 // Sun-view depth (r32float color target, sampled with textureLoad — the
 // V3D-safe alternative to comparison samplers).
 @group(0) @binding(5) var shadow_map: texture_2d<f32>;
-// Material layers (material.rs): texel 2i = color, 2i+1 = [alt0, alt1, s0, s1].
+// Material layers (material.rs): texel 2i = color, 2i+1 = [alt0, alt1, s0, s1];
+// texel 8 = the sediment tone deposited in gully floors.
 @group(0) @binding(6) var material_tex: texture_2d<f32>;
 // Erosion ridge map: -1 in gully floors, +1 on ridge crests. Read per vertex
 // so the rasterizer interpolates it — a per-fragment textureLoad point-samples
-// one texel per quad, which turns drainage into hard-edged blocks wherever the
+// one texel per quad, which turns the sediment into hard-edged blocks where the
 // grid and the heightmap are the same resolution.
 @group(0) @binding(7) var ridge_map: texture_2d<f32>;
 
@@ -50,7 +52,36 @@ struct VsOut {
     @location(2) shadow: vec3<f32>,
     // Erosion ridge map at this vertex (-1 crease … +1 crest).
     @location(3) ridge: f32,
+    // Slope of the *landform* rather than of the surface — see MACRO_STEP.
+    @location(4) macro_slope: f32,
 };
+
+// Spacing, in grid vertices, of the four extra points the material's slope is
+// averaged over. The lighting normal stays a single one-step central
+// difference — it should see every gully wall. Layer selection must not: the
+// erosion filter's finest gullies are only a few texels across, so a slope
+// read at one point swings in and out of the grass/rock windows within a
+// single valley and scatters the material into random-looking patches.
+//
+// Note this averages five slope *magnitudes* rather than differencing over a
+// wider stencil. Both steady the number, but a wider difference also shrinks
+// it — it measures the hillside's average tilt, in which opposing gully walls
+// cancel — and the layer windows are calibrated against real steepness.
+// Averaging the magnitudes keeps the scale and only drops the variance.
+const MACRO_STEP: i32 = 3;
+
+// Height gradient at a grid vertex, in world units per world unit.
+fn grad_at(x: i32, z: i32, hs: f32, step: f32) -> vec2<f32> {
+    return vec2<f32>(
+        (height_at(x + 1, z) - height_at(x - 1, z)) * hs / (2.0 * step),
+        (height_at(x, z + 1) - height_at(x, z - 1)) * hs / (2.0 * step),
+    );
+}
+
+// Slope in the same [0,1] units the material windows use: 1 − normal.y.
+fn slope_of(g: vec2<f32>) -> f32 {
+    return 1.0 - normalize(vec3<f32>(-g.x, 1.0, -g.y)).y;
+}
 
 fn mat_row(row: i32) -> mat4x4<f32> {
     return mat4x4<f32>(
@@ -84,16 +115,23 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
     let fz = (f32(z) / f32(n - 1u) - 0.5) * extent;
 
     let step = extent / f32(n - 1u);
-    let dx = (height_at(x + 1, z) - height_at(x - 1, z)) * hs / (2.0 * step);
-    let dz = (height_at(x, z + 1) - height_at(x, z - 1)) * hs / (2.0 * step);
+    let g = grad_at(x, z, hs, step);
 
     var out: VsOut;
     let world = vec4<f32>(fx, h * hs, fz, 1.0);
     out.pos = mat_row(0) * world;
     let sc = mat_row(1) * world;
     out.shadow = vec3<f32>(sc.xy * vec2<f32>(0.5, -0.5) + 0.5, sc.z);
-    out.normal = normalize(vec3<f32>(-dx, 1.0, -dz));
+    out.normal = normalize(vec3<f32>(-g.x, 1.0, -g.y));
     out.height = h;
+
+    let m = MACRO_STEP;
+    out.macro_slope = (slope_of(g)
+        + slope_of(grad_at(x + m, z, hs, step))
+        + slope_of(grad_at(x - m, z, hs, step))
+        + slope_of(grad_at(x, z + m, hs, step))
+        + slope_of(grad_at(x, z - m, hs, step))) * 0.2;
+
     // Same grid-vertex → heightmap-texel mapping as `height_at`.
     let hm = i32(norm.v.z);
     let gn = i32(n);
@@ -153,7 +191,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let sun_color = textureLoad(env, vec2<i32>(4, 0), 0).rgb;
     let normal = normalize(in.normal);
     let ndl = max(dot(normal, normalize(sun.xyz)), 0.0);
-    let slope = 1.0 - normal.y;
+    // Layer selection reads the landform slope, not the surface slope.
+    let slope = in.macro_slope;
 
     // Four-layer procedural material: blend by altitude/slope windows.
     var acc = vec3<f32>(0.0);
@@ -171,21 +210,25 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     var albedo = acc / wsum;
 
-    // Dendritic drainage: the erosion filter's ridge map says how deep in a
-    // gully floor this fragment sits. Real drainage lines read as pale
-    // streaks — sediment and debris, not the water itself — so we bleach the
-    // material rather than tint it, which keeps every preset working.
-    let drainage = textureLoad(env, vec2<i32>(5, 0), 0).r;
-    if (drainage > 0.0) {
-        // A narrow band around the crease floor, so this draws lines rather
-        // than washing whole valleys out.
-        let streak = smoothstep(-0.5, -0.95, in.ridge) * drainage;
-        // Desaturate towards the material's own brightness and lift a little:
-        // sediment and debris, not water. Relative rather than absolute, so a
-        // light material (snow, sand) can't blow out to flat white.
-        let luma = dot(albedo, vec3<f32>(0.299, 0.587, 0.114));
-        let pale = mix(albedo, vec3<f32>(luma), 0.7) * 1.12 + 0.05;
-        albedo = mix(albedo, min(pale, vec3<f32>(1.0)), streak);
+    // Sediment: the erosion filter's ridge map says how deep into a gully
+    // floor this fragment sits, and gravity says debris comes to rest where
+    // the ground has flattened out. Their product is where alluvium lies, and
+    // it is painted in the preset's own sediment tone (material texel 8), so
+    // the deposits read as material rather than as a bleach — which is what a
+    // bright preset like arctic would otherwise blow out to.
+    let sediment_opacity = textureLoad(env, vec2<i32>(6, 0), 0).r;
+    if (sediment_opacity > 0.0) {
+        // Ascending edges only: `smoothstep` with edge0 > edge1 is undefined
+        // in WGSL — several drivers return a flat 0 — so descending ramps are
+        // written as 1 - smoothstep rather than by swapping the edges.
+        let in_crease = 1.0 - smoothstep(-0.62, -0.06, in.ridge);
+        // Steepness thins the deposit rather than forbidding it: a gully wall
+        // still shows scree, it just doesn't hold a bed of it. A hard gate
+        // reads as "no erosion at all" on rugged terrain, where almost
+        // nothing is flat.
+        let settles = 1.0 - 0.65 * smoothstep(0.35, 0.80, slope);
+        let sediment = textureLoad(material_tex, vec2<i32>(8, 0), 0).rgb;
+        albedo = mix(albedo, sediment, in_crease * settles * sediment_opacity);
     }
 
     let ambient = 0.25;

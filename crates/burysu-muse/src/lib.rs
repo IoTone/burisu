@@ -138,6 +138,8 @@ mod tests {
                 height_scale: 0.55,
                 material: "verdant".into(),
                 erosion: None,
+                thermal_passes: 0,
+                hydraulic_passes: 0,
             },
             transform: Default::default(),
         })

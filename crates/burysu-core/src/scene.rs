@@ -60,6 +60,15 @@ pub enum ObjectKind {
         /// documents written before the filter existed deserialize to.
         #[serde(default)]
         erosion: Option<ErosionFilter>,
+        /// Simulated-erosion passes, likewise non-destructive: the renderer
+        /// re-runs them over a freshly generated base whenever they change,
+        /// so these are *amounts* you can dial down again, not a tally of how
+        /// many times a button was pressed. Applied after the filter, thermal
+        /// before hydraulic — talus relaxation first, then transport.
+        #[serde(default)]
+        thermal_passes: u32,
+        #[serde(default)]
+        hydraulic_passes: u32,
     },
     WaterPlane {
         /// Water level in normalized [0,1] terrain-height units.

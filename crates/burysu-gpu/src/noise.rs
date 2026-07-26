@@ -301,7 +301,7 @@ impl NoiseGen {
     }
 
     /// The ridge map from the last filter run. Stale (and unread) when the
-    /// terrain has no erosion filter — the material's drainage weight is zero
+    /// terrain has no erosion filter — the material's sediment opacity is zero
     /// then, so nothing samples it.
     pub fn ridge_buf(&self) -> &wgpu::Buffer {
         &self.ridge_buf

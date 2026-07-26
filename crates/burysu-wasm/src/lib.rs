@@ -16,7 +16,7 @@ use burysu_core::{
     io, Command, Document, ErosionKind, Heightmap, NoiseKind, NoiseParams, ObjectId, ObjectKind,
     Query, Sky, TerrainPick, TerrainSource, Transform,
 };
-use burysu_gpu::{OrbitCamera, Renderer};
+use burysu_gpu::{OrbitCamera, Renderer, MAX_SIM_PASSES};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
@@ -278,6 +278,8 @@ fn default_terrain() -> Command {
             height_scale: 0.55,
             material: String::new(),
             erosion: None,
+            thermal_passes: 0,
+            hydraulic_passes: 0,
         },
         transform: Transform::default(),
     }
@@ -472,6 +474,8 @@ pub fn burysu_import_heightmap(bytes: &[u8]) -> Result<(), JsValue> {
                 // Baked into the pixels now — leaving the filter on would
                 // erode the already-eroded heights a second time.
                 erosion: None,
+                thermal_passes: 0,
+                hydraulic_passes: 0,
             },
         });
         Ok(())
@@ -497,52 +501,54 @@ pub fn burysu_export_heightmap() {
     });
 }
 
-/// Run erosion on the GPU and snapshot the result into the document as an
-/// undoable SetKind (shared by the t/h shortcuts and `burysu_erode`).
-fn erode_and_snapshot(a: &SharedApp, kind: ErosionKind, passes: u32) {
+/// Add simulated-erosion passes to the terrain — shared by the t/h shortcuts,
+/// `burysu_erode`, and the `erode <kind> <amount>` DSL line.
+///
+/// The passes live in the document and the renderer re-runs them over a
+/// freshly generated base, so this is an ordinary undoable `SetKind` on a
+/// couple of integers: no heightmap PNG in the undo stack, and the Terrain
+/// Lab's sliders can dial the same numbers *down* again. `add` is signed so
+/// the keys and the DSL can keep meaning "erode some more" while the sliders
+/// set an absolute amount.
+fn erode_by(a: &SharedApp, kind: ErosionKind, add: i64) {
     let mut app = a.borrow_mut();
-    app.renderer.erode(kind, passes);
-    let Some((id, size, height_scale, material, fut)) = app.snapshot_terrain() else {
+    let Some((id, terrain)) = app.first_terrain() else {
         return;
     };
-    drop(app);
-    let a2 = a.clone();
-    spawn_local(async move {
-        match fut.await.and_then(|hm| hm.to_png16()) {
-            Ok(png) => {
-                let mut app = a2.borrow_mut();
-                // Dispatch the snapshot directly (bypassing commit's echo): the
-                // imported-heightmap SetKind isn't re-derivable, so instead we
-                // record a faithful `erode <kind> <amount>` line that replays.
-                let result = app.doc.dispatch(Command::SetKind {
-                    id,
-                    kind: ObjectKind::Terrain {
-                        source: TerrainSource::ImportedPng {
-                            base64: io::base64_encode(&png),
-                        },
-                        size,
-                        height_scale,
-                        material,
-                        erosion: None,
-                    },
-                });
-                match result {
-                    Ok(_) => {
-                        app.record([format!(
-                            "erode {} {}",
-                            erosion_word(kind),
-                            amount_word(passes)
-                        )]);
-                        app.after_change();
-                    }
-                    Err(e) => app.notify(Some(&e.to_string())),
-                }
-            }
-            Err(e) => a2
-                .borrow()
-                .notify(Some(&format!("erosion snapshot failed: {e}"))),
-        }
-    });
+    let ObjectKind::Terrain {
+        source,
+        size,
+        height_scale,
+        material,
+        erosion,
+        thermal_passes,
+        hydraulic_passes,
+    } = terrain
+    else {
+        unreachable!()
+    };
+    let bump = |n: u32| (n as i64 + add).clamp(0, MAX_SIM_PASSES as i64) as u32;
+    let (thermal, hydraulic) = match kind {
+        ErosionKind::Thermal => (bump(*thermal_passes), *hydraulic_passes),
+        ErosionKind::Hydraulic => (*thermal_passes, bump(*hydraulic_passes)),
+    };
+    let kind_out = ObjectKind::Terrain {
+        source: source.clone(),
+        size: *size,
+        height_scale: *height_scale,
+        material: material.clone(),
+        erosion: *erosion,
+        thermal_passes: thermal,
+        hydraulic_passes: hydraulic,
+    };
+    app.dispatch(Command::SetKind { id, kind: kind_out });
+    if add > 0 {
+        app.record([format!(
+            "erode {} {}",
+            erosion_word(kind),
+            amount_word(add as u32)
+        )]);
+    }
 }
 
 /// Erosion kind → DSL word.
@@ -581,7 +587,7 @@ pub fn burysu_erode(kind: &str) {
     };
     APP.with(|slot| {
         if let Some(app) = slot.borrow().clone() {
-            erode_and_snapshot(&app, kind, 40);
+            erode_by(&app, kind, 40);
         }
     });
 }
@@ -636,7 +642,7 @@ pub fn burysu_muse(text: &str) -> String {
         APP.with(|slot| {
             if let Some(app) = slot.borrow().clone() {
                 for (kind, passes) in erosions {
-                    erode_and_snapshot(&app, kind, passes);
+                    erode_by(&app, kind, passes as i64);
                 }
             }
         });
@@ -769,7 +775,7 @@ pub fn burysu_repl(line: &str) -> String {
         APP.with(|slot| {
             if let Some(app) = slot.borrow().clone() {
                 for (kind, passes) in erosions {
-                    erode_and_snapshot(&app, kind, passes);
+                    erode_by(&app, kind, passes as i64);
                 }
             }
         });
@@ -1151,6 +1157,8 @@ fn attach_input(
                                     height_scale,
                                     material,
                                     erosion: None,
+                                    thermal_passes: 0,
+                                    hydraulic_passes: 0,
                                 },
                             });
                         }
@@ -1201,6 +1209,8 @@ fn attach_input(
                     height_scale,
                     material,
                     erosion,
+                    thermal_passes,
+                    hydraulic_passes,
                 } = kind
                 else {
                     unreachable!()
@@ -1220,6 +1230,8 @@ fn attach_input(
                         height_scale: *height_scale,
                         material: new_material,
                         erosion: *erosion,
+                        thermal_passes: *thermal_passes,
+                        hydraulic_passes: *hydraulic_passes,
                     },
                 })
             };
@@ -1302,7 +1314,7 @@ fn attach_input(
                     ErosionKind::Hydraulic
                 };
                 drop(app);
-                erode_and_snapshot(&a, kind, 40);
+                erode_by(&a, kind, 40);
                 return;
             }
             "d" => {

@@ -196,6 +196,8 @@ mod tests {
                 height_scale: rng.f32(),
                 material: String::new(),
                 erosion: None,
+                thermal_passes: 0,
+                hydraulic_passes: 0,
             },
             1 => ObjectKind::WaterPlane { level: rng.f32() },
             2 => ObjectKind::GroundPlane,

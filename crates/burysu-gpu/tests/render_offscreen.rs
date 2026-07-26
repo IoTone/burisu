@@ -78,6 +78,8 @@ fn scene_mirror_renders_objects() {
             height_scale: 0.55,
             material: String::new(),
             erosion: None,
+            thermal_passes: 0,
+            hydraulic_passes: 0,
         },
         0.0,
     );
@@ -108,4 +110,85 @@ fn scene_mirror_renders_objects() {
     renderer.sync_scene(&doc.scene).unwrap();
     let hidden = pollster::block_on(renderer.render_offscreen(&camera, 0.0, false)).unwrap();
     assert_ne!(hidden, with_objects);
+}
+
+/// The sediment overlay and the simulated-erosion amounts are both driven
+/// from the document through channels that are easy to break silently: the
+/// sediment opacity rides in the environment texture, which a per-frame write
+/// also touches (it did overwrite it once — see `write_environment`), and the
+/// passes are re-derived rather than accumulated. Both are invisible to the
+/// CPU-side unit tests, so they are pinned here, in rendered pixels.
+#[test]
+fn sediment_and_erosion_amounts_reach_the_frame() {
+    use burysu_core::{
+        Command, Document, ErosionFilter, NoiseParams, ObjectKind, TerrainSource, Transform,
+    };
+
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let Some(mut renderer) =
+        pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
+    else {
+        eprintln!("render_offscreen: no GPU adapter available, skipping");
+        return;
+    };
+    let camera = OrbitCamera::default();
+
+    let mut doc = Document::default();
+    let terrain = |sediment: f32, thermal: u32, hydraulic: u32| ObjectKind::Terrain {
+        source: TerrainSource::Procedural(NoiseParams::default()),
+        size: 128,
+        height_scale: 0.55,
+        material: String::new(),
+        erosion: Some(ErosionFilter {
+            sediment,
+            ..ErosionFilter::default()
+        }),
+        thermal_passes: thermal,
+        hydraulic_passes: hydraulic,
+    };
+    doc.dispatch(Command::AddObject {
+        name: "terrain".into(),
+        kind: terrain(0.0, 0, 0),
+        transform: Transform::default(),
+    })
+    .unwrap();
+    let id = doc.scene.objects[0].id;
+    let render = |renderer: &mut Renderer, doc: &Document| {
+        renderer.sync_scene(&doc.scene).unwrap();
+        pollster::block_on(renderer.render_offscreen(&camera, 0.0, false)).unwrap()
+    };
+    let plain = render(&mut renderer, &doc);
+
+    // Sediment at full opacity must be visible, not just stored.
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: terrain(1.0, 0, 0),
+    })
+    .unwrap();
+    let sedimented = render(&mut renderer, &doc);
+    assert_ne!(
+        sedimented, plain,
+        "sediment opacity changed no pixels — it is not reaching the material"
+    );
+
+    // Passes are an amount: dialling them up and back down returns the same
+    // terrain, rather than compounding on the eroded result.
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: terrain(0.0, 40, 20),
+    })
+    .unwrap();
+    let eroded = render(&mut renderer, &doc);
+    assert_ne!(eroded, plain, "simulated erosion passes changed no pixels");
+
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: terrain(0.0, 0, 0),
+    })
+    .unwrap();
+    assert_eq!(
+        render(&mut renderer, &doc),
+        plain,
+        "returning the passes to zero did not restore the terrain"
+    );
 }

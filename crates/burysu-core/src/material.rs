@@ -45,3 +45,22 @@ pub fn material_layers(name: &str) -> [MaterialLayer; 4] {
         ],
     }
 }
+
+/// The tone of the debris the erosion filter deposits in gully floors — a
+/// fifth, *placed* layer rather than a windowed one: the ridge map says where
+/// water has run, so the material paints those lines with the preset's own
+/// sediment instead of whatever the altitude/slope windows happened to pick.
+///
+/// What matters is that it *contrasts* with the slope it lies on, not which
+/// direction the contrast runs. Usually the deposit is the paler thing —
+/// sorted, dry, fine-grained rock flour against vegetated or shadowed ground.
+/// On volcanic terrain it inverts: the slope is already pale ash, and the
+/// drainage lines are where the ash has been scoured back to wet basalt.
+pub fn material_sediment(name: &str) -> [f32; 3] {
+    match name {
+        "desert" => [0.80, 0.70, 0.53],   // pale wash silt
+        "volcanic" => [0.29, 0.27, 0.26], // ash scoured back to dark basalt
+        "arctic" => [0.63, 0.67, 0.71],   // moraine / rock flour
+        _ => [0.56, 0.52, 0.45],          // alluvium over the verdant palette
+    }
+}

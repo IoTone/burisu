@@ -79,11 +79,11 @@ pub struct ErosionFilter {
     /// read it at. Small values follow every local bump and break the streaks
     /// up; larger ones follow the mountain and let a gully run its whole face.
     pub flow_reach: f32,
-    /// Strength of the drainage shading the material draws along the gully
-    /// floors — the bright streaks of sediment and debris that make a
-    /// mountainside read as eroded even where the geometry is subtle.
-    /// 0 turns it off; the ridge map is still computed either way.
-    pub drainage: f32,
+    /// Opacity of the sediment the material deposits along the gully floors
+    /// — the pale alluvium that makes a mountainside read as eroded even
+    /// where the geometry is subtle. 0 turns it off; the ridge map that
+    /// places it is computed either way, since the height path needs it.
+    pub sediment: f32,
     /// How firmly gullies hold the base terrain's downhill direction, as a
     /// multiple of one gully's own steepness. The input slope's real magnitude
     /// is discarded — only its direction is used — because an un-eroded peak
@@ -107,7 +107,7 @@ impl Default for ErosionFilter {
             crease_rounding: 0.0,
             slope_onset: 0.25,
             flow_reach: 3.0,
-            drainage: 0.5,
+            sediment: 0.55,
             assumed_slope: 1.5,
         }
     }
@@ -131,7 +131,7 @@ impl ErosionFilter {
             crease_rounding: f(self.crease_rounding, 0.0, 1.0),
             slope_onset: f(self.slope_onset, 0.05, 8.0),
             flow_reach: f(self.flow_reach, 0.1, 8.0),
-            drainage: f(self.drainage, 0.0, 1.0),
+            sediment: f(self.sediment, 0.0, 1.0),
             assumed_slope: f(self.assumed_slope, 0.05, 4.0),
         }
     }
@@ -163,7 +163,7 @@ const OCTAVE_ONSET: f32 = 1.25;
 /// Rounding applied to the *input* height function's peaks and valleys,
 /// relative to the gully rounding.
 const INPUT_ROUNDING: f32 = 0.1;
-/// The ridge map uses sharper onsets than the height mask so drainage lines
+/// The ridge map uses sharper onsets than the height mask so sediment lines
 /// come out thin.
 const RIDGE_INPUT_ONSET: f32 = 2.24;
 const RIDGE_OCTAVE_ONSET: f32 = 1.5;
@@ -175,7 +175,7 @@ const MIN_TEXELS_PER_GULLY: f32 = 4.0;
 const EPS: f32 = 1e-6;
 
 /// One filter sample: the height offset to add, and the ridge map (−1 in
-/// creases, +1 on ridges) that drainage shading reads.
+/// creases, +1 on ridges) that the material's sediment layer reads.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FilterSample {
     pub height: f32,
@@ -216,7 +216,7 @@ pub fn sample(
     // weighting, so it stays a crisp picture of where the water goes. Unlike
     // the height's fade target it starts at zero rather than at the altitude:
     // seeded from altitude, a wide flat basin reads as one enormous crease and
-    // drainage shading floods the whole thing. Starting at zero means ground
+    // the sediment layer floods the whole thing. Starting at zero means ground
     // the recursion never opened on stays neutral, and only actual gully
     // structure registers.
     let mut ridge_mask = ease_out(slope * p.slope_onset * RIDGE_INPUT_ONSET);
@@ -483,7 +483,7 @@ pub fn apply(data: &mut [f32], size: u32, params: &ErosionFilter, seed: u32) {
 }
 
 /// Ridge map for the whole grid: −1 in creases, +1 on ridges. Kept separate so
-/// the height path pays nothing when nothing wants drainage shading.
+/// the height path pays nothing when nothing wants sediment.
 pub fn ridge_map(data: &[f32], size: u32, params: &ErosionFilter, seed: u32) -> Vec<f32> {
     let mut p = params.sanitized();
     p.octaves = effective_octaves(size, &p);
@@ -670,7 +670,7 @@ mod tests {
             crease_rounding: 9.0,
             slope_onset: 0.0,
             flow_reach: 0.0,
-            drainage: -3.0,
+            sediment: -3.0,
             assumed_slope: 0.0,
         }
         .sanitized();

@@ -13,7 +13,7 @@ pub mod terrain;
 
 pub use command::{Command, CommandError, Document, Event};
 pub use erosion::ErosionFilter;
-pub use material::{material_layers, MaterialLayer, MATERIAL_PRESETS};
+pub use material::{material_layers, material_sediment, MaterialLayer, MATERIAL_PRESETS};
 pub use pick::{pick_scene, PickHit, Ray, TerrainPick};
 pub use query::{Query, QueryResult};
 pub use scene::{Object, ObjectId, ObjectKind, Scene, Sky, SkyParams, TerrainSource, Transform};

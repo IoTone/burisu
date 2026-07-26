@@ -97,12 +97,19 @@ non-modal escape: Esc always cancels, changes preview live before Apply.
 - Brushes: raise / lower / smooth / flatten / noise; size & strength; applied on
   the 2D canvas with instant 3D update.
 - Erosion filter block: on/off, strength, gully size, octaves, detail spread,
-  gully weight, drainage, plus a collapsed *shaping* group (rounding, flow
-  reach, slope onset, flow persistence, lacunarity, gain). Non-destructive, so
-  every control is an ordinary undoable edit. Credits the technique inline —
+  gully weight, sediment opacity, plus a collapsed *shaping* group (rounding,
+  flow reach, slope onset, flow persistence, lacunarity, gain).
+  Non-destructive, so every control is an ordinary undoable edit. Credits the
+  technique inline —
   [Fast and Gorgeous Erosion Filter](https://blog.runevision.com/2026/03/fast-and-gorgeous-erosion-filter.html).
-- Filters row: thermal erosion, hydraulic erosion, posterize/terrace, invert —
-  each opens a small parameter popover with live preview and Apply.
+- Simulated erosion block: thermal and hydraulic **amounts** — a slider and a
+  number stepper per kind, both bound to the same document field. Deliberately
+  not a "run it again" button: an amount can be taken back down, a button press
+  can only ever add. The renderer re-derives the terrain from the generator
+  each time, so the slider is reversible and undo is a two-integer patch rather
+  than an embedded heightmap.
+- Filters row: posterize/terrace, invert — each opens a small parameter
+  popover with live preview and Apply.
 - Import/export heightmap PNG buttons.
 
 ### 5.2 Sky Lab

@@ -147,7 +147,17 @@ the `burysu-core/src/erosion.rs` header.
   grid rather than differentiate an analytic function: `flow_reach` (the
   scale the input slope is read at) and `effective_octaves` (drops octaves
   that fall under Nyquist for the map size).
-- Ridge map output drives drainage streaks in the terrain material.
+- Ridge map output places sediment in the gully floors: each material preset
+  carries its own alluvium tone (`material_sediment`), deposited where the
+  crease is deep and the landform has flattened, at a user-set opacity.
+- Material layer selection reads a slope averaged over five points rather than
+  one. Gullies are a few texels wide, so a single-point slope crosses the
+  grass/rock/snow windows within one valley and scatters the material into
+  random patches; the lighting normal is still the one-step difference.
+- Simulated erosion (thermal, hydraulic) became non-destructive the same way:
+  `ObjectKind::Terrain::{thermal_passes, hydraulic_passes}` are amounts the
+  renderer re-runs over a fresh base, so the Lab shows sliders instead of
+  apply-again buttons and undo no longer carries a heightmap PNG.
 
 ### M5 — Final renderer
 - Progressive tracer: heightfield ray-march + analytic primitives, shadows,

@@ -42,7 +42,7 @@ struct FilterParams {
 @group(0) @binding(1) var<storage, read> f_src: array<f32>;
 @group(0) @binding(2) var<storage, read_write> f_dst: array<f32>;
 // Ridge map: -1 in creases, +1 on ridges. Read by the terrain material to
-// draw drainage down the gullies.
+// place sediment along the gully floors.
 @group(0) @binding(3) var<storage, read_write> f_ridge: array<f32>;
 
 // Fixed shaping constants — see the Rust reference for what each one buys.

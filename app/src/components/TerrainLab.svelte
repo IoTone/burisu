@@ -2,7 +2,10 @@
   // Terrain Lab (UX §5.1): generator stack + filters. The main viewport is
   // the live preview; sliders dispatch debounced set_kind commands.
   import { snapshot, editTerrain, exportHeightmap, importHeightmapFile } from '../engine.js';
-  import { burysu_erode, burysu_erosion_defaults } from '../../pkg/burysu.js';
+  import { burysu_erosion_defaults } from '../../pkg/burysu.js';
+
+  // Matches burysu_gpu::MAX_SIM_PASSES — the engine clamps to it either way.
+  const MAX_PASSES = 240;
 
   // The engine owns the defaults so the two can't drift (see
   // burysu_erosion_defaults / ErosionFilter::default).
@@ -70,6 +73,14 @@
       k.erosion = k.erosion ? null : { ...EROSION_DEFAULTS };
     });
   }
+  // --- Simulated erosion. Also non-destructive: the passes live in the
+  // document and the renderer re-runs them over a freshly generated base, so
+  // these are amounts you can take back down, not a count of button presses.
+  function editPasses(field, value) {
+    const n = Math.max(0, Math.min(MAX_PASSES, Math.round(+value) || 0));
+    editMeta((k) => (k[field] = n));
+  }
+
   function onImportFile(e) {
     const f = e.target.files?.[0];
     if (f) importHeightmapFile(f);
@@ -155,9 +166,9 @@
         <input type="range" min="0" max="1" step="0.01" value={erosion.gully_weight}
           oninput={(e) => editErosion((q) => (q.gully_weight = +e.target.value))} />
       </label>
-      <label>drainage <b>{erosion.drainage.toFixed(2)}</b>
-        <input type="range" min="0" max="1" step="0.01" value={erosion.drainage}
-          oninput={(e) => editErosion((q) => (q.drainage = +e.target.value))} />
+      <label>sediment <b>{erosion.sediment.toFixed(2)}</b>
+        <input type="range" min="0" max="1" step="0.01" value={erosion.sediment}
+          oninput={(e) => editErosion((q) => (q.sediment = +e.target.value))} />
       </label>
       <details>
         <summary>shaping</summary>
@@ -192,7 +203,7 @@
       </details>
       <p class="muted small">
         Gullies read best over a smooth base — try 3–4 generator octaves.
-        Drainage draws pale sediment streaks down the gully floors.
+        Sediment paints the material's own alluvium down the gully floors.
       </p>
       <p class="muted small">
         Technique: <a
@@ -206,11 +217,27 @@
   </section>
 
   <section>
-    <h3>Filters</h3>
-    <div class="chips">
-      <button onclick={() => burysu_erode('thermal')}>thermal erode</button>
-      <button onclick={() => burysu_erode('hydraulic')}>hydraulic erode</button>
-    </div>
+    <h3>Simulated erosion</h3>
+    <label>thermal <b>{terrain.thermal_passes}</b>
+      <div class="amount">
+        <input type="range" min="0" max={MAX_PASSES} step="5" value={terrain.thermal_passes}
+          oninput={(e) => editPasses('thermal_passes', e.target.value)} />
+        <input type="number" min="0" max={MAX_PASSES} step="5" value={terrain.thermal_passes}
+          oninput={(e) => editPasses('thermal_passes', e.target.value)} />
+      </div>
+    </label>
+    <label>hydraulic <b>{terrain.hydraulic_passes}</b>
+      <div class="amount">
+        <input type="range" min="0" max={MAX_PASSES} step="5" value={terrain.hydraulic_passes}
+          oninput={(e) => editPasses('hydraulic_passes', e.target.value)} />
+        <input type="number" min="0" max={MAX_PASSES} step="5" value={terrain.hydraulic_passes}
+          oninput={(e) => editPasses('hydraulic_passes', e.target.value)} />
+      </div>
+    </label>
+    <p class="muted small">
+      Talus relaxation then transport, in passes — an amount, not a tally: both
+      re-run over a fresh base, so dialling back down restores the terrain.
+    </p>
     <p class="muted small">Brush directly in the viewport: shift+click raises, ctrl+click carves.</p>
   </section>
 
@@ -236,6 +263,18 @@
   label { display: block; margin-bottom: 10px; color: var(--muted); font-size: 12px; }
   label b { color: var(--ink); font-variant-numeric: tabular-nums; }
   input[type='range'] { width: 100%; accent-color: var(--accent); }
+  .amount { display: flex; align-items: center; gap: 8px; }
+  .amount input[type='number'] {
+    width: 62px;
+    flex: none;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    color: var(--ink);
+    padding: 3px 4px;
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+  }
   .muted { color: var(--muted); }
   .small { font-size: 11px; }
   .filebtn {

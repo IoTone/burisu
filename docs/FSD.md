@@ -101,11 +101,14 @@ Requirements are numbered `FR-<area>-<n>`. "Shall" = required for v1.0.
   multifractal, billow, and diamond-square, each with seed, octaves, lacunarity,
   gain, and amplitude parameters.
 - **FR-TER-3** The system shall provide GPU-based erosion filters: thermal and
-  hydraulic, with iteration count and strength parameters, previewable before apply.
+  hydraulic, with iteration count and strength parameters, previewable before
+  apply. The iteration counts shall live in the document as *amounts* and be
+  re-derived from the generator, so they can be lowered as well as raised.
 - **FR-TER-3a** The system shall provide a non-simulated **erosion filter** that
   adds branching gullies and ridges in a single compute pass over any heightmap,
   with its parameters held in the document and re-applied after every regenerate
-  (non-destructive). It shall also emit a ridge map for drainage shading.
+  (non-destructive). It shall also emit a ridge map that places sediment in the
+  gully floors, at an opacity the user controls.
   Technique: Rune Skovbo Johansen, *Fast and Gorgeous Erosion Filter* (2026),
   after Clay John's *Eroded Terrain Noise* and Felix Westin's fork —
   <https://blog.runevision.com/2026/03/fast-and-gorgeous-erosion-filter.html>. Implemented from the published description; see
