@@ -242,6 +242,21 @@ pub const TALUS_REFERENCE_SIZE: f32 = 256.0;
 ///
 /// Scaling by the reference size converts it to a true slope while leaving
 /// 256² — where every existing value was tuned — exactly as it was.
+///
+/// **Deliberately not scaled by `height_scale`.** A real talus angle is an
+/// angle in world space, so physically it would also divide by how tall the
+/// terrain has been made. It does not, because `height_scale` is a *display*
+/// exaggeration applied in the vertex shader — the heightmap itself never
+/// changes with it — and coupling erosion to it would turn a vertical-scale
+/// slider into something that reshapes the terrain. The threshold is a
+/// property of the heightmap, and the height slider stays a view control.
+///
+/// For reference, at the default `height_scale` of 0.55 this constant implies
+/// a repose angle of about 23°, which is shallower than measured scree
+/// (Carson 1977 puts it near 35°, tapering toward 25–30° at the toe). That is
+/// an art-direction choice, not an oversight: raising it makes the thermal
+/// slider move much less material per pass, and every existing look was tuned
+/// against this value.
 pub fn talus_for(size: u32) -> f32 {
     EROSION_TALUS * TALUS_REFERENCE_SIZE / size.max(1) as f32
 }

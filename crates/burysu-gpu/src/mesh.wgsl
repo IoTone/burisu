@@ -75,6 +75,30 @@ fn shadow_factor(sc: vec3<f32>) -> f32 {
     return sum / 4.0;
 }
 
+// The sRGB transfer function, applied only when the target will not do it in
+// hardware. `getPreferredCanvasFormat` never returns an sRGB format, and an
+// sRGB *view* of a non-sRGB surface needs `core-features-and-limits`, which
+// compatibility mode — the Pi, our release gate — does not have. So the
+// shader does it. Piecewise, matching burysu_core::color::linear_to_srgb;
+// `pow(x, 1.0/2.2)` is a different curve.
+//
+// `max` on the base because `pow` is computed as `exp2(y * log2(x))` and
+// `log2(0)` is negative infinity, which the Finite Math Assumption turns into
+// an indeterminate value.
+fn encode_srgb(c: vec3<f32>) -> vec3<f32> {
+  let lo = c * 12.92;
+  let hi = 1.055 * pow(max(c, vec3<f32>(1e-8)), vec3<f32>(1.0 / 2.4)) - 0.055;
+  return select(hi, lo, c <= vec3<f32>(0.0031308));
+}
+
+// env texel 7 is 1 when the target does not gamma-encode on write.
+fn present(color: vec3<f32>, encode: f32) -> vec3<f32> {
+  if (encode > 0.5) {
+    return encode_srgb(color);
+  }
+  return color;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let sun = textureLoad(env, vec2<i32>(0, 0), 0);
@@ -87,5 +111,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let lit = in.tint.rgb * sun_color * sun.w * (ambient + (1.0 - ambient) * ndl * shadow_factor(in.shadow));
     let dist = 1.0 / in.pos.w;
     let f = 1.0 - exp(-pow(dist * fog.a * 0.55, 2.0));
-    return vec4<f32>(mix(lit, fog.rgb, f), in.tint.a);
+    let encode = textureLoad(env, vec2<i32>(7, 0), 0).r;
+    return vec4<f32>(present(mix(lit, fog.rgb, f), encode), in.tint.a);
 }

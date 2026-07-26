@@ -191,17 +191,18 @@ impl Renderer {
         let (target, format) = match surface {
             Some(surface) => {
                 let caps = surface.get_capabilities(&adapter);
-                let (format, view_formats) = present_format(caps.formats[0]);
+                // Whatever the platform offers, unreinterpreted. In a browser
+                // this is never sRGB, so `shader_must_encode` will be true and
+                // the fragment stages apply the transfer function themselves.
+                let format = caps.formats[0];
                 let config = wgpu::SurfaceConfiguration {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    // Configure with the format the surface offers, but render
-                    // through the sRGB view chosen above.
-                    format: caps.formats[0],
+                    format,
                     width,
                     height,
                     present_mode: wgpu::PresentMode::Fifo,
                     alpha_mode: wgpu::CompositeAlphaMode::Opaque,
-                    view_formats,
+                    view_formats: vec![],
                     desired_maximum_frame_latency: 2,
                 };
                 surface.configure(&device, &config);
@@ -1270,7 +1271,7 @@ impl Renderer {
     /// | 4     | sun color rgb                             | on sky change |
     /// | 5     | time + cloud coverage / scale / softness  | **every frame** |
     /// | 6     | erosion sediment opacity                  | on scene sync |
-    /// | 7     | spare                                     | — |
+    /// | 7     | 1 if the shaders must gamma-encode        | on scene sync |
     ///
     /// Texel 5 is rewritten by `write_frame_uniforms` on every frame, so
     /// anything else parked there is overwritten within a frame of being set.
@@ -1301,7 +1302,18 @@ impl Renderer {
             // fragment stage is allowed to bind (see terrain.wgsl's layout
             // rules), and the two are written from the same sync.
             [self.sediment, 0.0, 0.0, 0.0],
-            [0.0; 4],
+            // Whether the fragment stages must gamma-encode — see
+            // `shader_must_encode`. Uniform across every draw in the frame.
+            [
+                if shader_must_encode(self.color_format) {
+                    1.0
+                } else {
+                    0.0
+                },
+                0.0,
+                0.0,
+                0.0,
+            ],
         ];
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -1431,10 +1443,14 @@ impl Renderer {
                 view,
                 resolve_target: None,
                 ops: wgpu::Operations {
+                    // Clear values live in the attachment's own space, so an
+                    // sRGB target encodes this on write — it must be linear,
+                    // like everything else the pipeline emits. This is the
+                    // sRGB sky-blue it was authored as, converted once.
                     load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.53,
-                        g: 0.65,
-                        b: 0.78,
+                        r: 0.2462,
+                        g: 0.3813,
+                        b: 0.5647,
                         a: 1.0,
                     }),
                     store: wgpu::StoreOp::Store,
@@ -1505,13 +1521,9 @@ impl Renderer {
         };
         self.write_frame_uniforms(camera, t);
         let frame = surface.get_current_texture()?;
-        // Not the default view: the surface is configured with the format the
-        // platform offers, which in a browser is never sRGB, and we render
-        // through an sRGB view of it. See `present_format`.
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.color_format),
-            ..Default::default()
-        });
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
@@ -1637,32 +1649,28 @@ fn write_matrix_row(queue: &wgpu::Queue, tex: &wgpu::Texture, row: u32, mat: &Ma
 /// translation). Alpha < 1 routes the draw through the blending pipeline.
 /// Viewport color per object kind (placement geometry lives in
 /// burysu-core `ObjectKind::placement` so picking always matches pixels).
-/// The colour format to render through, and the view formats the surface must
-/// be configured to allow.
+/// Whether the shaders must gamma-encode their own output for this target.
 ///
-/// **Every render target in this engine is sRGB, and it has to be**, because
-/// the shaders write linear light and something must gamma-encode it. The
-/// offscreen path simply picks `Rgba8UnormSrgb`. A surface cannot: WebGPU
-/// canvases are only ever offered as *non*-sRGB formats — wgpu's WebGPU
-/// backend advertises exactly `[Rgba8Unorm, Bgra8Unorm, Rgba16Float]` — so the
-/// surface is configured with what it offers and rendered through an sRGB view
-/// of the same memory.
+/// The pipeline works in linear light, so something has to apply the sRGB
+/// transfer function before the image is displayed. An `-srgb` format does it
+/// in hardware on write, which is what the offscreen path gets by picking
+/// `Rgba8UnormSrgb` outright.
 ///
-/// Get this wrong and nothing fails; the picture is simply a gamma out, in
-/// whichever direction the mismatch runs. It is invisible to every test we
-/// have, because the tests and the Pi both go through the offscreen and
-/// readback paths, and only a desktop browser compositing natively takes this
-/// one.
-pub fn present_format(
-    offered: wgpu::TextureFormat,
-) -> (wgpu::TextureFormat, Vec<wgpu::TextureFormat>) {
-    let srgb = offered.add_srgb_suffix();
-    if srgb == offered {
-        // Already sRGB, or a float format that needs no encoding.
-        (offered, vec![])
-    } else {
-        (srgb, vec![srgb])
-    }
+/// A surface cannot have that. `getPreferredCanvasFormat` is specified to
+/// return only `rgba8unorm` or `bgra8unorm` — there is no sRGB canvas format
+/// in WebGPU at all — and the obvious workaround, configuring an sRGB *view*
+/// of the same memory through `viewFormats`, is gated: the spec allows a view
+/// whose format differs only in sRGB-ness **only when the device has
+/// `core-features-and-limits`**, and compatibility mode is defined as having
+/// no features at all. So on the Pi, the adapter that gates our releases, an
+/// sRGB view fails validation — while passing on every core device we develop
+/// against. That is the B5 shape again: correct where we look, broken where
+/// we ship.
+///
+/// So the shader encodes instead, when and only when the target will not.
+/// One branch on a value that is uniform across the whole draw.
+pub fn shader_must_encode(target: wgpu::TextureFormat) -> bool {
+    !target.is_srgb()
 }
 
 /// Object tint, converted to the linear light the mesh shader works in.

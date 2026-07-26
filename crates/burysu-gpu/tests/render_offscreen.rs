@@ -333,44 +333,44 @@ fn hidden_terrain_does_not_move_the_water() {
     );
 }
 
-/// The engine has two presentation paths and they must agree on colour space.
-/// The offscreen path picks `Rgba8UnormSrgb` outright; a surface cannot,
-/// because WebGPU only ever offers non-sRGB canvas formats, so it is
-/// configured with what it is given and rendered through an sRGB view.
+/// The pipeline works in linear light, so the sRGB transfer function must be
+/// applied exactly once before display — never zero times, never twice.
+/// Whether the hardware does it depends on the target format, and the engine
+/// has two presentation paths with different ones.
 ///
-/// Nothing fails when this is wrong — the picture is simply a gamma out, in
-/// whichever direction the mismatch runs — and no test we own can see it,
-/// because the tests, the readback presentation path and the Pi all go
-/// through the offscreen side. Pinning the format choice is the closest a
-/// native test can get to the browser path that actually took the hit.
+/// Nothing fails when this is wrong; the picture is simply a gamma out, in
+/// whichever direction the mismatch runs. And no test we own can see it,
+/// because the tests, the readback presentation path and the Pi all render
+/// offscreen, while the path that regressed is a desktop browser compositing
+/// natively. Pinning the decision is the closest a native test gets to it.
 #[test]
-fn every_presentation_path_renders_through_an_srgb_target() {
+fn every_presentation_path_gamma_encodes_exactly_once() {
     use wgpu::TextureFormat as F;
 
-    // The formats wgpu's WebGPU backend advertises for a canvas. None is sRGB;
-    // each must be rendered through an sRGB view of itself.
+    // The formats wgpu's WebGPU backend advertises for a canvas. None is sRGB
+    // — `getPreferredCanvasFormat` is specified never to return one — so on
+    // every browser path the shaders must encode.
+    //
+    // Note what this test deliberately does *not* assert: that we take an sRGB
+    // view of the surface. That reads like the obvious fix and it validates on
+    // every core device, but a view differing only in sRGB-ness requires
+    // `core-features-and-limits`, and compatibility mode is defined as having
+    // no features — so it fails on the Pi and nowhere we develop.
     for offered in [F::Rgba8Unorm, F::Bgra8Unorm] {
-        let (render, view_formats) = burysu_gpu::present_format(offered);
         assert!(
-            render.is_srgb(),
-            "{offered:?} would render through {render:?}, which does not gamma-encode"
-        );
-        assert!(
-            view_formats.contains(&render),
-            "{offered:?}: the surface must be configured to allow the {render:?} view"
+            burysu_gpu::shader_must_encode(offered),
+            "{offered:?} does not gamma-encode on write, so the shader has to"
         );
     }
-
-    // A format that already encodes, or that needs no encoding, is left alone
-    // and costs no view-format entry.
-    for offered in [F::Rgba8UnormSrgb, F::Bgra8UnormSrgb, F::Rgba16Float] {
-        let (render, view_formats) = burysu_gpu::present_format(offered);
-        assert_eq!(render, offered);
-        assert!(view_formats.is_empty(), "{offered:?} needed no sRGB view");
+    for offered in [F::Rgba8UnormSrgb, F::Bgra8UnormSrgb] {
+        assert!(
+            !burysu_gpu::shader_must_encode(offered),
+            "{offered:?} encodes in hardware; encoding again would double it"
+        );
     }
 
     // And the offscreen path, which is what every other test in this file
-    // renders through, agrees.
+    // renders through, encodes in hardware.
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let Some(renderer) =
         pollster::block_on(async { Renderer::new_offscreen(&instance, 32, 32).await.ok() })
@@ -379,4 +379,5 @@ fn every_presentation_path_renders_through_an_srgb_target() {
         return;
     };
     assert!(renderer.color_format().is_srgb());
+    assert!(!burysu_gpu::shader_must_encode(renderer.color_format()));
 }

@@ -102,12 +102,19 @@ fn lower(action: &Action, scene: &Scene) -> Result<Lowered, String> {
                     transform: Transform::default(),
                 }],
             };
-            // A style may carry an atmosphere (moonscape → night); a later
-            // explicit Sky action still wins by dispatch order.
+            // A style may carry an atmosphere (moonscape → night) — but only
+            // as a default. A sky the user has customised is theirs: detaching
+            // it as a side effect of a *terrain* line would throw away Sky Lab
+            // work they never asked to change, the same way rebuilding the
+            // terrain kind used to throw away their erosion settings. An
+            // explicit `sky <preset>` still detaches, because that is what
+            // asking for a preset means.
             if let Some(preset) = style_sky(*style) {
-                commands.push(Command::SetSky {
-                    sky: sky_with_preset(scene, preset),
-                });
+                if scene.sky.is_linked() {
+                    commands.push(Command::SetSky {
+                        sky: sky_with_preset(scene, preset),
+                    });
+                }
             }
             Lowered::cmds(commands)
         }
