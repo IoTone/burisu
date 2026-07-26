@@ -145,7 +145,7 @@ fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
 }
 
 /// Deterministic lattice hash -> [0, 1]. (Wang/PCG-style integer mix.)
-fn lattice(x: i32, y: i32, seed: u32) -> f32 {
+pub(crate) fn lattice(x: i32, y: i32, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x8da6b343)
         ^ (y as u32).wrapping_mul(0xd8163841)
         ^ seed.wrapping_mul(0xcb1ab31f);

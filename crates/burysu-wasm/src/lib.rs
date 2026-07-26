@@ -277,6 +277,7 @@ fn default_terrain() -> Command {
             size: burysu_gpu::DEFAULT_HM_SIZE,
             height_scale: 0.55,
             material: String::new(),
+            erosion: None,
         },
         transform: Transform::default(),
     }
@@ -468,6 +469,9 @@ pub fn burysu_import_heightmap(bytes: &[u8]) -> Result<(), JsValue> {
                 size,
                 height_scale,
                 material,
+                // Baked into the pixels now — leaving the filter on would
+                // erode the already-eroded heights a second time.
+                erosion: None,
             },
         });
         Ok(())
@@ -519,6 +523,7 @@ fn erode_and_snapshot(a: &SharedApp, kind: ErosionKind, passes: u32) {
                         size,
                         height_scale,
                         material,
+                        erosion: None,
                     },
                 });
                 match result {
@@ -557,6 +562,13 @@ fn amount_word(passes: u32) -> &'static str {
     } else {
         "heavy"
     }
+}
+
+/// The erosion filter's default parameters as JSON — the UI's "on" state, so
+/// engine and shell can't drift apart on what a fresh filter looks like.
+#[wasm_bindgen]
+pub fn burysu_erosion_defaults() -> String {
+    serde_json::to_string(&burysu_core::ErosionFilter::default()).unwrap_or_default()
 }
 
 /// Run 40 erosion passes ("thermal" or "hydraulic") — same as the t/h keys.
@@ -1138,6 +1150,7 @@ fn attach_input(
                                     size,
                                     height_scale,
                                     material,
+                                    erosion: None,
                                 },
                             });
                         }
@@ -1187,6 +1200,7 @@ fn attach_input(
                     size,
                     height_scale,
                     material,
+                    erosion,
                 } = kind
                 else {
                     unreachable!()
@@ -1205,6 +1219,7 @@ fn attach_input(
                         size: new_size,
                         height_scale: *height_scale,
                         material: new_material,
+                        erosion: *erosion,
                     },
                 })
             };

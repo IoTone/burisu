@@ -77,6 +77,7 @@ fn scene_mirror_renders_objects() {
             size: 128,
             height_scale: 0.55,
             material: String::new(),
+            erosion: None,
         },
         0.0,
     );

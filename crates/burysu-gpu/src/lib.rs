@@ -12,7 +12,9 @@ pub use noise::NoiseGen;
 
 use std::collections::HashMap;
 
-use burysu_core::{ErosionKind, Heightmap, NoiseParams, ObjectKind, Scene, Sky, TerrainSource};
+use burysu_core::{
+    ErosionFilter, ErosionKind, Heightmap, NoiseParams, ObjectKind, Scene, Sky, TerrainSource,
+};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use mesh::{MeshData, MeshKind};
 
@@ -97,7 +99,7 @@ pub struct Renderer {
     meshes: HashMap<MeshKind, GpuMesh>,
     object_draws: Vec<ObjectDraw>,
     /// (source, size) of the currently mirrored terrain, to skip regens.
-    terrain_cache: Option<(TerrainSource, u32)>,
+    terrain_cache: Option<(TerrainSource, u32, Option<ErosionFilter>)>,
     terrain_visible: bool,
     terrain_height_scale: f32,
     selected: Option<burysu_core::ObjectId>,
@@ -798,22 +800,33 @@ impl Renderer {
                 size,
                 height_scale,
                 material,
+                erosion,
             } = &obj.kind
             else {
                 unreachable!()
             };
             self.write_material(material);
             self.terrain_height_scale = *height_scale;
-            let cache_key = (source.clone(), *size);
+            let cache_key = (source.clone(), *size, *erosion);
             if self.terrain_cache.as_ref() != Some(&cache_key) {
-                match source {
-                    TerrainSource::Procedural(params) => self.regenerate(params, *size),
+                // The filter is non-destructive: it re-runs over a freshly
+                // generated base every time either half of the key changes,
+                // so dragging an erosion slider never compounds.
+                let seed = match source {
+                    TerrainSource::Procedural(params) => {
+                        self.regenerate(params, *size);
+                        params.seed
+                    }
                     TerrainSource::ImportedPng { base64 } => {
                         let bytes = burysu_core::io::base64_decode(base64)
                             .ok_or_else(|| "invalid base64 heightmap".to_string())?;
                         let hm = Heightmap::from_png(&bytes)?;
                         self.import_heightmap(&hm)?;
+                        0
                     }
+                };
+                if let Some(filter) = erosion {
+                    self.apply_erosion_filter(filter, seed);
                 }
                 self.terrain_cache = Some(cache_key);
             }
@@ -961,6 +974,16 @@ impl Renderer {
             .upload(&self.device, &self.queue, bytemuck::cast_slice(&hm.data));
         self.sync_to_texture();
         Ok(())
+    }
+
+    /// Lay the erosion filter over the current heights and refresh the render
+    /// texture. Unlike `erode`, this is *not* an edit the user snapshots — it
+    /// is re-applied from the document's parameters after every regenerate,
+    /// so undo is just the ordinary `SetKind` that changed them.
+    pub fn apply_erosion_filter(&mut self, filter: &ErosionFilter, seed: u32) {
+        self.noise
+            .erosion_filter(&self.device, &self.queue, filter, seed);
+        self.sync_to_texture();
     }
 
     /// Run erosion on the GPU heights and refresh the render texture.

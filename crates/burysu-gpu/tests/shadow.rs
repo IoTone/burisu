@@ -24,6 +24,7 @@ fn out_of_frame_occluder_casts_visible_shadow() {
             size: 128,
             height_scale: 0.55,
             material: String::new(),
+            erosion: None,
         },
         transform: Transform::default(),
     })

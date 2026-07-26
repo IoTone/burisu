@@ -3,6 +3,7 @@
 //! platforms (same seed ⇒ same terrain, FSD §7).
 
 pub mod command;
+pub mod erosion;
 pub mod io;
 pub mod material;
 pub mod pick;
@@ -11,6 +12,7 @@ pub mod scene;
 pub mod terrain;
 
 pub use command::{Command, CommandError, Document, Event};
+pub use erosion::ErosionFilter;
 pub use material::{material_layers, MaterialLayer, MATERIAL_PRESETS};
 pub use pick::{pick_scene, PickHit, Ray, TerrainPick};
 pub use query::{Query, QueryResult};

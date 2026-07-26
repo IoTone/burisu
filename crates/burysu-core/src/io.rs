@@ -195,6 +195,7 @@ mod tests {
                 size: 64 << (rng.next() % 4),
                 height_scale: rng.f32(),
                 material: String::new(),
+                erosion: None,
             },
             1 => ObjectKind::WaterPlane { level: rng.f32() },
             2 => ObjectKind::GroundPlane,

@@ -72,6 +72,7 @@ fn lower(action: &Action, scene: &Scene) -> Result<Lowered, String> {
                 size,
                 height_scale,
                 material: style_material(*style).to_string(),
+                erosion: None,
             };
             let mut commands = match first_terrain(scene) {
                 Some(id) => vec![Command::SetKind { id, kind }],

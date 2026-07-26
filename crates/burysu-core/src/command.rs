@@ -366,6 +366,7 @@ mod tests {
             size: 256,
             height_scale: 0.55,
             material: String::new(),
+            erosion: None,
         }
     }
 
