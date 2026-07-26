@@ -426,7 +426,11 @@ fn normalize_or(v: [f32; 2], fallback: [f32; 2]) -> [f32; 2] {
 /// and tiny scales stay sane. Shared with the GPU kernel so both sample the
 /// same slope.
 pub fn stencil_radius(size: u32, params: &ErosionFilter) -> u32 {
-    ((params.scale * FLOW_REACH * 0.5 * size as f32).round() as u32).clamp(1, (size / 4).max(1))
+    // The ceiling is size/2 rather than size/4 so that it only guards against
+    // a stencil wider than the map. At size/4 it bound at `scale` 0.167 —
+    // a third of the way along the gully-size slider — after which the flow
+    // stencil silently stopped widening with the gullies it was measuring for.
+    ((params.scale * FLOW_REACH * 0.5 * size as f32).round() as u32).clamp(1, (size / 2).max(1))
 }
 
 /// How many octaves this map can actually resolve — every one whose stripes

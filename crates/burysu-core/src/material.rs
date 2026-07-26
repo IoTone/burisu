@@ -20,20 +20,20 @@ pub fn material_layers(name: &str) -> [MaterialLayer; 4] {
     match name {
         "desert" => [
             l([0.76, 0.64, 0.42], [0.0, 0.55], [0.0, 0.30]), // sand
-            l([0.62, 0.38, 0.24], [0.25, 1.0], [0.15, 0.75]), // red rock
+            l([0.62, 0.38, 0.24], [0.0, 1.0], [0.15, 0.75]), // red rock
             l([0.38, 0.28, 0.22], [0.0, 1.0], [0.55, 1.0]),  // dark cliff
             l([0.55, 0.52, 0.35], [0.45, 1.0], [0.0, 0.25]), // dry brush tops
         ],
         "volcanic" => [
             l([0.16, 0.14, 0.14], [0.0, 0.6], [0.0, 0.4]), // basalt
-            l([0.42, 0.40, 0.40], [0.3, 1.0], [0.0, 0.5]), // ash
+            l([0.42, 0.40, 0.40], [0.0, 1.0], [0.0, 0.5]), // ash
             l([0.55, 0.18, 0.08], [0.0, 1.0], [0.5, 1.0]), // scorched cliff
             l([0.28, 0.24, 0.22], [0.55, 1.0], [0.0, 0.3]), // cinder tops
         ],
         "arctic" => [
             l([0.90, 0.92, 0.95], [0.0, 1.0], [0.0, 0.35]), // snow
             l([0.70, 0.80, 0.88], [0.0, 0.45], [0.1, 0.6]), // ice
-            l([0.45, 0.47, 0.52], [0.0, 1.0], [0.5, 1.0]),  // exposed rock
+            l([0.45, 0.47, 0.52], [0.0, 1.0], [0.32, 1.0]), // exposed rock
             l([0.97, 0.97, 1.0], [0.6, 1.0], [0.0, 0.3]),   // deep snow
         ],
         // "verdant" and anything unknown — the classic look.
@@ -62,5 +62,59 @@ pub fn material_sediment(name: &str) -> [f32; 3] {
         "volcanic" => [0.29, 0.27, 0.26], // ash scoured back to dark basalt
         "arctic" => [0.63, 0.67, 0.71],   // moraine / rock flour
         _ => [0.56, 0.52, 0.45],          // alluvium over the verdant palette
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The blend the terrain fragment shader performs, mirrored so the test
+    /// asks the same question the renderer does (`terrain.wgsl` `fs_main`).
+    fn weight(l: &MaterialLayer, alt: f32, slope: f32) -> f32 {
+        fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+            let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        }
+        let wa = smoothstep(l.alt[0] - 0.08, l.alt[0] + 0.08, alt)
+            * (1.0 - smoothstep(l.alt[1] - 0.08, l.alt[1] + 0.08, alt));
+        let ws = smoothstep(l.slope[0] - 0.06, l.slope[0] + 0.06, slope)
+            * (1.0 - smoothstep(l.slope[1] - 0.06, l.slope[1] + 0.06, slope));
+        wa * ws
+    }
+
+    /// Every (altitude, slope) a fragment can land on must be claimed by some
+    /// layer. Where none of the four windows covers it, the shader's `+ 1e-4`
+    /// floor makes all four weights equal and the albedo becomes the
+    /// *unweighted mean of the whole palette* — a grey that belongs to no
+    /// layer. It shows up as blotches on exactly the ground that falls in the
+    /// gap, and it is invisible in the preset table: you have to sweep the
+    /// square to see it.
+    #[test]
+    fn every_preset_covers_the_whole_altitude_slope_square() {
+        for preset in MATERIAL_PRESETS {
+            let layers = material_layers(preset);
+            let mut worst = (f32::MAX, 0.0f32, 0.0f32);
+            for ai in 0..=50 {
+                for si in 0..=50 {
+                    let (alt, slope) = (ai as f32 / 50.0, si as f32 / 50.0);
+                    let best = layers
+                        .iter()
+                        .map(|l| weight(l, alt, slope))
+                        .fold(0.0f32, f32::max);
+                    if best < worst.0 {
+                        worst = (best, alt, slope);
+                    }
+                }
+            }
+            assert!(
+                worst.0 >= 0.05,
+                "{preset}: nothing covers altitude {:.2} / slope {:.2} \
+                 (best layer weight {:.4}) — that ground renders as palette grey",
+                worst.1,
+                worst.2,
+                worst.0
+            );
+        }
     }
 }

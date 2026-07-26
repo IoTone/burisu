@@ -15,5 +15,7 @@ fn lattice(x: i32, y: i32, seed: u32) -> f32 {
   h ^= h >> 15u;
   h *= 0x846ca68bu;
   h ^= h >> 16u;
-  return f32(h & 0x00ffffffu) / f32(0x01000000u);
+  // Reciprocal multiply, not division: 2^-24 is exactly representable, and
+  // WGSL only guarantees division to 2.5 ULP. See the Rust twin.
+  return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
 }

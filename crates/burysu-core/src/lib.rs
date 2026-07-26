@@ -2,6 +2,7 @@
 //! everything here must be testable natively and deterministic across
 //! platforms (same seed ⇒ same terrain, FSD §7).
 
+pub mod color;
 pub mod command;
 pub mod erosion;
 pub mod io;
@@ -11,6 +12,7 @@ pub mod query;
 pub mod scene;
 pub mod terrain;
 
+pub use color::{linear_to_srgb, srgb_to_linear};
 pub use command::{Command, CommandError, Document, Event};
 pub use erosion::ErosionFilter;
 pub use material::{material_layers, material_sediment, MaterialLayer, MATERIAL_PRESETS};

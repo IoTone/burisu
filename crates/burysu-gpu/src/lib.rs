@@ -12,6 +12,7 @@ pub use noise::NoiseGen;
 
 use std::collections::HashMap;
 
+use burysu_core::srgb_to_linear;
 use burysu_core::{
     ErosionFilter, ErosionKind, Heightmap, NoiseParams, ObjectKind, Scene, Sky, TerrainSource,
 };
@@ -1215,10 +1216,13 @@ impl Renderer {
         let layers = burysu_core::material_layers(preset);
         let mut texels = [[0.0f32; 4]; MATERIAL_TEXELS as usize];
         for (i, l) in layers.iter().enumerate() {
-            texels[i * 2] = [l.color[0], l.color[1], l.color[2], 0.0];
+            // Palettes are written in sRGB; the shaders work in linear light.
+            // See burysu_core::color for why this is the only place it changes.
+            let c = srgb_to_linear(l.color);
+            texels[i * 2] = [c[0], c[1], c[2], 0.0];
             texels[i * 2 + 1] = [l.alt[0], l.alt[1], l.slope[0], l.slope[1]];
         }
-        let s = burysu_core::material_sediment(preset);
+        let s = srgb_to_linear(burysu_core::material_sediment(preset));
         texels[8] = [s[0], s[1], s[2], 0.0];
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -1260,6 +1264,12 @@ impl Renderer {
     /// anything else parked there is overwritten within a frame of being set.
     fn write_environment(&mut self, sky: &Sky) {
         let p = sky.palette();
+        // Colours cross into linear here; intensities and densities are
+        // already linear quantities and must not.
+        let horizon = srgb_to_linear(p.horizon);
+        let zenith = srgb_to_linear(p.zenith);
+        let sun_color = srgb_to_linear(p.sun_color);
+        let fog_color = srgb_to_linear(p.fog_color);
         let sun = sky.sun_direction();
         self.sun_dir = Vec3::from(sun).normalize_or(Vec3::Y);
         self.cloud_coverage = p.cloud_coverage;
@@ -1267,15 +1277,10 @@ impl Renderer {
         self.cloud_softness = p.cloud_softness;
         let texels: [[f32; 4]; 8] = [
             [sun[0], sun[1], sun[2], p.sun_intensity],
-            [
-                p.fog_color[0],
-                p.fog_color[1],
-                p.fog_color[2],
-                p.fog_density,
-            ],
-            [p.horizon[0], p.horizon[1], p.horizon[2], 0.0],
-            [p.zenith[0], p.zenith[1], p.zenith[2], 0.0],
-            [p.sun_color[0], p.sun_color[1], p.sun_color[2], 0.0],
+            [fog_color[0], fog_color[1], fog_color[2], p.fog_density],
+            [horizon[0], horizon[1], horizon[2], 0.0],
+            [zenith[0], zenith[1], zenith[2], 0.0],
+            [sun_color[0], sun_color[1], sun_color[2], 0.0],
             // Texel 5 belongs to the per-frame write; whatever goes here is
             // replaced before the first draw.
             [0.0; 4],
@@ -1616,7 +1621,15 @@ fn write_matrix_row(queue: &wgpu::Queue, tex: &wgpu::Texture, row: u32, mat: &Ma
 /// translation). Alpha < 1 routes the draw through the blending pipeline.
 /// Viewport color per object kind (placement geometry lives in
 /// burysu-core `ObjectKind::placement` so picking always matches pixels).
+/// Object tint, converted to the linear light the mesh shader works in.
+/// The literals stay sRGB so they read as the colours they name.
 fn object_color(kind: &ObjectKind) -> [f32; 4] {
+    let c = object_color_srgb(kind);
+    let l = srgb_to_linear([c[0], c[1], c[2]]);
+    [l[0], l[1], l[2], c[3]]
+}
+
+fn object_color_srgb(kind: &ObjectKind) -> [f32; 4] {
     match kind {
         ObjectKind::Terrain { .. } => unreachable!("terrain has its own pipeline"),
         ObjectKind::WaterPlane { .. } => [0.25, 0.45, 0.65, 0.55],
