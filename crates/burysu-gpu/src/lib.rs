@@ -89,6 +89,9 @@ pub struct Renderer {
     wire_index_buf: wgpu::Buffer,
     wire_index_count: u32,
     hm_texture: wgpu::Texture,
+    /// Ridge map companion to `hm_texture`; only read when `drainage` > 0.
+    ridge_texture: wgpu::Texture,
+    drainage: f32,
     noise: NoiseGen,
     depth_view: wgpu::TextureView,
     aspect: f32,
@@ -231,6 +234,7 @@ impl Renderer {
 
         let noise = NoiseGen::new(&device, DEFAULT_HM_SIZE);
         let hm_texture = create_hm_texture(&device, DEFAULT_HM_SIZE);
+        let ridge_texture = create_hm_texture(&device, DEFAULT_HM_SIZE);
 
         // Environment + inverse-VP textures (M3 sky/fog; V3D-safe fs inputs).
         let small_tex = |label: &str, w: u32, h: u32| {
@@ -359,6 +363,16 @@ impl Renderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let bind_group = make_bind_group(
@@ -371,6 +385,7 @@ impl Renderer {
             &shadow_map,
             &material_tex,
             &hm_texture,
+            &ridge_texture,
         );
 
         // --- Index buffers (vertices are synthesized from vertex_index)
@@ -747,6 +762,8 @@ impl Renderer {
             wire_index_buf,
             wire_index_count: wire.len() as u32,
             hm_texture,
+            ridge_texture,
+            drainage: 0.0,
             noise,
             depth_view,
             aspect: width as f32 / height as f32,
@@ -787,8 +804,8 @@ impl Renderer {
     /// list (transforms, colors, visibility). Cheap when nothing changed
     /// except transforms.
     pub fn sync_scene(&mut self, scene: &Scene) -> Result<(), String> {
-        self.write_environment(&scene.sky);
         // --- Terrain: mirror the first visible terrain object.
+        self.drainage = 0.0;
         let terrain = scene
             .objects
             .iter()
@@ -830,7 +847,10 @@ impl Renderer {
                 }
                 self.terrain_cache = Some(cache_key);
             }
+            self.drainage = erosion.map_or(0.0, |e| e.sanitized().drainage);
         }
+        // After the terrain, which is where the drainage weight comes from.
+        self.write_environment(&scene.sky);
 
         // --- Everything else becomes an ObjectDraw.
         self.object_draws.clear();
@@ -1076,6 +1096,7 @@ impl Renderer {
         if size != self.noise.size() {
             self.noise.resize(&self.device, size);
             self.hm_texture = create_hm_texture(&self.device, size);
+            self.ridge_texture = create_hm_texture(&self.device, size);
             self.bind_group = make_bind_group(
                 &self.device,
                 &self.bgl,
@@ -1086,6 +1107,7 @@ impl Renderer {
                 &self.shadow_map,
                 &self.material_tex,
                 &self.hm_texture,
+                &self.ridge_texture,
             );
             self.terrain_shadow_bind_group = make_terrain_shadow_bind_group(
                 &self.device,
@@ -1124,6 +1146,27 @@ impl Renderer {
             },
             wgpu::TexelCopyTextureInfo {
                 texture: &self.hm_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+        );
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: self.noise.ridge_buf(),
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(size * 4),
+                    rows_per_image: Some(size),
+                },
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.ridge_texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -1187,7 +1230,10 @@ impl Renderer {
             [p.horizon[0], p.horizon[1], p.horizon[2], 0.0],
             [p.zenith[0], p.zenith[1], p.zenith[2], 0.0],
             [p.sun_color[0], p.sun_color[1], p.sun_color[2], 0.0],
-            [0.0; 4],
+            // Terrain drainage weight — set from the erosion filter, not the
+            // sky, but it rides along in the one texture the fragment stage
+            // is allowed to bind (see the layout rules in terrain.wgsl).
+            [self.drainage, 0.0, 0.0, 0.0],
             [0.0; 4],
             [0.0; 4],
         ];
@@ -1635,9 +1681,11 @@ fn make_bind_group(
     shadow_map: &wgpu::Texture,
     material_tex: &wgpu::Texture,
     hm_texture: &wgpu::Texture,
+    ridge_texture: &wgpu::Texture,
 ) -> wgpu::BindGroup {
     let material_view = material_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let hm_view = hm_texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let ridge_view = ridge_texture.create_view(&wgpu::TextureViewDescriptor::default());
     let mvp_view = mvp_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let env_view = env_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let shadow_view = shadow_map.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1672,6 +1720,10 @@ fn make_bind_group(
             wgpu::BindGroupEntry {
                 binding: 6,
                 resource: wgpu::BindingResource::TextureView(&material_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(&ridge_view),
             },
         ],
     })

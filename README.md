@@ -29,9 +29,20 @@ context-sensitive preset rail, live viewport, status bar.*
 - Four generators — ridged multifractal, fBm, billow, diamond-square —
   computed in WGSL compute shaders (validated bit-close against CPU
   references), regenerating live as you drag sliders.
-- **Erosion**: thermal (talus-gated) and hydraulic (simplified transport)
-  GPU kernels; **brush sculpting** with shift+click (raise) / ctrl+click
-  (carve). Every erosion run and brush stroke is an undoable command.
+- **Erosion filter**: branching gullies and ridges, evaluated per point in a
+  single compute pass — no simulation, no droplets. It is a *filter*, so it
+  applies over any generator or an imported heightmap, and it is
+  non-destructive: the parameters live in the document and re-run after every
+  regenerate, so dragging a slider never compounds and re-rolling the seed
+  re-rolls the gullies. It also emits a ridge map, which the material draws as
+  pale drainage streaks down the gully floors. Implements the technique in
+  Rune Skovbo Johansen's [Fast and Gorgeous Erosion
+  Filter](https://blog.runevision.com/2026/03/fast-and-gorgeous-erosion-filter.html).
+  Gullies read best over a smooth base — 3–4 generator octaves.
+- **Simulated erosion**: thermal (talus-gated) and hydraulic (simplified
+  transport) GPU kernels; **brush sculpting** with shift+click (raise) /
+  ctrl+click (carve). Every erosion run and brush stroke is an undoable
+  command.
 - 16-bit grayscale heightmap **PNG import/export**.
 
 | ![Terrain Lab](docs/img/m4-terrain-lab.jpg) | ![Eroded terrain](docs/img/m3-eroded.jpg) |

@@ -79,6 +79,11 @@ pub struct ErosionFilter {
     /// read it at. Small values follow every local bump and break the streaks
     /// up; larger ones follow the mountain and let a gully run its whole face.
     pub flow_reach: f32,
+    /// Strength of the drainage shading the material draws along the gully
+    /// floors — the bright streaks of sediment and debris that make a
+    /// mountainside read as eroded even where the geometry is subtle.
+    /// 0 turns it off; the ridge map is still computed either way.
+    pub drainage: f32,
     /// How firmly gullies hold the base terrain's downhill direction, as a
     /// multiple of one gully's own steepness. The input slope's real magnitude
     /// is discarded — only its direction is used — because an un-eroded peak
@@ -102,6 +107,7 @@ impl Default for ErosionFilter {
             crease_rounding: 0.0,
             slope_onset: 0.25,
             flow_reach: 3.0,
+            drainage: 0.5,
             assumed_slope: 1.5,
         }
     }
@@ -125,6 +131,7 @@ impl ErosionFilter {
             crease_rounding: f(self.crease_rounding, 0.0, 1.0),
             slope_onset: f(self.slope_onset, 0.05, 8.0),
             flow_reach: f(self.flow_reach, 0.1, 8.0),
+            drainage: f(self.drainage, 0.0, 1.0),
             assumed_slope: f(self.assumed_slope, 0.05, 4.0),
         }
     }
@@ -658,6 +665,7 @@ mod tests {
             crease_rounding: 9.0,
             slope_onset: 0.0,
             flow_reach: 0.0,
+            drainage: -3.0,
             assumed_slope: 0.0,
         }
         .sanitized();

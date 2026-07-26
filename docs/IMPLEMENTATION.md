@@ -131,6 +131,19 @@ snapshot size becomes a problem at 1024²+.
 - Exit: the three headline phrases work end-to-end on Tier 0 alone, offline,
   on the Pi 5 ✅; flyby export ≥ 1× real time at 720p30 on the Pi 5 (NFR-11).
 
+### M4.5 — Erosion filter ✅ (2026-07-26)
+- Per-point erosion filter (`burysu-core/src/erosion.rs` + `erosion.wgsl`,
+  GPU/CPU parity tested) over the heights buffer: directional stripe waves
+  blended from jittered cell pivots, octaves that branch off each other, and
+  a mask that closes on flat ground and on already-cut ridges and floors.
+- Non-destructive — parameters live in `ObjectKind::Terrain::erosion` and
+  re-run after every generate, so undo is the ordinary `SetKind`.
+- Two additions the original technique doesn't need, both because we filter a
+  grid rather than differentiate an analytic function: `flow_reach` (the
+  scale the input slope is read at) and `effective_octaves` (drops octaves
+  that fall under Nyquist for the map size).
+- Ridge map output drives drainage streaks in the terrain material.
+
 ### M5 — Final renderer
 - Progressive tracer: heightfield ray-march + analytic primitives, shadows,
   reflection/refraction, sky lighting; tile-based dispatch; pause/resume/cancel;

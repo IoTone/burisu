@@ -155,6 +155,10 @@
         <input type="range" min="0" max="1" step="0.01" value={erosion.gully_weight}
           oninput={(e) => editErosion((q) => (q.gully_weight = +e.target.value))} />
       </label>
+      <label>drainage <b>{erosion.drainage.toFixed(2)}</b>
+        <input type="range" min="0" max="1" step="0.01" value={erosion.drainage}
+          oninput={(e) => editErosion((q) => (q.drainage = +e.target.value))} />
+      </label>
       <details>
         <summary>shaping</summary>
         <label>ridge rounding <b>{erosion.ridge_rounding.toFixed(2)}</b>
@@ -188,6 +192,7 @@
       </details>
       <p class="muted small">
         Gullies read best over a smooth base — try 3–4 generator octaves.
+        Drainage draws pale sediment streaks down the gully floors.
       </p>
     {:else}
       <p class="muted small">Branching gullies and ridges, laid over the generator. Non-destructive.</p>

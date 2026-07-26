@@ -25,13 +25,19 @@ struct FilterParams {
   flow_reach: f32,
   assumed_slope: f32,
   _pad0: f32,
+  // The reduced (min, max) of `f_src`, copied in from the reduction buffer
+  // on the GPU. It rides in the params struct rather than its own binding:
+  // compat mode allows only four storage buffers per compute stage
+  // (pi5-findings.md), and we need src, dst, ridge, and this.
+  range: vec2f,
 };
 
 @group(0) @binding(0) var<storage, read> F: FilterParams;
 @group(0) @binding(1) var<storage, read> f_src: array<f32>;
 @group(0) @binding(2) var<storage, read_write> f_dst: array<f32>;
-// [0] = the (min, max) pair of `f_src`, from the noise reduction.
-@group(0) @binding(3) var<storage, read> f_minmax: array<vec2f>;
+// Ridge map: -1 in creases, +1 on ridges. Read by the terrain material to
+// draw drainage down the gullies.
+@group(0) @binding(3) var<storage, read_write> f_ridge: array<f32>;
 
 // Fixed shaping constants — see the Rust reference for what each one buys.
 const CELL_PITCH: f32 = 0.7;
@@ -41,6 +47,8 @@ const NORMALIZE_ABOVE: f32 = 0.5;
 const PIVOT_PHASE: f32 = 0.25;
 const OCTAVE_ONSET: f32 = 1.25;
 const INPUT_ROUNDING: f32 = 0.1;
+const RIDGE_INPUT_ONSET: f32 = 2.24;
+const RIDGE_OCTAVE_ONSET: f32 = 1.5;
 const EPS: f32 = 1e-6;
 const TAU: f32 = 6.2831853;
 
@@ -97,9 +105,9 @@ fn stripes(p: vec2f, dir: vec2f, seed: u32) -> vec4f {
   return vec4f(interpolated / len, across);
 }
 
-/// Height offset at one point. `height` is the input normalized to [0,1] and
-/// `grad` its gradient at the gully scale.
-fn erosion_offset(uv: vec2f, height: f32, grad: vec2f) -> f32 {
+/// Height offset (x) and ridge map (y) at one point. `height` is the input
+/// normalized to [0,1] and `grad` its gradient at the gully scale.
+fn erosion_at(uv: vec2f, height: f32, grad: vec2f) -> vec2f {
   let altitude = clamp(height * 2.0 - 1.0, -1.0, 1.0);
 
   var strength = F.strength * F.scale;
@@ -111,6 +119,11 @@ fn erosion_offset(uv: vec2f, height: f32, grad: vec2f) -> f32 {
   let slope = max(length(grad), EPS);
   let input_rounding = rounding_at(altitude) * INPUT_ROUNDING * F.slope_onset;
   var mask = ease_out(round_toe(slope * F.slope_onset, input_rounding));
+
+  // The ridge map runs the same recursion without the rounding or the gully
+  // weighting, so drainage lines stay crisp however the height is styled.
+  var ridge_mask = ease_out(slope * F.slope_onset * RIDGE_INPUT_ONSET);
+  var ridge = altitude;
 
   let assumed = F.assumed_slope * F.strength * TAU;
   var flow = grad / slope * assumed;
@@ -137,12 +150,15 @@ fn erosion_offset(uv: vec2f, height: f32, grad: vec2f) -> f32 {
     let opens = ease_out(round_toe(steepness * OCTAVE_ONSET, octave_rounding));
     mask = pow_inv(mask, F.detail) * opens;
 
+    ridge = mix(ridge, w.x, ridge_mask);
+    ridge_mask *= ease_out(steepness * RIDGE_OCTAVE_ONSET);
+
     strength *= F.gain;
     freq *= F.lacunarity;
     rounding_scale *= F.lacunarity;
   }
 
-  return carved;
+  return vec2f(carved, ridge * (1.0 - ridge_mask));
 }
 
 fn f_at(x: i32, y: i32) -> f32 {
@@ -160,7 +176,7 @@ fn erosion_main(@builtin(global_invocation_id) gid: vec3u) {
 
   // Normalize against the reduced range: the fade target is altitude-based,
   // so the filter has to know where the peaks and valleys are.
-  let range = f_minmax[0];
+  let range = F.range;
   let inv_range = 1.0 / max(range.y - range.x, EPS);
   let h = (f_at(x, y) - range.x) * inv_range;
   // Divisors follow the span actually sampled, so clamped edges stay unbiased.
@@ -173,5 +189,8 @@ fn erosion_main(@builtin(global_invocation_id) gid: vec3u) {
   );
 
   let uv = vec2f(f32(gid.x), f32(gid.y)) / f32(F.size);
-  f_dst[gid.y * F.size + gid.x] = h + erosion_offset(uv, h, grad);
+  let e = erosion_at(uv, h, grad);
+  let i = gid.y * F.size + gid.x;
+  f_dst[i] = h + e.x;
+  f_ridge[i] = e.y;
 }

@@ -38,6 +38,8 @@ struct FilterUniforms {
     flow_reach: f32,
     assumed_slope: f32,
     _pad0: f32,
+    /// Filled on the GPU from the reduction buffer, not by the host.
+    range: [f32; 2],
 }
 
 const NUM_GROUPS: u64 = 64;
@@ -68,6 +70,7 @@ pub struct NoiseGen {
     filter_pipeline: wgpu::ComputePipeline,
     filter_bgl: wgpu::BindGroupLayout,
     fp_buf: wgpu::Buffer,
+    ridge_buf: wgpu::Buffer,
     filter_bg: wgpu::BindGroup,
 }
 
@@ -216,7 +219,7 @@ impl NoiseGen {
                 storage_entry(0, true),
                 storage_entry(1, true),
                 storage_entry(2, false),
-                storage_entry(3, true),
+                storage_entry(3, false),
             ],
         });
         let filter_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -240,13 +243,14 @@ impl NoiseGen {
             mapped_at_creation: false,
         });
         let heights_b = Self::scratch_buffer(device, size);
+        let ridge_buf = Self::ridge_buffer(device, size);
         let filter_bg = Self::make_filter_group(
             device,
             &filter_bgl,
             &fp_buf,
             &heights_buf,
             &heights_b,
-            &minmax_buf,
+            &ridge_buf,
         );
         let (erode_ab, erode_ba, brush_bg) = Self::make_erode_groups(
             device,
@@ -281,8 +285,26 @@ impl NoiseGen {
             filter_pipeline,
             filter_bgl,
             fp_buf,
+            ridge_buf,
             filter_bg,
         }
+    }
+
+    /// Ridge map companion to the heights buffer (−1 crease … +1 ridge).
+    fn ridge_buffer(device: &wgpu::Device, size: u32) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ridge map"),
+            size: (size as u64 * size as u64) * 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// The ridge map from the last filter run. Stale (and unread) when the
+    /// terrain has no erosion filter — the material's drainage weight is zero
+    /// then, so nothing samples it.
+    pub fn ridge_buf(&self) -> &wgpu::Buffer {
+        &self.ridge_buf
     }
 
     fn make_filter_group(
@@ -291,7 +313,7 @@ impl NoiseGen {
         params: &wgpu::Buffer,
         src: &wgpu::Buffer,
         dst: &wgpu::Buffer,
-        minmax: &wgpu::Buffer,
+        ridge: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("erosion filter bg"),
@@ -311,7 +333,7 @@ impl NoiseGen {
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: minmax.as_entire_binding(),
+                    resource: ridge.as_entire_binding(),
                 },
             ],
         })
@@ -489,11 +511,22 @@ impl NoiseGen {
                 flow_reach: p.flow_reach,
                 assumed_slope: p.assumed_slope,
                 _pad0: 0.0,
+                range: [0.0, 1.0],
             }),
         );
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("erosion filter"),
         });
+        // The reduced range lands in the params struct's tail on the GPU, so
+        // the kernel can normalize without a readback and without spending a
+        // fifth storage binding (compat mode allows four).
+        encoder.copy_buffer_to_buffer(
+            &self.minmax_buf,
+            0,
+            &self.fp_buf,
+            std::mem::offset_of!(FilterUniforms, range) as u64,
+            8,
+        );
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("erosion filter pass"),
@@ -661,13 +694,14 @@ impl NoiseGen {
         self.erode_ab = ab;
         self.erode_ba = ba;
         self.brush_bg = brush;
+        self.ridge_buf = Self::ridge_buffer(device, size);
         self.filter_bg = Self::make_filter_group(
             device,
             &self.filter_bgl,
             &self.fp_buf,
             &heights,
             &self.heights_b,
-            &minmax,
+            &self.ridge_buf,
         );
         self.heights_buf = heights;
         self.minmax_buf = minmax;
@@ -823,6 +857,15 @@ impl NoiseGen {
         }
     }
 
+    /// Read the ridge map back to the CPU (parity tests).
+    pub fn read_ridge(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> impl std::future::Future<Output = Result<Vec<f32>, String>> + 'static {
+        Self::read_buffer(device, queue, &self.ridge_buf)
+    }
+
     /// Read the raw heights back to the CPU (PNG export, tests).
     /// Returns an owned (`'static`) future so web callers can release any
     /// `RefCell` borrow before awaiting (the rAF loop re-borrows per frame).
@@ -831,16 +874,24 @@ impl NoiseGen {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> impl std::future::Future<Output = Result<Vec<f32>, String>> + 'static {
+        Self::read_buffer(device, queue, &self.heights_buf)
+    }
+
+    fn read_buffer(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        src: &wgpu::Buffer,
+    ) -> impl std::future::Future<Output = Result<Vec<f32>, String>> + 'static {
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
-            size: self.heights_buf.size(),
+            size: src.size(),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("readback"),
         });
-        encoder.copy_buffer_to_buffer(&self.heights_buf, 0, &staging, 0, staging.size());
+        encoder.copy_buffer_to_buffer(src, 0, &staging, 0, staging.size());
         queue.submit(Some(encoder.finish()));
 
         let (tx, rx) = futures_channel::oneshot::channel();

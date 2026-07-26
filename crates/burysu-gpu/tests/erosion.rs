@@ -90,24 +90,32 @@ fn gpu_filter_matches_cpu_reference() {
             gen.erosion_filter(&device, &queue, &filter, seed);
             let gpu = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
             let cpu = cpu_reference(&params, &filter, seed);
+            check(name, kind, seed, "height", &gpu, &cpu);
 
-            let mut max_err = 0.0f32;
-            let mut worst = 0usize;
-            for (i, (g, c)) in gpu.iter().zip(&cpu).enumerate() {
-                if (g - c).abs() > max_err {
-                    max_err = (g - c).abs();
-                    worst = i;
-                }
-            }
-            assert!(
-                max_err <= TOLERANCE,
-                "{name}/{kind:?} seed {seed}: max abs diff {max_err} > {TOLERANCE} \
-                 at texel {worst} (gpu {}, cpu {})",
-                gpu[worst],
-                cpu[worst]
-            );
+            let gpu_ridge = pollster::block_on(gen.read_ridge(&device, &queue)).unwrap();
+            let cpu_ridge = erosion::ridge_map(&generate_raw(SIZE, &params), SIZE, &filter, seed);
+            check(name, kind, seed, "ridge", &gpu_ridge, &cpu_ridge);
         }
     }
+}
+
+fn check(name: &str, kind: NoiseKind, seed: u32, what: &str, gpu: &[f32], cpu: &[f32]) {
+    assert_eq!(gpu.len(), cpu.len());
+    let mut max_err = 0.0f32;
+    let mut worst = 0usize;
+    for (i, (g, c)) in gpu.iter().zip(cpu).enumerate() {
+        if (g - c).abs() > max_err {
+            max_err = (g - c).abs();
+            worst = i;
+        }
+    }
+    assert!(
+        max_err <= TOLERANCE,
+        "{name}/{kind:?} seed {seed} {what}: max abs diff {max_err} > {TOLERANCE} \
+         at texel {worst} (gpu {}, cpu {})",
+        gpu[worst],
+        cpu[worst]
+    );
 }
 
 #[test]
