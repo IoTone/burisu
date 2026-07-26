@@ -4,3 +4,7 @@ app/node_modules/
 *.log
 node_modules
 /target
+
+# Stray research/scratch pages must never land in the repo root again.
+/*.html
+.claude/

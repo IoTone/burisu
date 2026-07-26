@@ -85,6 +85,9 @@ struct ObjectDraw {
 
 pub struct Renderer {
     target: Target,
+    /// The format every pipeline writes and every view is created with. Always
+    /// sRGB — see `present_format`.
+    color_format: wgpu::TextureFormat,
     device: wgpu::Device,
     queue: wgpu::Queue,
     fill_pipeline: wgpu::RenderPipeline,
@@ -188,15 +191,17 @@ impl Renderer {
         let (target, format) = match surface {
             Some(surface) => {
                 let caps = surface.get_capabilities(&adapter);
-                let format = caps.formats[0];
+                let (format, view_formats) = present_format(caps.formats[0]);
                 let config = wgpu::SurfaceConfiguration {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    format,
+                    // Configure with the format the surface offers, but render
+                    // through the sRGB view chosen above.
+                    format: caps.formats[0],
                     width,
                     height,
                     present_mode: wgpu::PresentMode::Fifo,
                     alpha_mode: wgpu::CompositeAlphaMode::Opaque,
-                    view_formats: vec![],
+                    view_formats,
                     desired_maximum_frame_latency: 2,
                 };
                 surface.configure(&device, &config);
@@ -771,6 +776,7 @@ impl Renderer {
             tri_index_count: tri.len() as u32,
             wire_index_buf,
             wire_index_count: wire.len() as u32,
+            color_format: format,
             hm_texture,
             ridge_texture,
             sediment: 0.0,
@@ -1063,6 +1069,12 @@ impl Renderer {
     /// time generation (NFR-4 checkpoint on the Pi). Owned future.
     pub fn wait_idle(&self) -> impl std::future::Future<Output = ()> + 'static {
         self.noise.fence(&self.device, &self.queue)
+    }
+
+    /// The format this renderer's pipelines write. Always sRGB, whichever
+    /// presentation path is in use — see `present_format`.
+    pub fn color_format(&self) -> wgpu::TextureFormat {
+        self.color_format
     }
 
     /// Diagnostic snapshot of the generation pipeline: CPU-side min/max/mean
@@ -1493,9 +1505,13 @@ impl Renderer {
         };
         self.write_frame_uniforms(camera, t);
         let frame = surface.get_current_texture()?;
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        // Not the default view: the surface is configured with the format the
+        // platform offers, which in a browser is never sRGB, and we render
+        // through an sRGB view of it. See `present_format`.
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.color_format),
+            ..Default::default()
+        });
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
@@ -1621,6 +1637,34 @@ fn write_matrix_row(queue: &wgpu::Queue, tex: &wgpu::Texture, row: u32, mat: &Ma
 /// translation). Alpha < 1 routes the draw through the blending pipeline.
 /// Viewport color per object kind (placement geometry lives in
 /// burysu-core `ObjectKind::placement` so picking always matches pixels).
+/// The colour format to render through, and the view formats the surface must
+/// be configured to allow.
+///
+/// **Every render target in this engine is sRGB, and it has to be**, because
+/// the shaders write linear light and something must gamma-encode it. The
+/// offscreen path simply picks `Rgba8UnormSrgb`. A surface cannot: WebGPU
+/// canvases are only ever offered as *non*-sRGB formats — wgpu's WebGPU
+/// backend advertises exactly `[Rgba8Unorm, Bgra8Unorm, Rgba16Float]` — so the
+/// surface is configured with what it offers and rendered through an sRGB view
+/// of the same memory.
+///
+/// Get this wrong and nothing fails; the picture is simply a gamma out, in
+/// whichever direction the mismatch runs. It is invisible to every test we
+/// have, because the tests and the Pi both go through the offscreen and
+/// readback paths, and only a desktop browser compositing natively takes this
+/// one.
+pub fn present_format(
+    offered: wgpu::TextureFormat,
+) -> (wgpu::TextureFormat, Vec<wgpu::TextureFormat>) {
+    let srgb = offered.add_srgb_suffix();
+    if srgb == offered {
+        // Already sRGB, or a float format that needs no encoding.
+        (offered, vec![])
+    } else {
+        (srgb, vec![srgb])
+    }
+}
+
 /// Object tint, converted to the linear light the mesh shader works in.
 /// The literals stay sRGB so they read as the colours they name.
 fn object_color(kind: &ObjectKind) -> [f32; 4] {
