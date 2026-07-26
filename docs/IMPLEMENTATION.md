@@ -132,6 +132,11 @@ snapshot size becomes a problem at 1024²+.
   on the Pi 5 ✅; flyby export ≥ 1× real time at 720p30 on the Pi 5 (NFR-11).
 
 ### M4.5 — Erosion filter ✅ (2026-07-26)
+Technique: Rune Skovbo Johansen, [Fast and Gorgeous Erosion Filter](https://blog.runevision.com/2026/03/fast-and-gorgeous-erosion-filter.html)
+(2026), descended from Clay John's *Eroded Terrain Noise* and Felix Westin's
+fork. Implemented from the published description, not from anyone's source —
+the structure, naming and constants are ours, and the deviations are listed in
+the `burysu-core/src/erosion.rs` header.
 - Per-point erosion filter (`burysu-core/src/erosion.rs` + `erosion.wgsl`,
   GPU/CPU parity tested) over the heights buffer: directional stripe waves
   blended from jittered cell pivots, octaves that branch off each other, and

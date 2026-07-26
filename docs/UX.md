@@ -96,6 +96,11 @@ non-modal escape: Esc always cancels, changes preview live before Apply.
   seed dice button, octaves/gain/lacunarity sliders; "New random" is one click.
 - Brushes: raise / lower / smooth / flatten / noise; size & strength; applied on
   the 2D canvas with instant 3D update.
+- Erosion filter block: on/off, strength, gully size, octaves, detail spread,
+  gully weight, drainage, plus a collapsed *shaping* group (rounding, flow
+  reach, slope onset, flow persistence, lacunarity, gain). Non-destructive, so
+  every control is an ordinary undoable edit. Credits the technique inline —
+  [Fast and Gorgeous Erosion Filter](https://blog.runevision.com/2026/03/fast-and-gorgeous-erosion-filter.html).
 - Filters row: thermal erosion, hydraulic erosion, posterize/terrace, invert —
   each opens a small parameter popover with live preview and Apply.
 - Import/export heightmap PNG buttons.

@@ -1,6 +1,12 @@
 // The erosion filter, mirroring burysu-core/src/erosion.rs op-for-op — that
-// file is the reference and carries the explanation; this one carries only
-// what is different about running on the GPU. Compared in tests/erosion.rs.
+// file is the reference and carries the explanation and the attribution; this
+// one carries only what is different about running on the GPU. Compared
+// against the reference in tests/erosion.rs.
+//
+// Technique: Rune Skovbo Johansen, "Fast and Gorgeous Erosion Filter" (2026),
+// after Clay John and Felix Westin. Implemented from the published
+// description, not from anyone's source.
+// https://blog.runevision.com/2026/03/fast-and-gorgeous-erosion-filter.html
 //
 // `lattice` comes from lattice.wgsl, prepended by noise.rs.
 //
@@ -121,9 +127,10 @@ fn erosion_at(uv: vec2f, height: f32, grad: vec2f) -> vec2f {
   var mask = ease_out(round_toe(slope * F.slope_onset, input_rounding));
 
   // The ridge map runs the same recursion without the rounding or the gully
-  // weighting, so drainage lines stay crisp however the height is styled.
+  // weighting, and starts at zero rather than at the altitude — see the Rust
+  // reference for why.
   var ridge_mask = ease_out(slope * F.slope_onset * RIDGE_INPUT_ONSET);
-  var ridge = altitude;
+  var ridge = 0.0;
 
   let assumed = F.assumed_slope * F.strength * TAU;
   var flow = grad / slope * assumed;

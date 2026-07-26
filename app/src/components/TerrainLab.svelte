@@ -194,6 +194,12 @@
         Gullies read best over a smooth base — try 3–4 generator octaves.
         Drainage draws pale sediment streaks down the gully floors.
       </p>
+      <p class="muted small">
+        Technique: <a
+          href="https://blog.runevision.com/2026/03/fast-and-gorgeous-erosion-filter.html"
+          target="_blank" rel="noreferrer">Fast and Gorgeous Erosion Filter</a>
+        — Rune Skovbo Johansen, after Clay John and Felix Westin.
+      </p>
     {:else}
       <p class="muted small">Branching gullies and ridges, laid over the generator. Non-destructive.</p>
     {/if}
@@ -241,6 +247,7 @@
     display: inline-block;
   }
   .filebtn input { display: none; }
+  a { color: var(--accent); }
   details { margin-bottom: 10px; }
   summary {
     cursor: pointer;

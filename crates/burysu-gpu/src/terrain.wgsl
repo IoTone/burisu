@@ -36,8 +36,10 @@ struct Norm {
 @group(0) @binding(5) var shadow_map: texture_2d<f32>;
 // Material layers (material.rs): texel 2i = color, 2i+1 = [alt0, alt1, s0, s1].
 @group(0) @binding(6) var material_tex: texture_2d<f32>;
-// Erosion ridge map: -1 in gully floors, +1 on ridge crests. Only sampled
-// when the drainage weight (env texel 5.x) is above zero.
+// Erosion ridge map: -1 in gully floors, +1 on ridge crests. Read per vertex
+// so the rasterizer interpolates it — a per-fragment textureLoad point-samples
+// one texel per quad, which turns drainage into hard-edged blocks wherever the
+// grid and the heightmap are the same resolution.
 @group(0) @binding(7) var ridge_map: texture_2d<f32>;
 
 struct VsOut {
@@ -46,8 +48,8 @@ struct VsOut {
     @location(1) height: f32,
     // Shadow-map coordinate: uv in [0,1] + sun-view depth (ortho ⇒ w = 1).
     @location(2) shadow: vec3<f32>,
-    // Heightmap texel of this vertex, for the ridge map lookup.
-    @location(3) hm_texel: vec2<f32>,
+    // Erosion ridge map at this vertex (-1 crease … +1 crest).
+    @location(3) ridge: f32,
 };
 
 fn mat_row(row: i32) -> mat4x4<f32> {
@@ -95,10 +97,10 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
     // Same grid-vertex → heightmap-texel mapping as `height_at`.
     let hm = i32(norm.v.z);
     let gn = i32(n);
-    out.hm_texel = vec2<f32>(
-        f32(clamp(x, 0, gn - 1) * (hm - 1) / (gn - 1)),
-        f32(clamp(z, 0, gn - 1) * (hm - 1) / (gn - 1)),
-    );
+    out.ridge = textureLoad(ridge_map, vec2<i32>(
+        clamp(x, 0, gn - 1) * (hm - 1) / (gn - 1),
+        clamp(z, 0, gn - 1) * (hm - 1) / (gn - 1),
+    ), 0).r;
     return out;
 }
 
@@ -175,13 +177,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // material rather than tint it, which keeps every preset working.
     let drainage = textureLoad(env, vec2<i32>(5, 0), 0).r;
     if (drainage > 0.0) {
-        let ridge = textureLoad(ridge_map, vec2<i32>(in.hm_texel), 0).r;
         // A narrow band around the crease floor, so this draws lines rather
         // than washing whole valleys out.
-        let streak = smoothstep(-0.45, -0.92, ridge) * drainage;
+        let streak = smoothstep(-0.5, -0.95, in.ridge) * drainage;
+        // Desaturate towards the material's own brightness and lift a little:
+        // sediment and debris, not water. Relative rather than absolute, so a
+        // light material (snow, sand) can't blow out to flat white.
         let luma = dot(albedo, vec3<f32>(0.299, 0.587, 0.114));
-        // Pale and faintly warm: sediment and debris, not water.
-        albedo = mix(albedo, vec3<f32>(luma * 1.1 + 0.3) * vec3<f32>(1.02, 1.0, 0.96), streak);
+        let pale = mix(albedo, vec3<f32>(luma), 0.7) * 1.12 + 0.05;
+        albedo = mix(albedo, min(pale, vec3<f32>(1.0)), streak);
     }
 
     let ambient = 0.25;

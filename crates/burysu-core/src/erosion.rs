@@ -213,9 +213,14 @@ pub fn sample(
     let mut mask = ease_out(round_toe(slope * p.slope_onset, input_rounding));
 
     // The ridge map runs the same recursion without the rounding or the gully
-    // weighting, so it stays a crisp picture of where the water goes.
+    // weighting, so it stays a crisp picture of where the water goes. Unlike
+    // the height's fade target it starts at zero rather than at the altitude:
+    // seeded from altitude, a wide flat basin reads as one enormous crease and
+    // drainage shading floods the whole thing. Starting at zero means ground
+    // the recursion never opened on stays neutral, and only actual gully
+    // structure registers.
     let mut ridge_mask = ease_out(slope * p.slope_onset * RIDGE_INPUT_ONSET);
-    let mut ridge = altitude;
+    let mut ridge = 0.0;
 
     // Only the input slope's *direction* is trusted; its magnitude is replaced
     // by an assumed one. Measuring that assumption against the gullies' own
