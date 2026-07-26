@@ -13,8 +13,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use burysu_core::{
-    io, Command, Document, ErosionKind, Heightmap, NoiseKind, NoiseParams, ObjectId, ObjectKind,
-    Query, Sky, TerrainPick, TerrainSource, Transform,
+    io, Command, Document, ErosionFilter, ErosionKind, Heightmap, NoiseKind, NoiseParams, ObjectId,
+    ObjectKind, Query, Sky, TerrainPick, TerrainSource, Transform,
 };
 use burysu_gpu::{OrbitCamera, Renderer, MAX_SIM_PASSES};
 use wasm_bindgen::prelude::*;
@@ -36,13 +36,10 @@ fn init() {
     console_error_panic_hook::set_once();
 }
 
-/// CPU heightfield mirror of the first visible terrain, for picking.
-struct TerrainPickCache {
-    source: TerrainSource,
-    size: u32,
-    height_scale: f32,
-    heights: Heightmap,
-}
+/// Everything that changes the terrain's heights. Picking has to follow all
+/// of it — a ray that misses the eroded surface by half a gully is a bug the
+/// user experiences as "clicking does nothing".
+type PickKey = (TerrainSource, u32, Option<ErosionFilter>, u32, u32);
 
 struct App {
     renderer: Renderer,
@@ -50,7 +47,12 @@ struct App {
     doc: Document,
     wireframe: bool,
     selected: Option<ObjectId>,
-    terrain_pick: Option<TerrainPickCache>,
+    /// CPU heightfield mirror of the first visible terrain, for picking, and
+    /// the key it was read back for. `pick_key` is set the moment a readback
+    /// is issued, so a slider drag queues one request per distinct terrain
+    /// rather than one per event, and a stale reply can be discarded.
+    terrain_pick: Option<Heightmap>,
+    pick_key: Option<PickKey>,
     /// Auto-orbit until the user grabs the camera.
     interacted: bool,
     dragging: bool,
@@ -108,11 +110,13 @@ impl App {
                 self.selected = None;
             }
         }
-        self.refresh_terrain_pick();
         self.renderer.set_selected(self.selected);
         if let Err(e) = self.renderer.sync_scene(&self.doc.scene) {
             web_sys::console::error_1(&format!("sync failed: {e}").into());
         }
+        // After the sync, never before: the pick mirror is read back off the
+        // GPU, so it has to see the heights this change produced.
+        self.refresh_terrain_pick();
         self.notify(None);
     }
 
@@ -143,46 +147,65 @@ impl App {
         }
     }
 
-    /// Keep a CPU copy of the terrain heights for picking; regenerate only
-    /// when the terrain source changes.
+    /// Keep a CPU copy of the terrain heights for picking. It comes off the
+    /// GPU rather than being re-derived on the CPU: the heights the renderer
+    /// holds have been through the erosion filter, the simulated passes, and
+    /// any brush strokes, and re-running all of that in wasm would both cost
+    /// tens of milliseconds per slider tick and have to be kept in step with
+    /// the kernels forever. A readback is free and can't drift.
     fn refresh_terrain_pick(&mut self) {
-        let terrain = self.doc.scene.objects.iter().find_map(|o| match &o.kind {
+        let key = self.doc.scene.objects.iter().find_map(|o| match &o.kind {
             ObjectKind::Terrain {
                 source,
                 size,
-                height_scale,
+                erosion,
+                thermal_passes,
+                hydraulic_passes,
                 ..
-            } if !o.hidden => Some((source.clone(), *size, *height_scale)),
+            } if !o.hidden => Some((
+                source.clone(),
+                *size,
+                *erosion,
+                *thermal_passes,
+                *hydraulic_passes,
+            )),
             _ => None,
         });
-        let Some((source, size, height_scale)) = terrain else {
+        let Some(key) = key else {
             self.terrain_pick = None;
+            self.pick_key = None;
             return;
         };
-        let up_to_date = self.terrain_pick.as_ref().is_some_and(|c| {
-            c.source == source && c.size == size && c.height_scale == height_scale
-        });
-        if up_to_date {
+        if self.pick_key.as_ref() == Some(&key) {
             return;
         }
-        let heights = match &source {
-            TerrainSource::Procedural(params) => Some(Heightmap::generate(size, params)),
-            TerrainSource::ImportedPng { base64 } => {
-                io::base64_decode(base64).and_then(|bytes| Heightmap::from_png(&bytes).ok())
-            }
-        };
-        self.terrain_pick = heights.map(|heights| TerrainPickCache {
-            source,
-            size,
-            height_scale,
-            heights,
+        self.pick_key = Some(key.clone());
+        let fut = self.renderer.export_heightmap();
+        spawn_local(async move {
+            let Ok(heights) = fut.await else { return };
+            APP.with(|slot| {
+                let Some(app) = slot.borrow().clone() else {
+                    return;
+                };
+                let mut app = app.borrow_mut();
+                // Drop replies overtaken by a newer terrain.
+                if app.pick_key.as_ref() == Some(&key) {
+                    app.terrain_pick = Some(heights);
+                }
+            });
         });
     }
 
     fn terrain_pick_ref(&self) -> Option<TerrainPick<'_>> {
-        self.terrain_pick.as_ref().map(|c| TerrainPick {
-            heights: &c.heights,
-            height_scale: c.height_scale,
+        // Height scale is read live rather than cached: it scales the world,
+        // not the heightmap, so dragging it must not cost a readback.
+        let height_scale = self.first_terrain().map(|(_, k)| match k {
+            ObjectKind::Terrain { height_scale, .. } => *height_scale,
+            _ => unreachable!(),
+        })?;
+        self.terrain_pick.as_ref().map(|heights| TerrainPick {
+            heights,
+            height_scale,
         })
     }
 
@@ -577,7 +600,14 @@ pub fn burysu_erosion_defaults() -> String {
     serde_json::to_string(&burysu_core::ErosionFilter::default()).unwrap_or_default()
 }
 
-/// Run 40 erosion passes ("thermal" or "hydraulic") — same as the t/h keys.
+/// The ceiling on simulated-erosion passes, so the UI's slider range comes
+/// from the engine that enforces it rather than a second copy of the number.
+#[wasm_bindgen]
+pub fn burysu_max_erosion_passes() -> u32 {
+    MAX_SIM_PASSES
+}
+
+/// Add 40 erosion passes ("thermal" or "hydraulic") — same as the t/h keys.
 #[wasm_bindgen]
 pub fn burysu_erode(kind: &str) {
     let kind = if kind == "thermal" {
@@ -887,6 +917,7 @@ pub async fn run(canvas_id: String) -> Result<(), JsValue> {
         wireframe: false,
         selected: None,
         terrain_pick: None,
+        pick_key: None,
         interacted: false,
         dragging: false,
         last_pointer: (0.0, 0.0),

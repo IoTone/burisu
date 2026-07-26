@@ -2,10 +2,10 @@
   // Terrain Lab (UX §5.1): generator stack + filters. The main viewport is
   // the live preview; sliders dispatch debounced set_kind commands.
   import { snapshot, editTerrain, exportHeightmap, importHeightmapFile } from '../engine.js';
-  import { burysu_erosion_defaults } from '../../pkg/burysu.js';
+  import { burysu_erosion_defaults, burysu_max_erosion_passes } from '../../pkg/burysu.js';
 
-  // Matches burysu_gpu::MAX_SIM_PASSES — the engine clamps to it either way.
-  const MAX_PASSES = 240;
+  // The engine owns both, so the shell can't drift from what it enforces.
+  const MAX_PASSES = burysu_max_erosion_passes();
 
   // The engine owns the defaults so the two can't drift (see
   // burysu_erosion_defaults / ErosionFilter::default).
@@ -223,7 +223,7 @@
         <input type="range" min="0" max={MAX_PASSES} step="5" value={terrain.thermal_passes}
           oninput={(e) => editPasses('thermal_passes', e.target.value)} />
         <input type="number" min="0" max={MAX_PASSES} step="5" value={terrain.thermal_passes}
-          oninput={(e) => editPasses('thermal_passes', e.target.value)} />
+          onchange={(e) => editPasses('thermal_passes', e.target.value)} />
       </div>
     </label>
     <label>hydraulic <b>{terrain.hydraulic_passes}</b>
@@ -231,7 +231,7 @@
         <input type="range" min="0" max={MAX_PASSES} step="5" value={terrain.hydraulic_passes}
           oninput={(e) => editPasses('hydraulic_passes', e.target.value)} />
         <input type="number" min="0" max={MAX_PASSES} step="5" value={terrain.hydraulic_passes}
-          oninput={(e) => editPasses('hydraulic_passes', e.target.value)} />
+          onchange={(e) => editPasses('hydraulic_passes', e.target.value)} />
       </div>
     </label>
     <p class="muted small">
