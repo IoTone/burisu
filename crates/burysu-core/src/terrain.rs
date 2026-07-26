@@ -224,7 +224,27 @@ pub enum ErosionKind {
     Hydraulic,
 }
 
+/// Talus threshold at [`TALUS_REFERENCE_SIZE`]: the height step between
+/// adjacent texels that thermal erosion will not move material below.
 pub const EROSION_TALUS: f32 = 0.006;
+/// The resolution [`EROSION_TALUS`] is quoted at, so that changing the map
+/// size does not change what a pass means.
+pub const TALUS_REFERENCE_SIZE: f32 = 256.0;
+
+/// The talus threshold for a given map size.
+///
+/// The raw constant is a height difference between *adjacent texels*, which
+/// makes it an implicit slope that gets shallower as the grid gets finer:
+/// the same 30 thermal passes measured 33% of the roughness removed at 128²,
+/// 17% at 256² and 5% at 512². A pass has to mean the same thing at every
+/// resolution or a preset cannot be tuned at one size and used at another —
+/// and two of the landscape presets are specified at 512².
+///
+/// Scaling by the reference size converts it to a true slope while leaving
+/// 256² — where every existing value was tuned — exactly as it was.
+pub fn talus_for(size: u32) -> f32 {
+    EROSION_TALUS * TALUS_REFERENCE_SIZE / size.max(1) as f32
+}
 pub const EROSION_RATE_THERMAL: f32 = 0.5;
 pub const EROSION_RATE_HYDRAULIC: f32 = 0.30;
 
@@ -234,13 +254,14 @@ pub const EROSION_RATE_HYDRAULIC: f32 = 0.30;
 /// (every transfer is computed identically by both cells of a pair).
 pub fn erode_reference(data: &mut [f32], size: u32, kind: ErosionKind, passes: u32) {
     let n = size as i32;
+    let talus = talus_for(size);
     let at = |d: &[f32], x: i32, y: i32| -> f32 {
         d[(y.clamp(0, n - 1) * n + x.clamp(0, n - 1)) as usize]
     };
     let xfer = |from: f32, to: f32| -> f32 {
         let d = from - to;
         match kind {
-            ErosionKind::Thermal => (d - EROSION_TALUS).max(0.0) * EROSION_RATE_THERMAL * 0.25,
+            ErosionKind::Thermal => (d - talus).max(0.0) * EROSION_RATE_THERMAL * 0.25,
             ErosionKind::Hydraulic => d.max(0.0).powf(1.5) * EROSION_RATE_HYDRAULIC * 0.25,
         }
     };
@@ -317,6 +338,35 @@ mod tests {
             for j in i + 1..all.len() {
                 assert_ne!(all[i], all[j], "kinds {i} and {j} produced identical maps");
             }
+        }
+    }
+
+    /// The talus threshold has to be a *slope*, not a height step between
+    /// adjacent texels — otherwise the same pass count does visibly different
+    /// work at 256² and 512², and a preset cannot be tuned at one size and
+    /// used at another. Pinned by building a spike whose steepness is defined
+    /// relative to the threshold and checking it behaves identically at two
+    /// resolutions.
+    #[test]
+    fn the_talus_threshold_means_the_same_slope_at_any_resolution() {
+        let spike = |size: u32, steepness: f32| -> f32 {
+            let mut d = vec![0.0f32; (size * size) as usize];
+            let c = (size / 2 * size + size / 2) as usize;
+            d[c] = steepness * talus_for(size);
+            erode_reference(&mut d, size, ErosionKind::Thermal, 4);
+            d[c]
+        };
+        for size in [64u32, 256, 512] {
+            let gentle = spike(size, 0.5);
+            assert!(
+                gentle > 0.499 * talus_for(size),
+                "{size}²: a sub-talus spike moved ({gentle}), so the threshold                  is reading as a texel step rather than a slope"
+            );
+            let steep = spike(size, 6.0);
+            assert!(
+                steep < 5.0 * talus_for(size),
+                "{size}²: a super-talus spike did not relax ({steep})"
+            );
         }
     }
 

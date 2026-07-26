@@ -432,7 +432,7 @@ impl NoiseGen {
                 mode,
                 _a: 0,
                 _b: 0,
-                talus: burysu_core::terrain::EROSION_TALUS,
+                talus: burysu_core::terrain::talus_for(self.size),
                 rate,
                 _c: 0.0,
                 _d: 0.0,
