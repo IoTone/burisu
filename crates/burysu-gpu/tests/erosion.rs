@@ -53,9 +53,7 @@ fn gpu_filter_matches_cpu_reference() {
             ErosionFilter {
                 strength: 0.9,
                 scale: 0.1,
-                octaves: 4,
-                ridge_rounding: 0.0,
-                crease_rounding: 0.0,
+                rounding: 0.0,
                 detail: 3.0,
                 gully_weight: 1.0,
                 ..ErosionFilter::default()
@@ -66,13 +64,10 @@ fn gpu_filter_matches_cpu_reference() {
             ErosionFilter {
                 strength: 0.3,
                 scale: 0.3,
-                octaves: 3,
-                ridge_rounding: 0.4,
-                crease_rounding: 0.3,
+                rounding: 0.5,
                 detail: 0.7,
                 gully_weight: 0.25,
                 slope_onset: 1.5,
-                assumed_slope: 0.4,
                 ..ErosionFilter::default()
             },
         ),

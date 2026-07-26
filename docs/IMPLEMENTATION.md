@@ -144,9 +144,18 @@ the `burysu-core/src/erosion.rs` header.
 - Non-destructive — parameters live in `ObjectKind::Terrain::erosion` and
   re-run after every generate, so undo is the ordinary `SetKind`.
 - Two additions the original technique doesn't need, both because we filter a
-  grid rather than differentiate an analytic function: `flow_reach` (the
-  scale the input slope is read at) and `effective_octaves` (drops octaves
-  that fall under Nyquist for the map size).
+  grid rather than differentiate an analytic function: the slope is read over
+  a stencil sized to the gully wavelength, and `effective_octaves` drops
+  octaves that fall under Nyquist for the map size.
+- The control set was cut from thirteen parameters to seven by measurement:
+  each was swept over its slider range and scored by mean per-channel
+  difference in a rendered frame. Octave count was the clearest cut — past
+  the Nyquist limit it changed nothing, which at the default gully scale was
+  five eighths of its travel, a control that goes dead with no indication.
+  Lacunarity, gain, flow persistence and flow reach became constants at their
+  best-measured values; ridge and crease rounding, the two weakest controls,
+  became one `rounding`. `ErosionFilter` carries `#[serde(default)]` so
+  documents from either side of the change still load.
 - Ridge map output places sediment in the gully floors: each material preset
   carries its own alluvium tone (`material_sediment`), deposited where the
   crease is deep and the landform has flattened, at a user-set opacity.

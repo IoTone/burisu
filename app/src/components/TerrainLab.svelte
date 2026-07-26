@@ -154,9 +154,9 @@
         <input type="range" min="0.03" max="0.5" step="0.005" value={erosion.scale}
           oninput={(e) => editErosion((q) => (q.scale = +e.target.value))} />
       </label>
-      <label>octaves <b>{erosion.octaves}</b>
-        <input type="range" min="1" max="8" step="1" value={erosion.octaves}
-          oninput={(e) => editErosion((q) => (q.octaves = +e.target.value))} />
+      <label>coverage <b>{erosion.slope_onset.toFixed(2)}</b>
+        <input type="range" min="0.05" max="2" step="0.01" value={erosion.slope_onset}
+          oninput={(e) => editErosion((q) => (q.slope_onset = +e.target.value))} />
       </label>
       <label>detail spread <b>{erosion.detail.toFixed(2)}</b>
         <input type="range" min="0.2" max="4" step="0.05" value={erosion.detail}
@@ -166,44 +166,18 @@
         <input type="range" min="0" max="1" step="0.01" value={erosion.gully_weight}
           oninput={(e) => editErosion((q) => (q.gully_weight = +e.target.value))} />
       </label>
+      <label>rounding <b>{erosion.rounding.toFixed(2)}</b>
+        <input type="range" min="0" max="0.6" step="0.01" value={erosion.rounding}
+          oninput={(e) => editErosion((q) => (q.rounding = +e.target.value))} />
+      </label>
       <label>sediment <b>{erosion.sediment.toFixed(2)}</b>
         <input type="range" min="0" max="1" step="0.01" value={erosion.sediment}
           oninput={(e) => editErosion((q) => (q.sediment = +e.target.value))} />
       </label>
-      <details>
-        <summary>shaping</summary>
-        <label>ridge rounding <b>{erosion.ridge_rounding.toFixed(2)}</b>
-          <input type="range" min="0" max="0.6" step="0.01" value={erosion.ridge_rounding}
-            oninput={(e) => editErosion((q) => (q.ridge_rounding = +e.target.value))} />
-        </label>
-        <label>crease rounding <b>{erosion.crease_rounding.toFixed(2)}</b>
-          <input type="range" min="0" max="0.6" step="0.01" value={erosion.crease_rounding}
-            oninput={(e) => editErosion((q) => (q.crease_rounding = +e.target.value))} />
-        </label>
-        <label>flow reach <b>{erosion.flow_reach.toFixed(1)}</b>
-          <input type="range" min="0.5" max="8" step="0.1" value={erosion.flow_reach}
-            oninput={(e) => editErosion((q) => (q.flow_reach = +e.target.value))} />
-        </label>
-        <label>slope onset <b>{erosion.slope_onset.toFixed(2)}</b>
-          <input type="range" min="0.1" max="3" step="0.05" value={erosion.slope_onset}
-            oninput={(e) => editErosion((q) => (q.slope_onset = +e.target.value))} />
-        </label>
-        <label>flow persistence <b>{erosion.assumed_slope.toFixed(2)}</b>
-          <input type="range" min="0.1" max="4" step="0.05" value={erosion.assumed_slope}
-            oninput={(e) => editErosion((q) => (q.assumed_slope = +e.target.value))} />
-        </label>
-        <label>lacunarity <b>{erosion.lacunarity.toFixed(2)}</b>
-          <input type="range" min="1.5" max="3" step="0.05" value={erosion.lacunarity}
-            oninput={(e) => editErosion((q) => (q.lacunarity = +e.target.value))} />
-        </label>
-        <label>gain <b>{erosion.gain.toFixed(2)}</b>
-          <input type="range" min="0.2" max="0.8" step="0.01" value={erosion.gain}
-            oninput={(e) => editErosion((q) => (q.gain = +e.target.value))} />
-        </label>
-      </details>
       <p class="muted small">
         Gullies read best over a smooth base — try 3–4 generator octaves.
-        Sediment paints the material's own alluvium down the gully floors.
+        Gully octaves follow the map size, so 512² carries finer branches than
+        256². Sediment paints the material's own alluvium down the floors.
       </p>
       <p class="muted small">
         Technique: <a
@@ -219,20 +193,12 @@
   <section>
     <h3>Simulated erosion</h3>
     <label>thermal <b>{terrain.thermal_passes}</b>
-      <div class="amount">
-        <input type="range" min="0" max={MAX_PASSES} step="5" value={terrain.thermal_passes}
-          oninput={(e) => editPasses('thermal_passes', e.target.value)} />
-        <input type="number" min="0" max={MAX_PASSES} step="5" value={terrain.thermal_passes}
-          onchange={(e) => editPasses('thermal_passes', e.target.value)} />
-      </div>
+      <input type="range" min="0" max={MAX_PASSES} step="5" value={terrain.thermal_passes}
+        oninput={(e) => editPasses('thermal_passes', e.target.value)} />
     </label>
     <label>hydraulic <b>{terrain.hydraulic_passes}</b>
-      <div class="amount">
-        <input type="range" min="0" max={MAX_PASSES} step="5" value={terrain.hydraulic_passes}
-          oninput={(e) => editPasses('hydraulic_passes', e.target.value)} />
-        <input type="number" min="0" max={MAX_PASSES} step="5" value={terrain.hydraulic_passes}
-          onchange={(e) => editPasses('hydraulic_passes', e.target.value)} />
-      </div>
+      <input type="range" min="0" max={MAX_PASSES} step="5" value={terrain.hydraulic_passes}
+        oninput={(e) => editPasses('hydraulic_passes', e.target.value)} />
     </label>
     <p class="muted small">
       Talus relaxation then transport, in passes — an amount, not a tally: both
@@ -263,18 +229,6 @@
   label { display: block; margin-bottom: 10px; color: var(--muted); font-size: 12px; }
   label b { color: var(--ink); font-variant-numeric: tabular-nums; }
   input[type='range'] { width: 100%; accent-color: var(--accent); }
-  .amount { display: flex; align-items: center; gap: 8px; }
-  .amount input[type='number'] {
-    width: 62px;
-    flex: none;
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    color: var(--ink);
-    padding: 3px 4px;
-    font: inherit;
-    font-variant-numeric: tabular-nums;
-  }
   .muted { color: var(--muted); }
   .small { font-size: 11px; }
   .filebtn {
@@ -287,13 +241,4 @@
   }
   .filebtn input { display: none; }
   a { color: var(--accent); }
-  details { margin-bottom: 10px; }
-  summary {
-    cursor: pointer;
-    color: var(--muted);
-    font-size: 11px;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    margin-bottom: 8px;
-  }
 </style>

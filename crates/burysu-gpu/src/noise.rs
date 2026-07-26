@@ -23,22 +23,18 @@ struct NoiseUniforms {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct FilterUniforms {
     size: u32,
+    /// Derived from the map size, not dialled — see `erosion::effective_octaves`.
     octaves: u32,
     seed: u32,
     stencil: u32,
     strength: f32,
     scale: f32,
-    gain: f32,
-    lacunarity: f32,
     detail: f32,
     gully_weight: f32,
-    ridge_rounding: f32,
-    crease_rounding: f32,
+    rounding: f32,
     slope_onset: f32,
-    flow_reach: f32,
-    assumed_slope: f32,
-    _pad0: f32,
-    /// Filled on the GPU from the reduction buffer, not by the host.
+    /// Filled on the GPU from the reduction buffer, not by the host. Ten
+    /// 4-byte scalars precede it, so its offset is already vec2f-aligned.
     range: [f32; 2],
 }
 
@@ -501,16 +497,10 @@ impl NoiseGen {
                 stencil: burysu_core::erosion::stencil_radius(self.size, &p),
                 strength: p.strength,
                 scale: p.scale,
-                gain: p.gain,
-                lacunarity: p.lacunarity,
                 detail: p.detail,
                 gully_weight: p.gully_weight,
-                ridge_rounding: p.ridge_rounding,
-                crease_rounding: p.crease_rounding,
+                rounding: p.rounding,
                 slope_onset: p.slope_onset,
-                flow_reach: p.flow_reach,
-                assumed_slope: p.assumed_slope,
-                _pad0: 0.0,
                 range: [0.0, 1.0],
             }),
         );

@@ -30,7 +30,8 @@ context-sensitive preset rail, live viewport, status bar.*
   computed in WGSL compute shaders (validated bit-close against CPU
   references), regenerating live as you drag sliders.
 - **Erosion filter**: branching gullies and ridges, evaluated per point in a
-  single compute pass — no simulation, no droplets. It is a *filter*, so it
+  single compute pass — no simulation, no droplets. Seven sliders, each one
+  kept because it measurably changes the picture across its whole range. It is a *filter*, so it
   applies over any generator or an imported heightmap, and it is
   non-destructive: the parameters live in the document and re-run after every
   regenerate, so dragging a slider never compounds and re-rolling the seed

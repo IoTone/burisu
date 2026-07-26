@@ -96,18 +96,19 @@ non-modal escape: Esc always cancels, changes preview live before Apply.
   seed dice button, octaves/gain/lacunarity sliders; "New random" is one click.
 - Brushes: raise / lower / smooth / flatten / noise; size & strength; applied on
   the 2D canvas with instant 3D update.
-- Erosion filter block: on/off, strength, gully size, octaves, detail spread,
-  gully weight, sediment opacity, plus a collapsed *shaping* group (rounding,
-  flow reach, slope onset, flow persistence, lacunarity, gain).
-  Non-destructive, so every control is an ordinary undoable edit. Credits the
-  technique inline —
+- Erosion filter block: on/off, then seven sliders — strength, gully size,
+  coverage, detail spread, gully weight, rounding, sediment. No collapsed
+  "advanced" drawer: a control worth shipping is worth showing, and one that
+  has to be hidden is usually one that should have been a constant. The set
+  was chosen by measurement, not taste — see the `ErosionFilter` doc comment
+  for what was cut and why. Non-destructive, so every control is an ordinary
+  undoable edit. Credits the technique inline —
   [Fast and Gorgeous Erosion Filter](https://blog.runevision.com/2026/03/fast-and-gorgeous-erosion-filter.html).
-- Simulated erosion block: thermal and hydraulic **amounts** — a slider and a
-  number stepper per kind, both bound to the same document field. Deliberately
-  not a "run it again" button: an amount can be taken back down, a button press
-  can only ever add. The renderer re-derives the terrain from the generator
-  each time, so the slider is reversible and undo is a two-integer patch rather
-  than an embedded heightmap.
+- Simulated erosion block: thermal and hydraulic **amounts**, one slider each.
+  Deliberately not a "run it again" button: an amount can be taken back down,
+  a button press can only ever add. The renderer re-derives the terrain from
+  the generator each time, so the slider is reversible and undo is a
+  two-integer patch rather than an embedded heightmap.
 - Filters row: posterize/terrace, invert — each opens a small parameter
   popover with live preview and Apply.
 - Import/export heightmap PNG buttons.

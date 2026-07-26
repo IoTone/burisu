@@ -16,21 +16,15 @@
 
 struct FilterParams {
   size: u32,
-  octaves: u32,
+  octaves: u32,      // derived from the map size, not dialled
   seed: u32,
   stencil: u32,      // gradient half-stencil, in texels
   strength: f32,
   scale: f32,
-  gain: f32,
-  lacunarity: f32,
   detail: f32,
   gully_weight: f32,
-  ridge_rounding: f32,
-  crease_rounding: f32,
+  rounding: f32,
   slope_onset: f32,
-  flow_reach: f32,
-  assumed_slope: f32,
-  _pad0: f32,
   // The reduced (min, max) of `f_src`, copied in from the reduction buffer
   // on the GPU. It rides in the params struct rather than its own binding:
   // compat mode allows only four storage buffers per compute stage
@@ -55,6 +49,10 @@ const OCTAVE_ONSET: f32 = 1.25;
 const INPUT_ROUNDING: f32 = 0.1;
 const RIDGE_INPUT_ONSET: f32 = 2.24;
 const RIDGE_OCTAVE_ONSET: f32 = 1.5;
+// Promoted out of the UI — see the Rust reference for the measurements.
+const LACUNARITY: f32 = 2.0;
+const GAIN: f32 = 0.62;
+const ASSUMED_SLOPE: f32 = 1.5;
 const EPS: f32 = 1e-6;
 const TAU: f32 = 6.2831853;
 
@@ -72,10 +70,6 @@ fn round_toe(t: f32, width: f32) -> f32 {
 
 fn pow_inv(t: f32, power: f32) -> f32 {
   return 1.0 - pow(1.0 - clamp(t, 0.0, 1.0), power);
-}
-
-fn rounding_at(signal: f32) -> f32 {
-  return mix(F.crease_rounding, F.ridge_rounding, clamp(signal + 0.5, 0.0, 1.0));
 }
 
 fn jitter2(x: i32, y: i32, seed: u32) -> vec2f {
@@ -123,7 +117,7 @@ fn erosion_at(uv: vec2f, height: f32, grad: vec2f) -> vec2f {
   var rounding_scale = 1.0;
 
   let slope = max(length(grad), EPS);
-  let input_rounding = rounding_at(altitude) * INPUT_ROUNDING * F.slope_onset;
+  let input_rounding = F.rounding * INPUT_ROUNDING * F.slope_onset;
   var mask = ease_out(round_toe(slope * F.slope_onset, input_rounding));
 
   // The ridge map runs the same recursion without the rounding or the gully
@@ -132,7 +126,7 @@ fn erosion_at(uv: vec2f, height: f32, grad: vec2f) -> vec2f {
   var ridge_mask = ease_out(slope * F.slope_onset * RIDGE_INPUT_ONSET);
   var ridge = 0.0;
 
-  let assumed = F.assumed_slope * F.strength * TAU;
+  let assumed = ASSUMED_SLOPE * F.strength * TAU;
   var flow = grad / slope * assumed;
 
   for (var octave = 0u; octave < F.octaves; octave++) {
@@ -153,16 +147,16 @@ fn erosion_at(uv: vec2f, height: f32, grad: vec2f) -> vec2f {
     carved += faded * strength;
     fade = faded;
 
-    let octave_rounding = rounding_at(w.x) * rounding_scale * OCTAVE_ONSET;
+    let octave_rounding = F.rounding * rounding_scale * OCTAVE_ONSET;
     let opens = ease_out(round_toe(steepness * OCTAVE_ONSET, octave_rounding));
     mask = pow_inv(mask, F.detail) * opens;
 
     ridge = mix(ridge, w.x, ridge_mask);
     ridge_mask *= ease_out(steepness * RIDGE_OCTAVE_ONSET);
 
-    strength *= F.gain;
-    freq *= F.lacunarity;
-    rounding_scale *= F.lacunarity;
+    strength *= GAIN;
+    freq *= LACUNARITY;
+    rounding_scale *= LACUNARITY;
   }
 
   return vec2f(carved, ridge * (1.0 - ridge_mask));

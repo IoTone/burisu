@@ -44,53 +44,50 @@ use serde::{Deserialize, Serialize};
 
 use crate::terrain::lattice;
 
-/// Artist-facing controls. Every field is safe to animate per-frame; the
-/// kernel re-reads them each dispatch.
+/// Artist-facing controls — and *only* those. Seven, all visible in the
+/// Terrain Lab, no collapsed "advanced" drawer.
+///
+/// The filter has a dozen more numbers in it. They live below as constants,
+/// because measuring each one over its whole slider range (mean per-channel
+/// difference in a rendered frame) put them in one of two groups: the ones
+/// that reshape the terrain, and the ones that either stop responding partway
+/// along the slider or only ever make the result worse. Octave count was the
+/// clearest case — above the Nyquist limit for the map size it changed
+/// *nothing*, which for the default gully scale was five eighths of its
+/// travel. That is worse than no control at all, so the count is now derived
+/// (see [`effective_octaves`]) and the rest are pinned at the value that won.
+///
+/// Every field is safe to animate per-frame; the kernel re-reads them each
+/// dispatch. `#[serde(default)]` is on the struct, not the fields, so a
+/// document written against an older or newer field set still loads.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ErosionFilter {
     /// Depth of the carving, in gully-wavelength units — the height offset is
     /// `strength * scale`, so gully *steepness* holds still when `scale` moves.
     pub strength: f32,
     /// Wavelength of the coarsest gullies, as a fraction of the map width.
+    /// Also sets how many octaves resolve, so this is the size *and* the
+    /// count control.
     pub scale: f32,
-    /// Number of gully octaves; each is `lacunarity`× smaller.
-    pub octaves: u32,
-    /// Amplitude falloff per octave.
-    pub gain: f32,
-    /// Frequency step per octave.
-    pub lacunarity: f32,
     /// How far fine gullies spread off the steep faces. Lower keeps fine
     /// detail on steep ground only; higher lets it creep everywhere.
     pub detail: f32,
     /// Share of each octave that is gully rather than inherited ridge shape.
     /// Below 1 the peaks stay pointed — the article's "gully weight" trade.
     pub gully_weight: f32,
-    /// Softens ridge crests (0 = razor sharp).
-    pub ridge_rounding: f32,
-    /// Softens gully floors — the look of sediment settling in them.
-    pub crease_rounding: f32,
-    /// Input steepness at which erosion reaches full strength. Lower lets
-    /// erosion creep onto flatter ground.
+    /// Softens crests and gully floors alike (0 = razor sharp). The technique
+    /// allows separate values for the two; measured over their ranges they
+    /// were the two weakest controls in the filter, so they share one slider.
+    pub rounding: f32,
+    /// Input steepness at which erosion reaches full strength — how much of
+    /// the terrain gets gullies at all. Higher reaches onto flatter ground.
     pub slope_onset: f32,
-    /// How far the gullies look ahead when deciding which way is downhill,
-    /// in gully wavelengths. This one has no counterpart in the original
-    /// technique — it exists because we read the slope off a grid instead of
-    /// differentiating a smooth function, so we get to choose the scale we
-    /// read it at. Small values follow every local bump and break the streaks
-    /// up; larger ones follow the mountain and let a gully run its whole face.
-    pub flow_reach: f32,
     /// Opacity of the sediment the material deposits along the gully floors
     /// — the pale alluvium that makes a mountainside read as eroded even
     /// where the geometry is subtle. 0 turns it off; the ridge map that
     /// places it is computed either way, since the height path needs it.
     pub sediment: f32,
-    /// How firmly gullies hold the base terrain's downhill direction, as a
-    /// multiple of one gully's own steepness. The input slope's real magnitude
-    /// is discarded — only its direction is used — because an un-eroded peak
-    /// rounds off to no slope at all while a real one is as steep as its
-    /// flanks. Low values let each octave swing away from the last (tangled,
-    /// leafy); high values keep every octave marching downhill (combed).
-    pub assumed_slope: f32,
 }
 
 impl Default for ErosionFilter {
@@ -98,17 +95,11 @@ impl Default for ErosionFilter {
         Self {
             strength: 0.7,
             scale: 0.11,
-            octaves: 6,
-            gain: 0.62,
-            lacunarity: 2.0,
             detail: 1.5,
             gully_weight: 0.6,
-            ridge_rounding: 0.2,
-            crease_rounding: 0.0,
+            rounding: 0.2,
             slope_onset: 0.25,
-            flow_reach: 3.0,
             sediment: 0.55,
-            assumed_slope: 1.5,
         }
     }
 }
@@ -122,17 +113,11 @@ impl ErosionFilter {
         Self {
             strength: f(self.strength, 0.0, 2.0),
             scale: f(self.scale, 0.01, 1.0),
-            octaves: self.octaves.clamp(1, MAX_OCTAVES),
-            gain: f(self.gain, 0.1, 0.9),
-            lacunarity: f(self.lacunarity, 1.2, 4.0),
             detail: f(self.detail, 0.2, 6.0),
             gully_weight: f(self.gully_weight, 0.0, 1.0),
-            ridge_rounding: f(self.ridge_rounding, 0.0, 1.0),
-            crease_rounding: f(self.crease_rounding, 0.0, 1.0),
+            rounding: f(self.rounding, 0.0, 1.0),
             slope_onset: f(self.slope_onset, 0.05, 8.0),
-            flow_reach: f(self.flow_reach, 0.1, 8.0),
             sediment: f(self.sediment, 0.0, 1.0),
-            assumed_slope: f(self.assumed_slope, 0.05, 4.0),
         }
     }
 }
@@ -167,6 +152,33 @@ const INPUT_ROUNDING: f32 = 0.1;
 /// come out thin.
 const RIDGE_INPUT_ONSET: f32 = 2.24;
 const RIDGE_OCTAVE_ONSET: f32 = 1.5;
+// The four parameters promoted out of the UI. Each is set to the value that
+// measured best over its old slider range.
+
+/// Frequency step per octave. Two is the value every octave count, rounding
+/// scale and Nyquist estimate below is reasoned in; moving it mostly just
+/// trades gully count against gully size, which `scale` already does.
+const LACUNARITY: f32 = 2.0;
+/// Amplitude falloff per octave. Below ~0.5 the fine gullies vanish, above
+/// ~0.7 they overwhelm the coarse ones.
+const GAIN: f32 = 0.62;
+/// How firmly gullies hold the base terrain's downhill direction, as a
+/// multiple of one gully's own steepness. The input slope's real magnitude is
+/// discarded — only its direction is used — because an un-eroded peak rounds
+/// off to no slope at all while a real one is as steep as its flanks. Low
+/// values let each octave swing away from the last (tangled, leafy); high
+/// values keep every octave marching downhill (combed). Measured, everything
+/// from 1 to 4 looked much the same and only the near-zero end stood out — as
+/// a mess.
+const ASSUMED_SLOPE: f32 = 1.5;
+/// How far the gullies look ahead when deciding which way is downhill, in
+/// gully wavelengths. No counterpart in the original technique: it exists
+/// because we read the slope off a grid instead of differentiating a smooth
+/// function, so we get to choose the scale we read it at. Below ~2 the
+/// streaks follow every local bump and break up; above ~3 the picture stops
+/// changing, so there was nothing on the far half of the slider to choose.
+const FLOW_REACH: f32 = 3.0;
+
 /// Texels per gully wavelength below which an octave is dropped. A stripe
 /// thinner than this is sampled below Nyquist and reads as scratchy noise
 /// rather than as gullies.
@@ -188,11 +200,13 @@ pub struct FilterSample {
 /// * `height` — input height, normalized to [0,1].
 /// * `grad` — input gradient (∂h/∂u, ∂h/∂v), measured at the gully scale.
 /// * `seed` — the terrain seed; same seed, same gullies.
+/// * `octaves` — how many to run; callers pass [`effective_octaves`].
 pub fn sample(
     uv: [f32; 2],
     height: f32,
     grad: [f32; 2],
     p: &ErosionFilter,
+    octaves: u32,
     seed: u32,
 ) -> FilterSample {
     // The fade target: −1 in the valleys, +1 on the peaks. Wherever the mask
@@ -209,7 +223,7 @@ pub fn sample(
     let slope = (grad[0] * grad[0] + grad[1] * grad[1]).sqrt().max(EPS);
 
     // Mask: 1 = this octave carves, 0 = it fades to the target instead.
-    let input_rounding = rounding_at(p, altitude) * INPUT_ROUNDING * p.slope_onset;
+    let input_rounding = p.rounding * INPUT_ROUNDING * p.slope_onset;
     let mut mask = ease_out(round_toe(slope * p.slope_onset, input_rounding));
 
     // The ridge map runs the same recursion without the rounding or the gully
@@ -228,10 +242,10 @@ pub fn sample(
     // octave — makes branching independent of `strength` and `scale`, so
     // turning erosion up carves deeper without also stirring it into a mess.
     let gully_steepness = p.strength * std::f32::consts::TAU;
-    let assumed = p.assumed_slope * gully_steepness;
+    let assumed = ASSUMED_SLOPE * gully_steepness;
     let mut flow = [grad[0] / slope * assumed, grad[1] / slope * assumed];
 
-    for octave in 0..p.octaves {
+    for octave in 0..octaves {
         let dir = normalize_or(flow, [0.0, 1.0]);
         let w = stripes(
             [uv[0] * freq, uv[1] * freq],
@@ -259,18 +273,18 @@ pub fn sample(
 
         // This octave's own crests and floors now join the mask, so the next
         // (smaller) octave cannot carve across them.
-        let octave_rounding = rounding_at(p, w.cosine) * rounding_scale * OCTAVE_ONSET;
+        let octave_rounding = p.rounding * rounding_scale * OCTAVE_ONSET;
         let opens = ease_out(round_toe(steepness * OCTAVE_ONSET, octave_rounding));
         mask = pow_inv(mask, p.detail) * opens;
 
         ridge = lerp(ridge, w.cosine, ridge_mask);
         ridge_mask *= ease_out(steepness * RIDGE_OCTAVE_ONSET);
 
-        strength *= p.gain;
-        freq *= p.lacunarity;
+        strength *= GAIN;
+        freq *= LACUNARITY;
         // Rounding is specified in world size, so it grows with the frequency:
         // one setting rounds every octave by the same physical amount.
-        rounding_scale *= p.lacunarity;
+        rounding_scale *= LACUNARITY;
     }
 
     FilterSample {
@@ -281,11 +295,6 @@ pub fn sample(
         height: carved,
         ridge: ridge * (1.0 - ridge_mask),
     }
-}
-
-/// Rounding to use where the surface reads as `signal` (+1 ridge, −1 crease).
-fn rounding_at(p: &ErosionFilter, signal: f32) -> f32 {
-    lerp(p.crease_rounding, p.ridge_rounding, clamp01(signal + 0.5))
 }
 
 /// A blended stripe wave: the cosine (height), the sine (slope along the
@@ -417,19 +426,23 @@ fn normalize_or(v: [f32; 2], fallback: [f32; 2]) -> [f32; 2] {
 /// and tiny scales stay sane. Shared with the GPU kernel so both sample the
 /// same slope.
 pub fn stencil_radius(size: u32, params: &ErosionFilter) -> u32 {
-    ((params.scale * params.flow_reach * 0.5 * size as f32).round() as u32)
-        .clamp(1, (size / 4).max(1))
+    ((params.scale * FLOW_REACH * 0.5 * size as f32).round() as u32).clamp(1, (size / 4).max(1))
 }
 
-/// Octaves worth running at this resolution: the rest would land below
-/// Nyquist and add scratch, not gullies. Callers pass the result to
-/// [`sample`], so a 256² preview and a 1024² export agree on everything they
-/// can both resolve.
+/// How many octaves this map can actually resolve — every one whose stripes
+/// are still wider than [`MIN_TEXELS_PER_GULLY`], up to [`MAX_OCTAVES`].
+/// Anything past that lands below Nyquist and adds scratch, not gullies,
+/// which is why this is derived rather than dialled: the slider it replaces
+/// went dead partway along and gave no sign of where.
+///
+/// Callers pass the result to [`sample`], so a 256² preview and a 1024²
+/// export agree on everything they can both resolve, and the export simply
+/// carries further.
 pub fn effective_octaves(size: u32, params: &ErosionFilter) -> u32 {
     let mut texels = params.scale * size as f32;
     let mut n = 0;
-    while n < params.octaves && texels >= MIN_TEXELS_PER_GULLY {
-        texels /= params.lacunarity;
+    while n < MAX_OCTAVES && texels >= MIN_TEXELS_PER_GULLY {
+        texels /= LACUNARITY;
         n += 1;
     }
     n.max(1)
@@ -467,8 +480,8 @@ fn normalized(data: &[f32]) -> Vec<f32> {
 /// WGSL kernel. Output is in normalized units (input range mapped to [0,1],
 /// plus the erosion offset); callers renormalize downstream.
 pub fn apply(data: &mut [f32], size: u32, params: &ErosionFilter, seed: u32) {
-    let mut p = params.sanitized();
-    p.octaves = effective_octaves(size, &p);
+    let p = params.sanitized();
+    let octaves = effective_octaves(size, &p);
     let src = normalized(data);
     let r = stencil_radius(size, &p);
     let inv = 1.0 / size as f32;
@@ -476,7 +489,14 @@ pub fn apply(data: &mut [f32], size: u32, params: &ErosionFilter, seed: u32) {
         for x in 0..size {
             let i = (y * size + x) as usize;
             let grad = gradient_at(&src, size, x, y, r);
-            let s = sample([x as f32 * inv, y as f32 * inv], src[i], grad, &p, seed);
+            let s = sample(
+                [x as f32 * inv, y as f32 * inv],
+                src[i],
+                grad,
+                &p,
+                octaves,
+                seed,
+            );
             data[i] = src[i] + s.height;
         }
     }
@@ -485,8 +505,8 @@ pub fn apply(data: &mut [f32], size: u32, params: &ErosionFilter, seed: u32) {
 /// Ridge map for the whole grid: −1 in creases, +1 on ridges. Kept separate so
 /// the height path pays nothing when nothing wants sediment.
 pub fn ridge_map(data: &[f32], size: u32, params: &ErosionFilter, seed: u32) -> Vec<f32> {
-    let mut p = params.sanitized();
-    p.octaves = effective_octaves(size, &p);
+    let p = params.sanitized();
+    let octaves = effective_octaves(size, &p);
     let src = normalized(data);
     let r = stencil_radius(size, &p);
     let inv = 1.0 / size as f32;
@@ -495,7 +515,8 @@ pub fn ridge_map(data: &[f32], size: u32, params: &ErosionFilter, seed: u32) -> 
         for x in 0..size {
             let i = (y * size + x) as usize;
             let grad = gradient_at(&src, size, x, y, r);
-            out[i] = sample([x as f32 * inv, y as f32 * inv], src[i], grad, &p, seed).ridge;
+            let uv = [x as f32 * inv, y as f32 * inv];
+            out[i] = sample(uv, src[i], grad, &p, octaves, seed).ridge;
         }
     }
     out
@@ -597,7 +618,7 @@ mod tests {
         let mut s = p.strength * p.scale;
         for _ in 0..effective_octaves(128, &p) {
             budget += s;
-            s *= p.gain;
+            s *= GAIN;
         }
         let worst = before
             .iter()
@@ -608,16 +629,16 @@ mod tests {
     }
 
     #[test]
-    fn octaves_drop_out_when_they_stop_resolving() {
+    fn octaves_follow_what_the_map_can_resolve() {
         let p = ErosionFilter::default();
-        // Never more than asked for, never fewer than one, and monotonic in
+        // Never over the loop bound, never fewer than one, and monotonic in
         // resolution — doubling the map can only ever add detail.
         let counts: Vec<u32> = [16u32, 64, 256, 512, 1024, 4096]
             .iter()
             .map(|s| effective_octaves(*s, &p))
             .collect();
         assert!(
-            counts.iter().all(|n| (1..=p.octaves).contains(n)),
+            counts.iter().all(|n| (1..=MAX_OCTAVES).contains(n)),
             "{counts:?}"
         );
         assert!(counts.windows(2).all(|w| w[1] >= w[0]), "{counts:?}");
@@ -625,7 +646,28 @@ mod tests {
             counts[0] < counts[counts.len() - 1],
             "resolution never mattered"
         );
-        assert_eq!(effective_octaves(4096, &p), p.octaves);
+        // And a map coarse and large enough saturates at the loop bound.
+        let huge = ErosionFilter { scale: 0.5, ..p };
+        assert_eq!(effective_octaves(4096, &huge), MAX_OCTAVES);
+        // Coarser gullies resolve for longer: scale is the count control now.
+        let coarse = ErosionFilter { scale: 0.4, ..p };
+        assert!(effective_octaves(256, &coarse) > effective_octaves(256, &p));
+    }
+
+    /// The whole point of pruning: a document that predates the current field
+    /// set still loads, filling the gaps from `Default` rather than failing
+    /// and taking the autosave with it.
+    #[test]
+    fn documents_from_an_older_field_set_still_load() {
+        let json = r#"{"strength":0.9,"scale":0.2,"octaves":6,"gain":0.5,
+                       "lacunarity":2.0,"ridge_rounding":0.3,"crease_rounding":0.1,
+                       "flow_reach":2.0,"assumed_slope":1.0}"#;
+        let p: ErosionFilter = serde_json::from_str(json).unwrap();
+        assert_eq!(p.strength, 0.9);
+        assert_eq!(p.scale, 0.2);
+        // Dropped fields are gone; everything they don't name comes from Default.
+        assert_eq!(p.rounding, ErosionFilter::default().rounding);
+        assert_eq!(p.sediment, ErosionFilter::default().sediment);
     }
 
     #[test]
@@ -661,20 +703,15 @@ mod tests {
         let p = ErosionFilter {
             strength: f32::INFINITY,
             scale: 0.0,
-            octaves: 999,
-            gain: -5.0,
-            lacunarity: 0.0,
             detail: 0.0,
             gully_weight: 12.0,
-            ridge_rounding: -1.0,
-            crease_rounding: 9.0,
+            rounding: -1.0,
             slope_onset: 0.0,
-            flow_reach: 0.0,
             sediment: -3.0,
-            assumed_slope: 0.0,
         }
         .sanitized();
-        assert!(p.octaves <= MAX_OCTAVES && p.scale > 0.0 && p.strength.is_finite());
+        assert!(p.scale > 0.0 && p.strength.is_finite());
+        assert!(effective_octaves(64, &p) <= MAX_OCTAVES);
         let mut d = base(64);
         apply(&mut d, 64, &p, 0);
         assert!(d.iter().all(|h| h.is_finite()));
