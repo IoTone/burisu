@@ -21,6 +21,8 @@ import init, {
   burysu_set_kind,
   burysu_scene_presets,
   burysu_apply_scene_preset,
+  burysu_flyby,
+  burysu_flyby_stop,
   burysu_effective_sky,
   burysu_set_sky,
   burysu_muse,
@@ -215,6 +217,21 @@ export function captureCoalesce() {
   const coalescing = gesture && gestureEdited;
   if (gesture) gestureEdited = true;
   return coalescing;
+}
+
+/**
+ * Fly the camera. `kind` is 'orbit', 'flyover' or 'through_valley'.
+ *
+ * Not an edit: it changes no document state, so there is nothing for undo to
+ * take back and nothing lands in the macro transcript. Grabbing the camera
+ * stops it.
+ */
+export function flyby(kind, seconds = 12) {
+  burysu_flyby(kind, seconds);
+}
+
+export function stopFlyby() {
+  burysu_flyby_stop();
 }
 
 /** The starter scenes the Create rail offers. */

@@ -5,6 +5,7 @@
 pub mod color;
 pub mod command;
 pub mod erosion;
+pub mod flyby;
 pub mod io;
 pub mod material;
 pub mod pick;
@@ -17,6 +18,7 @@ pub mod terrain;
 pub use color::{linear_to_srgb, srgb_to_linear};
 pub use command::{Command, CommandError, Document, Event};
 pub use erosion::ErosionFilter;
+pub use flyby::{Keyframe, Path, PathKind};
 pub use material::{
     material_layers, material_sediment, material_vegetation, MaterialLayer, MATERIAL_PRESETS,
 };

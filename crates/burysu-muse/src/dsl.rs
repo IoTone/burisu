@@ -8,6 +8,28 @@ use serde::{Deserialize, Serialize};
 
 pub const DSL_VERSION: u32 = 1;
 
+/// The action vocabulary, written for a language model to read.
+///
+/// It is a *closed* list, and that is the point of the tier design (FR-AST-3):
+/// every tier emits the same [`Action`]s, which are then schema-validated and
+/// compiled by the same deterministic code as the offline parser. A model that
+/// invents an op is caught by serde before anything touches the document, and
+/// the request falls back to Tier 0 — so the worst a bad model can do is be
+/// unhelpful, never wrong about the scene.
+pub const VOCABULARY: &str = r#"Reply with ONLY a JSON array of actions. No prose, no code fence.
+Each action is an object with an "op" field:
+{"op":"terrain","style":S,"scale":"small"|"medium"|"large","seed":<int|null>}
+   S = mountains|hills|dunes|moonscape|volcano|snowy|plains|mesa|canyon
+{"op":"water","level":"valley_floor"|"shallow"|"deep"|<0.0-1.0>}
+{"op":"sky","preset":"clear_day"|"dusk"|"night"|"overcast"}
+{"op":"material","material":"verdant"|"desert"|"volcanic"|"arctic"}
+{"op":"erode","kind":"thermal"|"hydraulic","amount":"a_little"|"some"|"a_lot"}
+{"op":"object","shape":"sphere"|"cube"|"cylinder"|"cone"|"torus","count":<1-32>}
+{"op":"flyby","kind":"orbit"|"flyover"|"through_valley","duration_s":<float>}
+{"op":"move","id":<int>,"to":[x,y,z]} {"op":"remove","id":<int>}
+{"op":"hide","id":<int>} {"op":"show","id":<int>} {"op":"clear"}
+Prefer the fewest actions that answer the request. Omit what was not asked for."#;
+
 /// One intent operation. Serializes as `{ "op": "terrain", ... }` — the wire
 /// format an LLM tier would emit; extend by adding variants only.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

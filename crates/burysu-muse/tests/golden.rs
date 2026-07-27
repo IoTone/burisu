@@ -169,6 +169,12 @@ fn corpus() -> Vec<Case> {
             &[Terrain(Hills, Some(Scale::Small))],
         ),
         only("a low plateau", &[Terrain(Mesa, Some(Scale::Small))]),
+        // ---- flyby: navigational, never creative ----
+        only("fly through the valley", &[Flyby(FlybyKind::ThroughValley)]),
+        only("fly over the mountains", &[Flyby(FlybyKind::Flyover)]),
+        only("orbit the scene", &[Flyby(FlybyKind::Orbit)]),
+        only("circle around", &[Flyby(FlybyKind::Orbit)]),
+        only("make a flyby", &[Flyby(FlybyKind::Orbit)]),
         // ---- water ----
         only("a lake", &[Water(ValleyFloor)]),
         only("the sea", &[Water(ValleyFloor)]),

@@ -153,6 +153,20 @@ context-sensitive preset rail, live viewport, status bar.*
   same DSL.
 - **Semantic, scene-relative vocabulary**: `water level=valley_floor` resolves
   to the 30th percentile of the *actual* terrain heights, not a fixed number.
+- **Camera flyby**: `orbit the scene`, `fly over the mountains`, `fly through
+  the valley` — or the three buttons on the top bar. Catmull-Rom paths through
+  control points a generator places, and the valley generator reads the terrain
+  as displayed to find the low ground. Every path is lifted clear of the ground
+  along the whole curve, not just at its keys: the valley path deliberately
+  puts its keys in the lowest ground on the map, and the spline between two
+  such points otherwise sails straight through the ridge between them.
+- **Optional LLM tiers**, off by default and configured on the prompt bar. A
+  tier only supplies *actions* in the same closed vocabulary; the reply is
+  schema-validated in Rust before anything touches the scene and then compiled
+  by the same deterministic code as the offline parser, so a bad model can be
+  unhelpful but never wrong about your document. One repair retry, then Tier 0,
+  which is always the floor. Your sentence and a two-line scene summary are all
+  that leave the machine.
 - **Macro recorder**: every discrete edit — typed, clicked, or applied in a lab
   — is echoed to a transcript you can **save as a replayable `.muse` script**
   and load back.
@@ -231,7 +245,7 @@ Full setup, measurements, and the reasons behind every flag:
 | M4 | Svelte workspace, Labs, gizmos, autosave/recovery | 🔨 build complete; UX hallway test remaining |
 | M4.6 | Landforms (bedding, concentration), water surface, debt paydown | ✅ |
 | M4.7 | GPU-placed, indirectly-drawn vegetation | ✅ |
-| M-AI | Muse assistant (Scene Intent DSL, REPL, LLM tiers) & flyby | 🔨 Tier 0 + REPL/control surface done; LLM tiers + flyby remain |
+| M-AI | Muse assistant (Scene Intent DSL, REPL, LLM tiers) & flyby | 🔨 Tier 0, REPL, LLM tiers and flyby done; WebCodecs export remains |
 | M5 | Progressive ray-traced final renderer | — |
 | M6 | Hardening & 1.0 | — |
 

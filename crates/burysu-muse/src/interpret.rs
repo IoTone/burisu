@@ -34,7 +34,11 @@ pub fn interpret(text: &str) -> Interpretation {
     // --- flyby is navigational, not creative: "fly through the mountain"
     // means move the camera, so it's exclusive — incidental style words
     // ("the mountain") describe the target, they don't build terrain.
-    if has("flyby") || phrase("fly through") || phrase("fly over") || phrase("fly around") {
+    if has_any(&["flyby", "orbit", "circle"])
+        || phrase("fly through")
+        || phrase("fly over")
+        || phrase("fly around")
+    {
         let kind = if phrase("through") {
             FlybyKind::ThroughValley
         } else if phrase("over") {

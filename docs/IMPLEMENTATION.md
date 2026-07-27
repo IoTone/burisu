@@ -121,13 +121,29 @@ snapshot size becomes a problem at 1024²+.
   "clear skies" wiping the scene, and "torus" being mis-singularized). ✅
 - Muse prompt bar UI, plan card, provenance caption (UX §5.4). ✅
 - Tier 2 (OpenAI-compatible endpoint) and Tier 3 (Anthropic API,
-  `claude-haiku-4-5`, structured outputs) providers behind the shared
-  `MuseProvider` interface; Settings ▸ Assistant panel.
+  `claude-haiku-4-5`) behind one settings panel on the prompt bar, off by
+  default. ✅ A tier is only a *source of actions*: it never sees the document,
+  cannot emit a command, and its reply is a Scene Intent DSL array
+  schema-validated in Rust (`plan_from_json`) before anything touches the
+  scene — from there it is compiled by the same deterministic code as the
+  offline parser. One repair retry, then Tier 0, which is always the floor.
+  What leaves the device is the user's sentence and a two-line scene summary
+  (`burysu_muse_context`), and nothing else.
 - Tier 1 (wllama in-browser model) behind an experimental flag — promoted only
   if it passes the accuracy/latency gates in ASSISTANT.md §8.
-- Flyby: spline camera paths, semantic path generators, viewport playback,
-  WebCodecs 720p30 export. (Parsed as an action today; compiler returns a
-  "arrives with M5" note — the renderer milestone lands the capability.)
+- Flyby: Catmull-Rom camera paths with semantic generators (orbit, flyover,
+  through-the-valley) and viewport playback. ✅ The valley path reads the
+  terrain *as displayed* to find the low ground, and every path is lifted above
+  the ground along the whole curve rather than only at its control points —
+  clearing the keys is not enough when the keys are deliberately in the lowest
+  ground on the map. A flyby is not an edit: it produces no commands, so undo
+  has nothing to take back, and grabbing the camera stops it where it is.
+  WebCodecs 720p30 export remains (NFR-11).
+- Note on FR-AST-4: the "one undo group" half is done. The "no mutation before
+  approval" half is *deliberately not* how the bar behaves — it applies, then
+  shows what it did with one-press undo, which reads better for edits this
+  cheap to reverse. Worth revisiting with the hallway test rather than
+  assuming.
 - Exit: the three headline phrases work end-to-end on Tier 0 alone, offline,
   on the Pi 5 ✅; flyby export ≥ 1× real time at 720p30 on the Pi 5 (NFR-11).
 

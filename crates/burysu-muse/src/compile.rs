@@ -24,6 +24,10 @@ pub struct Compiled {
     pub commands: Vec<Command>,
     /// (erosion kind as "thermal"/"hydraulic", pass count).
     pub erosions: Vec<(String, u32)>,
+    /// (path kind as `PathKind::word`, duration in seconds). A camera flyby
+    /// changes no document state — it is a way of *looking* at the scene, not
+    /// an edit — so it cannot be a command, and undo must not take it back.
+    pub flyby: Option<(String, f32)>,
     pub notes: Vec<String>,
 }
 
@@ -64,6 +68,9 @@ pub fn compile_with(actions: &[Action], scene: &Scene, displayed: Option<&Height
                 }
                 out.commands.extend(lowered.commands);
                 out.erosions.extend(lowered.erosions);
+                if lowered.flyby.is_some() {
+                    out.flyby = lowered.flyby;
+                }
             }
             Err(note) => out.notes.push(note),
         }
@@ -74,12 +81,14 @@ pub fn compile_with(actions: &[Action], scene: &Scene, displayed: Option<&Height
 struct Lowered {
     commands: Vec<Command>,
     erosions: Vec<(String, u32)>,
+    flyby: Option<(String, f32)>,
 }
 impl Lowered {
     fn cmds(commands: Vec<Command>) -> Self {
         Self {
             commands,
             erosions: Vec::new(),
+            flyby: None,
         }
     }
 }
@@ -223,6 +232,7 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
                 },
                 amount.passes(),
             )],
+            flyby: None,
         },
 
         Action::Remove { id } => {
@@ -286,13 +296,23 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
             Lowered::cmds(commands)
         }
 
-        Action::Flyby { .. } => {
-            return Err("Camera flyby arrives with the renderer milestone (M5).".into())
-        }
+        Action::Flyby { kind, duration_s } => Lowered {
+            commands: Vec::new(),
+            erosions: Vec::new(),
+            flyby: Some((flyby_word(*kind).into(), *duration_s)),
+        },
     })
 }
 
 // ---- style / scale mappings ----
+
+fn flyby_word(k: FlybyKind) -> &'static str {
+    match k {
+        FlybyKind::Orbit => "orbit",
+        FlybyKind::Flyover => "flyover",
+        FlybyKind::ThroughValley => "through_valley",
+    }
+}
 
 fn style_noise(s: Style) -> NoiseKind {
     match s {
