@@ -66,6 +66,9 @@ struct Norm {
 // one texel per quad, which turns the sediment into hard-edged blocks where the
 // grid and the heightmap are the same resolution.
 @group(0) @binding(7) var ridge_map: texture_2d<f32>;
+// The physical sky's view table — ambient light comes from the atmosphere
+// model rather than from two authored colours.
+@group(0) @binding(8) var skyview: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -457,9 +460,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // so an up-facing surface picks up the blue above it and a wall picks up
     // the band it faces. That one change is what puts blue back in the shadows
     // and lets a warm sun read as warm.
-    let horizon = textureLoad(env, vec2<i32>(2, 0), 0).rgb;
-    let zenith = textureLoad(env, vec2<i32>(3, 0), 0).rgb;
-    let sky_ambient = mix(horizon, zenith, normal.y * 0.5 + 0.5) * AMBIENT;
+    let sky_ambient = sky_light(skyview, normal, normalize(sun.xyz)) * AMBIENT;
 
     // Cheap occlusion from the erosion filter's own curvature map: a gully
     // floor sees less of the sky than a ridge does. The ridge map is already
@@ -478,8 +479,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Distance fog: fragment builtin w is 1/clip_w → view depth = 1/w.
     let dist = 1.0 / in.pos.w;
     let f = 1.0 - exp(-pow(max(dist * fog.a * 0.55, 1e-8), 2.0));
+    // Aerial perspective is the sky *in the direction you are looking* — the
+    // light scattered into the path between the eye and the ground — so it
+    // comes from the same table the dome does. An authored fog colour was one
+    // more thing to keep in step with the sky by hand, and at dusk it visibly
+    // failed to.
+    let haze = sample_skyview(skyview, -normalize(in.view), normalize(sun.xyz)) * SKY_EXPOSURE;
     let encode = textureLoad(env, vec2<i32>(7, 0), 0).r;
-    return vec4<f32>(present(mix(lit, fog.rgb, f), encode), 1.0);
+    return vec4<f32>(present(mix(lit, haze, f), encode), 1.0);
 }
 
 // Wireframe preview (classic Bryce nav view) — same displacement, flat color.

@@ -259,6 +259,33 @@ impl Sky {
     }
 
     /// The preset's built-in parameters.
+    /// Adopt a named preset: its parameters *and* its sun. Detaches any custom
+    /// params, because half of someone else's sky is not a preset.
+    pub fn with_preset(&self, name: &str) -> Sky {
+        Sky {
+            preset: name.into(),
+            sun_elevation: Sky::preset_sun_elevation(name),
+            sun_azimuth: self.sun_azimuth,
+            params: None,
+        }
+    }
+
+    /// Where the sun stands, for a named sky. With a physical atmosphere this
+    /// is what a preset actually *is*: the colours are not chosen, they fall
+    /// out of the sun's angle through the air. A preset that only set colours
+    /// and left the sun where it was produced four identical skies.
+    pub fn preset_sun_elevation(name: &str) -> f32 {
+        match name {
+            "dusk" => 2.5,
+            // Below the horizon: no direct sun, and the sky is whatever ozone
+            // and multiple scattering leave behind — which is deep blue, not
+            // black, and is the whole reason twilight looks the way it does.
+            "night" => -7.0,
+            "overcast" => 34.0,
+            _ => 52.0,
+        }
+    }
+
     pub fn preset_params(name: &str) -> SkyParams {
         match name {
             "dusk" => SkyParams {

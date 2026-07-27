@@ -104,8 +104,30 @@ context-sensitive preset rail, live viewport, status bar.*
   one, so a cutout quad is more expensive than the geometry it stands in for.
 
 ### Atmosphere
-- Analytic sky dome with a draggable **sun dome** widget, wind-scrolled 2D
-  clouds, and distance fog. Four presets (clear-day, dusk, night, overcast)
+- **A physical sky.** Rayleigh, Mie and ozone, integrated through a real
+  atmosphere. A horizon-to-zenith gradient is two colours somebody chose; it
+  cannot know that the sky is blue because air scatters short wavelengths
+  sixteen times more than long ones, that a sunset is red because the light has
+  come through fifty times more air than at noon, or that twilight is *blue*
+  rather than grey because ozone absorbs in the middle of the spectrum where
+  nothing else does. A model that contains those gets every hour right at once.
+- Following the shape Sébastien Hillaire published in 2020 — the technique, not
+  the code — the scattering integral is factored into three small tables: a
+  256×64 transmittance table and a 32×32 multiple-scattering table that depend
+  only on the air, and a 192×108 sky-view table rebuilt when the sun moves. So
+  dragging the sun costs one small pass and moving the camera costs nothing.
+  The multiple-scattering term is the one single-scattering models are missing,
+  and without it a clear sky is far too dark away from the sun and twilight
+  collapses to black.
+- **Everything else reads the same table.** Ambient light on terrain, objects
+  and plants is the sky in the direction the surface faces — so a slope facing
+  the sunset is lit warm and the one behind it is lit blue. Aerial perspective
+  is the sky in the direction you are *looking*, which is what haze physically
+  is. Water reflects the table itself, so a reflection and the sky it reflects
+  are the same numbers rather than two approximations of each other.
+- A sky preset is therefore a **sun elevation** and an aerosol density, not a
+  set of colours: the colours fall out.
+- A draggable **sun dome** widget, wind-scrolled 2D clouds, and distance fog. Four presets (clear-day, dusk, night, overcast)
   are starting points — the **Sky Lab designs every parameter**: sun
   brightness and color, horizon/zenith colors, fog color and density, and
   cloud coverage/scale/softness. Custom skies detach from their preset and
@@ -296,6 +318,7 @@ Full setup, measurements, and the reasons behind every flag:
 | M4.6 | Landforms (bedding, concentration), water surface, debt paydown | ✅ |
 | M4.7 | GPU-placed, indirectly-drawn vegetation | ✅ |
 | M4.8 | Landform structure, shoreline materials, sky ambient | ✅ |
+| M4.9 | Physically based atmosphere driving sky, ambient and haze | ✅ |
 | M-AI | Muse assistant (Scene Intent DSL, REPL, LLM tiers) & flyby | 🔨 Tier 0, REPL, LLM tiers and flyby done; WebCodecs export remains |
 | M5 | Progressive ray-traced final renderer | — |
 | M6 | Hardening & 1.0 | — |

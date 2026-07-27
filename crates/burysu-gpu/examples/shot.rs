@@ -30,10 +30,9 @@ fn main() -> Result<(), String> {
 
     let mut doc = Document::default();
     doc.dispatch(Command::SetSky {
-        sky: Sky {
-            preset: sky_name,
-            ..Sky::default()
-        },
+        // `with_preset`, not a bare rename: with a physical atmosphere the
+        // preset's *sun elevation* is what makes it that time of day.
+        sky: Sky::default().with_preset(&sky_name),
     })
     .map_err(|e| e.to_string())?;
 

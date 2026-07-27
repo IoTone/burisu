@@ -6,6 +6,7 @@
 mod camera;
 mod mesh;
 mod noise;
+pub mod sky_lut;
 pub mod veg;
 
 pub use camera::OrbitCamera;
@@ -143,6 +144,9 @@ pub struct Renderer {
     water_bgl: wgpu::BindGroupLayout,
     water_pipeline: wgpu::RenderPipeline,
     vegetation: veg::Vegetation,
+    /// The physical sky's lookup tables. Rebuilt when the sun or the
+    /// atmosphere moves, and read by the dome and by every ambient term.
+    sky_tables: sky_lut::SkyTables,
     /// Bumped whenever the heights change, so the scatter re-places without
     /// having to compare a heightmap against itself.
     terrain_generation: u64,
@@ -381,6 +385,10 @@ impl Renderer {
             },
             count: None,
         };
+        // The physical sky's tables. Built before anything that reads them,
+        // which by now is every shader that computes an ambient term.
+        let sky_tables = sky_lut::SkyTables::new(&device);
+
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("terrain bgl"),
             entries: &[
@@ -449,6 +457,7 @@ impl Renderer {
                     },
                     count: None,
                 },
+                texture_entry(8, wgpu::ShaderStages::FRAGMENT),
             ],
         });
         let bind_group = make_bind_group(
@@ -462,6 +471,7 @@ impl Renderer {
             &material_tex,
             &hm_texture,
             &ridge_texture,
+            sky_tables.skyview(),
         );
 
         // --- Index buffers (vertices are synthesized from vertex_index)
@@ -473,7 +483,12 @@ impl Renderer {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("terrain"),
             source: wgpu::ShaderSource::Wgsl(
-                concat!(include_str!("lattice.wgsl"), include_str!("terrain.wgsl")).into(),
+                concat!(
+                    include_str!("lattice.wgsl"),
+                    include_str!("skyview.wgsl"),
+                    include_str!("terrain.wgsl")
+                )
+                .into(),
             ),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -524,7 +539,9 @@ impl Renderer {
         // --- Object mesh pipelines (scene mirror, M2) ---
         let mesh_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mesh"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("mesh.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("skyview.wgsl"), include_str!("mesh.wgsl")).into(),
+            ),
         });
         let mesh_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mesh bgl"),
@@ -560,6 +577,7 @@ impl Renderer {
                     },
                     count: None,
                 },
+                texture_entry(4, wgpu::ShaderStages::FRAGMENT),
             ],
         });
         let mesh_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -615,7 +633,12 @@ impl Renderer {
         let water_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("water"),
             source: wgpu::ShaderSource::Wgsl(
-                concat!(include_str!("lattice.wgsl"), include_str!("water.wgsl")).into(),
+                concat!(
+                    include_str!("lattice.wgsl"),
+                    include_str!("skyview.wgsl"),
+                    include_str!("water.wgsl")
+                )
+                .into(),
             ),
         });
         let water_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -629,6 +652,7 @@ impl Renderer {
                 texture_entry(2, wgpu::ShaderStages::FRAGMENT),
                 texture_entry(3, wgpu::ShaderStages::FRAGMENT),
                 texture_entry(4, wgpu::ShaderStages::FRAGMENT),
+                texture_entry(5, wgpu::ShaderStages::FRAGMENT),
             ],
         });
         let water_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -677,10 +701,11 @@ impl Renderer {
             cache: None,
         });
 
-        // --- Sky dome (M3) ---
         let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sky"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("sky.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("skyview.wgsl"), include_str!("sky.wgsl")).into(),
+            ),
         });
         let tex_entry = |binding, visibility| wgpu::BindGroupLayoutEntry {
             binding,
@@ -697,6 +722,7 @@ impl Renderer {
             entries: &[
                 tex_entry(0, wgpu::ShaderStages::VERTEX),
                 tex_entry(1, wgpu::ShaderStages::FRAGMENT),
+                tex_entry(2, wgpu::ShaderStages::FRAGMENT),
             ],
         });
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -754,6 +780,14 @@ impl Renderer {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(
                         &env_tex.create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(
+                        &sky_tables
+                            .skyview()
+                            .create_view(&wgpu::TextureViewDescriptor::default()),
                     ),
                 },
             ],
@@ -899,6 +933,7 @@ impl Renderer {
             &shadow_map,
             &hm_texture,
             &norm_buf,
+            sky_tables.skyview(),
         );
 
         let mut renderer = Self {
@@ -930,6 +965,7 @@ impl Renderer {
             water_bgl,
             water_pipeline,
             vegetation,
+            sky_tables,
             terrain_generation: 0,
             meshes,
             object_draws: Vec::new(),
@@ -1203,6 +1239,15 @@ impl Renderer {
                             .create_view(&wgpu::TextureViewDescriptor::default()),
                     ),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(
+                        &self
+                            .sky_tables
+                            .skyview()
+                            .create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
             ],
         })
     }
@@ -1260,6 +1305,15 @@ impl Renderer {
                     resource: wgpu::BindingResource::TextureView(
                         &self
                             .shadow_map
+                            .create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(
+                        &self
+                            .sky_tables
+                            .skyview()
                             .create_view(&wgpu::TextureViewDescriptor::default()),
                     ),
                 },
@@ -1454,6 +1508,7 @@ impl Renderer {
                 &self.material_tex,
                 &self.hm_texture,
                 &self.ridge_texture,
+                self.sky_tables.skyview(),
             );
             self.terrain_shadow_bind_group = make_terrain_shadow_bind_group(
                 &self.device,
@@ -1470,6 +1525,7 @@ impl Renderer {
                 &self.shadow_map,
                 &self.hm_texture,
                 &self.norm_buf,
+                self.sky_tables.skyview(),
             );
             // The pooled water slots name the heightmap that just went away.
             for i in 0..self.object_draws.len() {
@@ -1601,6 +1657,24 @@ impl Renderer {
     /// anything else parked there is overwritten within a frame of being set.
     fn write_environment(&mut self, sky: &Sky) {
         self.shadow_dirty = true;
+        // The physical sky follows the same sun and the same weather the
+        // analytic one is described by: cloud coverage stands in for aerosol
+        // density, which is what haze physically is.
+        {
+            let p = sky.palette();
+            let sun = sky.sun_direction();
+            self.sky_tables.update(
+                &self.device,
+                &self.queue,
+                &sky_lut::Atmosphere {
+                    sun_dir: sun,
+                    sun_irradiance: p.sun_intensity,
+                    haze: 0.4 + p.cloud_coverage * 3.0,
+                    ozone: 1.0,
+                    ground_albedo: 0.1,
+                },
+            );
+        }
         let p = sky.palette();
         // Colours cross into linear here; intensities and densities are
         // already linear quantities and must not.
@@ -2276,6 +2350,7 @@ fn make_bind_group(
     material_tex: &wgpu::Texture,
     hm_texture: &wgpu::Texture,
     ridge_texture: &wgpu::Texture,
+    skyview: &wgpu::Texture,
 ) -> wgpu::BindGroup {
     let material_view = material_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let hm_view = hm_texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -2283,6 +2358,7 @@ fn make_bind_group(
     let mvp_view = mvp_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let env_view = env_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let shadow_view = shadow_map.create_view(&wgpu::TextureViewDescriptor::default());
+    let skyview_view = skyview.create_view(&wgpu::TextureViewDescriptor::default());
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("terrain bg"),
         layout: bgl,
@@ -2318,6 +2394,10 @@ fn make_bind_group(
             wgpu::BindGroupEntry {
                 binding: 7,
                 resource: wgpu::BindingResource::TextureView(&ridge_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(&skyview_view),
             },
         ],
     })

@@ -5,6 +5,7 @@
     dispatch,
     editTerrain,
     setSky,
+    applySkyPreset,
     flyby,
     undo,
     redo,
@@ -105,7 +106,7 @@
       {#each ['clear-day', 'dusk', 'night', 'overcast'] as p}
         <button
           class={$snapshot?.scene.sky.preset === p ? 'active' : ''}
-          onclick={() => setSky($snapshot, (s) => (s.preset = p))}>{p}</button>
+          onclick={() => applySkyPreset($snapshot, p)}>{p}</button>
       {/each}
       <span class="sep"></span>
       <button onclick={() => setSky($snapshot, (s) => (s.sun_azimuth = (s.sun_azimuth + 345) % 360))}>⟲ sun</button>

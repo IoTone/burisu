@@ -62,6 +62,7 @@ struct Color {
 @group(0) @binding(2) var env: texture_2d<f32>;
 @group(0) @binding(3) var shadow_map: texture_2d<f32>;
 @group(0) @binding(4) var heightmap: texture_2d<f32>;
+@group(0) @binding(5) var skyview: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -301,9 +302,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let facing = max(dot(n, view), 0.0);
     let fresnel = 0.02 + 0.98 * pow(max(1.0 - facing, 1e-8), 5.0);
     let bounce = reflect(-view, n);
-    // The same horizon-to-zenith ramp sky.wgsl draws, so the reflection and
-    // the sky it reflects cannot drift apart.
-    let sky = mix(horizon, zenith, pow(max(clamp(bounce.y, 0.0, 1.0), 1e-8), 0.6));
+    // The sky table itself, so a reflection and the sky it reflects are the
+    // same numbers rather than two approximations of each other.
+    let sky = sample_skyview(skyview, bounce, normalize(sun.xyz)) * SKY_EXPOSURE;
     let glint = pow(max(dot(bounce, normalize(sun.xyz)), 1e-8), 220.0) * 2.2 * lit;
 
     var surface = mix(body, sky, fresnel) + glint * sun_color * sun.w;
@@ -337,6 +338,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     let dist = 1.0 / in.pos.w;
     let f = 1.0 - exp(-pow(max(dist * fog.a * 0.55, 1e-8), 2.0));
+    // Same haze the terrain and the dome use — see terrain.wgsl.
+    let haze = sample_skyview(skyview, -view, normalize(sun.xyz)) * SKY_EXPOSURE;
     let encode = textureLoad(env, vec2<i32>(7, 0), 0).r;
-    return vec4<f32>(present(mix(surface, fog.rgb, f), encode), clamp(alpha, 0.0, 1.0));
+    return vec4<f32>(
+        present(mix(surface, haze, f), encode),
+        clamp(alpha, 0.0, 1.0),
+    );
 }

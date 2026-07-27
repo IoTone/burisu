@@ -133,6 +133,7 @@ impl Vegetation {
         shadow_map: &wgpu::Texture,
         hm_texture: &wgpu::Texture,
         norm_buf: &wgpu::Buffer,
+        skyview: &wgpu::Texture,
     ) -> Self {
         let (mesh, species) = build_meshes();
 
@@ -240,11 +241,18 @@ impl Vegetation {
                     },
                     count: None,
                 },
+                texture_entry(5, wgpu::ShaderStages::FRAGMENT),
             ],
         });
         let draw_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("veg draw"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("vegetation.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("skyview.wgsl"),
+                    include_str!("vegetation.wgsl")
+                )
+                .into(),
+            ),
         });
         let draw_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("veg draw"),
@@ -321,7 +329,7 @@ impl Vegetation {
                 hm_texture,
             ),
             draw_bg: make_draw_bg(
-                device, &draw_bgl, mvp_tex, env_tex, shadow_map, hm_texture, norm_buf,
+                device, &draw_bgl, mvp_tex, env_tex, shadow_map, hm_texture, norm_buf, skyview,
             ),
             place_bgl,
             draw_bgl,
@@ -337,6 +345,7 @@ impl Vegetation {
 
     /// The heightmap texture is replaced when the terrain changes size, and
     /// both bind groups name it.
+    #[allow(clippy::too_many_arguments)]
     pub fn heightmap_changed(
         &mut self,
         device: &wgpu::Device,
@@ -345,6 +354,7 @@ impl Vegetation {
         shadow_map: &wgpu::Texture,
         hm_texture: &wgpu::Texture,
         norm_buf: &wgpu::Buffer,
+        skyview: &wgpu::Texture,
     ) {
         self.place_bg = make_place_bg(
             device,
@@ -362,6 +372,7 @@ impl Vegetation {
             shadow_map,
             hm_texture,
             norm_buf,
+            skyview,
         );
         self.key = None;
     }
@@ -499,6 +510,7 @@ fn make_place_bg(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_draw_bg(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -507,6 +519,7 @@ fn make_draw_bg(
     shadow: &wgpu::Texture,
     hm: &wgpu::Texture,
     norm: &wgpu::Buffer,
+    skyview: &wgpu::Texture,
 ) -> wgpu::BindGroup {
     let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
     device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -532,6 +545,10 @@ fn make_draw_bg(
             wgpu::BindGroupEntry {
                 binding: 4,
                 resource: norm.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(&view(skyview)),
             },
         ],
     })

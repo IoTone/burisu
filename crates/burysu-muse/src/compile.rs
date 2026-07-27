@@ -601,12 +601,7 @@ fn terrain_kind(scene: &Scene) -> Option<(ObjectId, ObjectKind)> {
 
 /// A preset sky that keeps the current sun position and drops overrides.
 fn sky_with_preset(scene: &Scene, preset: &str) -> Sky {
-    Sky {
-        preset: preset.to_string(),
-        sun_azimuth: scene.sky.sun_azimuth,
-        sun_elevation: scene.sky.sun_elevation,
-        params: None,
-    }
+    scene.sky.with_preset(preset)
 }
 
 /// Resolve a water level against the first terrain's heights (the semantic

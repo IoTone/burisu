@@ -285,6 +285,29 @@ export function editTerrain(snap, mutate, coalesce = false) {
   burysu_set_kind(t.id, JSON.stringify({ Terrain: k }), coalesce);
 }
 
+/**
+ * Adopt a sky preset — its parameters *and* its sun elevation.
+ *
+ * With a physical atmosphere the sun's angle is what a time of day *is*: the
+ * colours are not chosen, they fall out of how much air the light has come
+ * through. Setting only the name gave four identical skies.
+ */
+export function applySkyPreset(snap, name) {
+  setSky(snap, (s) => {
+    s.preset = name;
+    s.params = null;
+    s.sun_elevation = SKY_SUN_ELEVATION[name] ?? 52.0;
+  });
+}
+
+// Mirrors `Sky::preset_sun_elevation`.
+const SKY_SUN_ELEVATION = {
+  'clear-day': 52.0,
+  dusk: 2.5,
+  night: -7.0,
+  overcast: 34.0,
+};
+
 export function setSky(snap, mutate) {
   const sky = structuredClone(snap.scene.sky);
   mutate(sky);
