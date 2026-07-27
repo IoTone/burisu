@@ -97,6 +97,7 @@ dependencies = [
  "bytemuck",
  "futures-channel",
  "glam",
+ "png",
  "pollster",
  "wgpu",
 ]

@@ -1,0 +1,282 @@
+// Water surface.
+//
+// The plane is geometry; everything that makes it read as water is decided per
+// fragment against the terrain underneath it. How far the bed is below the
+// surface sets the colour, because that is what water actually does — it is
+// not blue, it is clear and thick, and the blue is the depth of it. The last
+// centimetre before the bed reaches the surface is the shoreline, and it is
+// where the plane stops being water rather than a line drawn on it.
+//
+// Same V3D layout rules as the rest (pi5-findings.md): the only uniform block
+// is a single vec4 (the object tint), matrices arrive in a rgba32float
+// texture, and the fragment stage reads nothing but textures. That last rule
+// is why the heightmap's normalisation range reaches this shader as
+// environment texel 10, copied buffer-to-texture each frame, instead of being
+// bound as the uniform the terrain shader reads it from — the CPU never learns
+// those numbers, the GPU reduction writes them.
+
+// The terrain's footprint in world units; see burysu_gpu::EXTENT.
+const EXTENT: f32 = 2.0;
+
+// How fast light is lost with depth. At the default height scale a valley is
+// a few hundredths of a world unit deep, so this is large.
+const ABSORPTION: f32 = 30.0;
+// Bed visible through the shallows; deep water is nearly all reflection.
+const SHALLOW: vec3<f32> = vec3<f32>(0.09, 0.33, 0.31);
+const DEEP: vec3<f32> = vec3<f32>(0.004, 0.028, 0.062);
+const FOAM: vec3<f32> = vec3<f32>(0.82, 0.88, 0.90);
+// How far inshore the surf reaches, as a *horizontal* world distance. Depth
+// alone is the wrong measure: a wide flooded flat is a lagoon, and reading it
+// as surf turns the whole basin white.
+const SURF: f32 = 0.024;
+// Ripple slope. Water is nearly flat; the reflection does the work.
+const RIPPLE: f32 = 0.0060;
+// How fast the sea deepens past the edge of the map. The plane runs out to
+// the horizon and the heightmap does not, so beyond the terrain's footprint
+// there is no bed to be shallow over.
+const OFFSHORE: f32 = 3.0;
+
+struct Color {
+    v: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> color: Color;
+// Row 0 = camera view-proj × model, row 1 = model, row 2 = sun view-proj × model.
+@group(0) @binding(1) var mats: texture_2d<f32>;
+// Environment table (Renderer::write_environment). Texel 0 = sun + intensity,
+// 1 = fog + density, 2 = horizon, 3 = zenith, 4 = sun colour, 5 = time +
+// clouds, 7 = gamma flag, 10 = heightmap (min, max, size), 11 = camera eye +
+// terrain height scale.
+@group(0) @binding(2) var env: texture_2d<f32>;
+@group(0) @binding(3) var shadow_map: texture_2d<f32>;
+@group(0) @binding(4) var heightmap: texture_2d<f32>;
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) shadow: vec3<f32>,
+};
+
+fn mat_row(row: i32) -> mat4x4<f32> {
+    return mat4x4<f32>(
+        textureLoad(mats, vec2<i32>(0, row), 0),
+        textureLoad(mats, vec2<i32>(1, row), 0),
+        textureLoad(mats, vec2<i32>(2, row), 0),
+        textureLoad(mats, vec2<i32>(3, row), 0),
+    );
+}
+
+@vertex
+fn vs_main(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>) -> VsOut {
+    var out: VsOut;
+    let p = vec4<f32>(position, 1.0);
+    out.pos = mat_row(0) * p;
+    out.world = (mat_row(1) * p).xyz;
+    let sc = mat_row(2) * p;
+    out.shadow = vec3<f32>(sc.xy * vec2<f32>(0.5, -0.5) + 0.5, sc.z);
+    return out;
+}
+
+struct Bed {
+    height: f32,
+    // Steepness of the bed, world units per world unit. The surf line is
+    // where the ground *climbs out* of the water, so it needs the gradient
+    // and not only the depth.
+    slope: f32,
+};
+
+// The terrain beneath a world-space xz. Bilinear, so the shoreline follows the
+// surface being drawn instead of stepping between texels — a stair-stepped
+// waterline is the one place point sampling is unmissable — and the gradient
+// comes out of the same four texels for nothing.
+fn bed_at(p: vec2<f32>, hm: vec4<f32>, height_scale: f32) -> Bed {
+    let size = max(hm.z, 2.0);
+    let uv = (p / EXTENT + 0.5) * (size - 1.0);
+    let base = floor(uv);
+    let f = uv - base;
+    let last = i32(size) - 1;
+    let i0 = clamp(vec2<i32>(base), vec2<i32>(0), vec2<i32>(last));
+    let i1 = clamp(i0 + vec2<i32>(1), vec2<i32>(0), vec2<i32>(last));
+    let h00 = textureLoad(heightmap, vec2<i32>(i0.x, i0.y), 0).r;
+    let h10 = textureLoad(heightmap, vec2<i32>(i1.x, i0.y), 0).r;
+    let h01 = textureLoad(heightmap, vec2<i32>(i0.x, i1.y), 0).r;
+    let h11 = textureLoad(heightmap, vec2<i32>(i1.x, i1.y), 0).r;
+    let raw = mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y);
+    let unit = height_scale / max(hm.y - hm.x, 1e-6);
+    // Past the map's edge the clamp would smear the border texel out to the
+    // horizon, so the whole sea would take the depth of whatever happened to
+    // be on the rim. It drops away instead.
+    let beyond = max(max(abs(p.x), abs(p.y)) - EXTENT * 0.5, 0.0);
+
+    // Texel-space gradient → world, via the world size of one texel.
+    let per_texel = (size - 1.0) / EXTENT;
+    let g = vec2<f32>(
+        mix(h10 - h00, h11 - h01, f.y),
+        mix(h01 - h00, h11 - h10, f.x),
+    ) * unit * per_texel;
+
+    var out: Bed;
+    out.height = (raw - hm.x) * unit - beyond * OFFSHORE;
+    out.slope = length(g) + select(0.0, OFFSHORE, beyond > 0.0);
+    return out;
+}
+
+// Surface normal from three crossing wave trains. Sines rather than a noise
+// lookup: the derivative is exact and free, the cost is entirely ALU, and on a
+// tiler the texture unit is the thing worth not spending.
+fn ripple_normal(p: vec2<f32>, t: f32, dist: f32) -> vec3<f32> {
+    // A long, slow swell displaces where the short waves are sampled. Without
+    // it, crossing sine trains stay in step with each other everywhere and the
+    // sea reads as corduroy; a couple of centimetres of warp is enough to stop
+    // the pattern closing, and it costs one more sine.
+    let swell = sin(dot(p, vec2<f32>(1.7, -2.3)) * 3.1 + t * 0.31);
+    let q = p + vec2<f32>(swell, -swell * 0.6) * 0.035;
+
+    var slope = vec2<f32>(0.0);
+    var dir = normalize(vec2<f32>(0.83, 0.56));
+    var freq = 88.0;
+    var amp = 1.0;
+    var speed = 1.1;
+    var phase = 0.0;
+    for (var i = 0; i < 4; i++) {
+        // A wave train shorter than the pixel it lands in is not detail, it
+        // is moiré — and an ocean stretching to the horizon is nothing but
+        // such pixels. Each octave fades out at the distance where it stops
+        // being resolvable, which leaves the far water glassy rather than
+        // shimmering with a plaid.
+        let atten = exp(-dist * freq * 0.0016);
+        slope += dir * (cos(dot(q, dir) * freq + t * speed + phase) * amp * freq * atten);
+        // The golden angle, so no two octaves ever share a direction.
+        dir = vec2<f32>(dir.x * -0.7373 - dir.y * 0.6756, dir.x * 0.6756 - dir.y * 0.7373);
+        freq *= 2.13;
+        amp *= 0.44;
+        speed *= 1.37;
+        phase += 2.4;
+    }
+    return normalize(vec3<f32>(-slope.x * RIPPLE, 1.0, -slope.y * RIPPLE));
+}
+
+struct ShadowVsOut {
+    @builtin(position) pos: vec4<f32>,
+};
+
+@vertex
+fn vs_shadow(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>) -> ShadowVsOut {
+    var out: ShadowVsOut;
+    out.pos = mat_row(2) * vec4<f32>(position, 1.0);
+    return out;
+}
+
+@fragment
+fn fs_shadow(in: ShadowVsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(in.pos.z, 0.0, 0.0, 1.0);
+}
+
+// 2×2 PCF over the r32float sun-depth map; 1 = fully lit.
+fn shadow_factor(sc: vec3<f32>) -> f32 {
+    if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z > 1.0) {
+        return 1.0;
+    }
+    let dim = i32(textureDimensions(shadow_map).x);
+    let base = vec2<i32>(sc.xy * f32(dim));
+    var sum = 0.0;
+    for (var dy = 0; dy < 2; dy++) {
+        for (var dx = 0; dx < 2; dx++) {
+            let q = clamp(base + vec2<i32>(dx, dy), vec2<i32>(0), vec2<i32>(dim - 1));
+            let stored = textureLoad(shadow_map, q, 0).r;
+            sum += select(1.0, 0.0, stored < sc.z - 0.0025);
+        }
+    }
+    return sum / 4.0;
+}
+
+// See terrain.wgsl — the shader owns gamma, because compatibility mode will
+// not let a view do it.
+fn encode_srgb(c: vec3<f32>) -> vec3<f32> {
+    let lo = c * 12.92;
+    let hi = 1.055 * pow(max(c, vec3<f32>(1e-8)), vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(hi, lo, c <= vec3<f32>(0.0031308));
+}
+
+fn present(c: vec3<f32>, encode: f32) -> vec3<f32> {
+    if (encode > 0.5) {
+        return encode_srgb(c);
+    }
+    return c;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let sun = textureLoad(env, vec2<i32>(0, 0), 0);
+    let fog = textureLoad(env, vec2<i32>(1, 0), 0);
+    let horizon = textureLoad(env, vec2<i32>(2, 0), 0).rgb;
+    let zenith = textureLoad(env, vec2<i32>(3, 0), 0).rgb;
+    let sun_color = textureLoad(env, vec2<i32>(4, 0), 0).rgb;
+    let t = textureLoad(env, vec2<i32>(5, 0), 0).r;
+    let hm = textureLoad(env, vec2<i32>(10, 0), 0);
+    let eye_hs = textureLoad(env, vec2<i32>(11, 0), 0);
+
+    let bed = bed_at(in.world.xz, hm, eye_hs.w);
+    let depth = in.world.y - bed.height;
+    // Above the waterline there is no water. The depth test hides most of
+    // this already — dry ground is always nearer the camera than the plane
+    // behind it — but discarding puts the edge exactly on the contour rather
+    // than on whichever triangle happened to win.
+    if (depth <= 0.0) {
+        discard;
+    }
+
+    let to_eye = eye_hs.xyz - in.world;
+    let view = normalize(to_eye);
+    // Not distance — *screen footprint*. A flat plane seen edge-on compresses
+    // without receding, so the horizon band packs hundreds of wavelengths into
+    // one pixel while still being close by; attenuating on distance alone
+    // leaves exactly that band ringing with moiré. Dividing by how far from
+    // edge-on we are is the cheap stand-in for the derivative we are not
+    // allowed to take here (a `discard` above makes control flow non-uniform).
+    let footprint = length(to_eye) / max(abs(view.y), 0.015);
+    let n = ripple_normal(in.world.xz, t, footprint);
+    let lit = shadow_factor(in.shadow);
+
+    // What comes up through the water: the bed, dimmed by how much of it
+    // there is to look through.
+    let absorbed = 1.0 - exp(-depth * ABSORPTION);
+    let body = mix(SHALLOW, DEEP, absorbed) * sun_color * sun.w * (0.30 + 0.70 * lit);
+
+    // What comes off it. Schlick against a water-ish F0; at a grazing angle
+    // this is nearly all of the surface, which is why a lake is a mirror from
+    // the shore and a window from above.
+    let facing = max(dot(n, view), 0.0);
+    let fresnel = 0.02 + 0.98 * pow(max(1.0 - facing, 1e-8), 5.0);
+    let bounce = reflect(-view, n);
+    // The same horizon-to-zenith ramp sky.wgsl draws, so the reflection and
+    // the sky it reflects cannot drift apart.
+    let sky = mix(horizon, zenith, pow(max(clamp(bounce.y, 0.0, 1.0), 1e-8), 0.6));
+    let glint = pow(max(dot(bounce, normalize(sun.xyz)), 1e-8), 220.0) * 2.2 * lit;
+
+    var surface = mix(body, sky, fresnel) + glint * sun_color * sun.w;
+
+    // Shoreline. Measured as the horizontal run from here to where the bed
+    // breaks the surface, so surf gathers on steep shores and a wide flooded
+    // flat stays a lagoon. The waves move the line about rather than leaving a
+    // contour of the heightmap drawn across the beach.
+    let run = depth / max(bed.slope, 0.04);
+    let wash = SURF * (1.0 + 0.55 * sin(dot(in.world.xz, vec2<f32>(41.0, 33.0)) + t * 1.7));
+    let foam = 1.0 - smoothstep(0.0, wash, run);
+    surface = mix(surface, FOAM * sun_color * sun.w * (0.35 + 0.65 * lit), foam * 0.85);
+
+    // Selection. This shader never uses the tint as a colour, so the usual
+    // push-toward-white would be invisible on water; the renderer raises the
+    // tint's alpha above 0.6 instead (`object_color`), and the highlight is
+    // drawn here.
+    let selected = step(0.6, color.v.a);
+    surface = mix(surface, vec3<f32>(0.82, 0.92, 1.0), selected * 0.24);
+
+    // Shallow water lets the bed through; deep water and foam do not.
+    let alpha = clamp(mix(0.42, 0.94, absorbed) + foam * 0.5, 0.0, 1.0);
+
+    let dist = 1.0 / in.pos.w;
+    let f = 1.0 - exp(-pow(max(dist * fog.a * 0.55, 1e-8), 2.0));
+    let encode = textureLoad(env, vec2<i32>(7, 0), 0).r;
+    return vec4<f32>(present(mix(surface, fog.rgb, f), encode), clamp(alpha, 0.0, 1.0));
+}

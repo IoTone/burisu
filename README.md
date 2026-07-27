@@ -66,6 +66,21 @@ context-sensitive preset rail, live viewport, status bar.*
 |---|---|
 | *Dusk preset* | *Sky Lab: custom clouds, fog, and sky colors* |
 
+### Water
+- Water is a **surface**, not a blue plane: the shader reads the terrain
+  underneath each fragment and colours it by how deep the water is there, so
+  shallows are green and the depths are nearly black, and raising the level
+  darkens the whole lake rather than just moving its edge. Fresnel-weighted sky
+  reflection (the same horizon-to-zenith ramp the sky dome draws, so the two
+  cannot drift), sun glint, and crossing wave trains whose octaves fade out at
+  the distance where they stop being resolvable — the horizon stays glassy
+  instead of ringing with moiré.
+- The surf line is the *horizontal* run to where the bed breaks the surface,
+  not the depth: surf gathers on steep shores and a wide flooded flat stays a
+  lagoon.
+- The plane carries out past the terrain, so one object and one control is a
+  lake below the ridges and a sea above them.
+
 ### Materials
 - Four-layer procedural materials blended by altitude and slope windows;
   presets: verdant, desert, volcanic, arctic.
@@ -201,3 +216,6 @@ is *not* evidence of visible output (we learned that the hard way).
   app) runs a 30-test WebGPU bisect on any suspect device.
 - Hydraulic erosion is a simplified transport model (full water/sediment
   pipe model planned with renderer polish).
+- Water does not refract what is under it — the bed's colour comes from the
+  depth, not from reading the frame behind the surface. That needs a copy of
+  the colour target, which the Pi tier cannot spare.
