@@ -11,7 +11,16 @@ const SIZE: u32 = 256;
 /// Still tight enough that a structural mistake cannot hide under it.
 const TOLERANCE: f32 = 3e-3;
 
-fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+/// The lock comes back with the device: it has to outlive it, or two
+/// tests build devices concurrently and the driver falls over.
+type Gpu = (
+    std::sync::MutexGuard<'static, ()>,
+    wgpu::Device,
+    wgpu::Queue,
+);
+
+fn gpu_device() -> Option<Gpu> {
+    let gpu = burysu_gpu::gpu_test_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -23,12 +32,15 @@ fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         &wgpu::DeviceDescriptor {
             label: Some("erosion test"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults(),
+            // The app's limits, so a kernel that would fail to create
+            // its pipeline on the Pi fails here too.
+            required_limits: burysu_gpu::compat_limits(),
             memory_hints: wgpu::MemoryHints::default(),
         },
         None,
     ))
     .ok()
+    .map(|(device, queue)| (gpu, device, queue))
 }
 
 /// Same base map the GPU gets: generator output, normalized to [0,1].
@@ -40,7 +52,7 @@ fn cpu_reference(params: &NoiseParams, filter: &ErosionFilter, seed: u32) -> Vec
 
 #[test]
 fn gpu_filter_matches_cpu_reference() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((_gpu, device, queue)) = gpu_device() else {
         burysu_gpu::no_adapter("erosion");
         return;
     };
@@ -115,7 +127,7 @@ fn check(name: &str, kind: NoiseKind, seed: u32, what: &str, gpu: &[f32], cpu: &
 
 #[test]
 fn zero_strength_leaves_the_heightmap_alone() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((_gpu, device, queue)) = gpu_device() else {
         burysu_gpu::no_adapter("erosion");
         return;
     };

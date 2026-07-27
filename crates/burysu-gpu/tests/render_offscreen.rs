@@ -5,23 +5,9 @@
 
 use burysu_gpu::{OrbitCamera, Renderer};
 
-/// One wgpu device at a time in this process.
-///
-/// Every test in this file builds its own `Renderer`, and therefore its own
-/// device. Creating several concurrently from libtest's thread pool segfaults
-/// inside the driver — intermittently, which is worse than reliably: the
-/// suite had a standing one-in-two crash that read as flaky hardware. The
-/// tests have no reason to overlap, so they don't.
-fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    // Not `unwrap`: a panicking test must fail on its own assertion, not
-    // poison every test that runs after it.
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 #[test]
 fn offscreen_frame_contains_terrain() {
-    let _gpu = gpu_lock();
+    let _gpu = burysu_gpu::gpu_test_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let Some(renderer) =
         pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
@@ -62,7 +48,7 @@ fn offscreen_frame_contains_terrain() {
 fn scene_mirror_renders_objects() {
     use burysu_core::{Command, Document, NoiseParams, ObjectKind, TerrainSource, Transform};
 
-    let _gpu = gpu_lock();
+    let _gpu = burysu_gpu::gpu_test_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let Some(renderer) =
         pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
@@ -140,7 +126,7 @@ fn sediment_and_erosion_amounts_reach_the_frame() {
         Command, Document, ErosionFilter, NoiseParams, ObjectKind, TerrainSource, Transform,
     };
 
-    let _gpu = gpu_lock();
+    let _gpu = burysu_gpu::gpu_test_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let Some(mut renderer) =
         pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
@@ -221,7 +207,7 @@ fn zero_strength_erases_the_sediment_it_drew() {
         Command, Document, ErosionFilter, NoiseParams, ObjectKind, TerrainSource, Transform,
     };
 
-    let _gpu = gpu_lock();
+    let _gpu = burysu_gpu::gpu_test_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let Some(mut renderer) =
         pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
@@ -291,7 +277,7 @@ fn zero_strength_erases_the_sediment_it_drew() {
 fn hidden_terrain_does_not_move_the_water() {
     use burysu_core::{Command, Document, NoiseParams, ObjectKind, TerrainSource, Transform};
 
-    let _gpu = gpu_lock();
+    let _gpu = burysu_gpu::gpu_test_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let Some(mut renderer) =
         pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
@@ -390,7 +376,7 @@ fn every_presentation_path_gamma_encodes_exactly_once() {
 
     // And the offscreen path, which is what every other test in this file
     // renders through, encodes in hardware.
-    let _gpu = gpu_lock();
+    let _gpu = burysu_gpu::gpu_test_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let Some(renderer) =
         pollster::block_on(async { Renderer::new_offscreen(&instance, 32, 32).await.ok() })
@@ -418,7 +404,7 @@ fn every_presentation_path_gamma_encodes_exactly_once() {
 fn a_coarse_heightmap_renders_the_same_landform_as_a_fine_one() {
     use burysu_core::{Command, Document, NoiseParams, ObjectKind, TerrainSource, Transform};
 
-    let _gpu = gpu_lock();
+    let _gpu = burysu_gpu::gpu_test_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let Some(mut renderer) =
         pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
