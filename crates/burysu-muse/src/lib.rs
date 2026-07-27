@@ -147,6 +147,7 @@ mod tests {
                 material: "verdant".into(),
                 strata: None,
                 erosion: None,
+                vegetation: None,
                 thermal_passes: 0,
                 hydraulic_passes: 0,
             },

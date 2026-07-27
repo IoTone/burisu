@@ -6,7 +6,8 @@
     beginGesture, endGesture, captureCoalesce,
   } from '../engine.js';
   import {
-    burysu_erosion_defaults, burysu_strata_defaults, burysu_max_erosion_passes,
+    burysu_erosion_defaults, burysu_strata_defaults, burysu_vegetation_defaults,
+    burysu_max_erosion_passes,
   } from '../../pkg/burysu.js';
 
   // The engine owns both, so the shell can't drift from what it enforces.
@@ -16,6 +17,7 @@
   // burysu_erosion_defaults / ErosionFilter::default).
   const EROSION_DEFAULTS = JSON.parse(burysu_erosion_defaults());
   const STRATA_DEFAULTS = JSON.parse(burysu_strata_defaults());
+  const VEGETATION_DEFAULTS = JSON.parse(burysu_vegetation_defaults());
 
   const STYLES = [
     ['ridged', 'Ridged'],
@@ -106,6 +108,30 @@
     if (v > 0.08) return `peaks ${v.toFixed(2)}`;
     if (v < -0.08) return `lowlands ${(-v).toFixed(2)}`;
     return 'even';
+  }
+
+  // --- Plant scatter. Placement lives on the GPU, so the document carries
+  // only how much and how big — where each plant stands is a function of the
+  // heights and the material, not a list anyone has to keep.
+  let vegetation = $derived(terrain?.vegetation ?? null);
+  function editVegetation(mutate) {
+    clearTimeout(timer);
+    const coalesce = captureCoalesce();
+    timer = setTimeout(
+      () =>
+        editTerrain($snapshot, (k) => {
+          const v = { ...(k.vegetation ?? VEGETATION_DEFAULTS) };
+          mutate(v);
+          k.vegetation = v;
+        }, coalesce),
+      150
+    );
+  }
+  function toggleVegetation() {
+    clearTimeout(timer);
+    editTerrain($snapshot, (k) => {
+      k.vegetation = k.vegetation ? null : { ...VEGETATION_DEFAULTS };
+    });
   }
 
   function toggleErosion() {
@@ -275,6 +301,40 @@
       </p>
     {:else}
       <p class="muted small">Branching gullies and ridges, laid over the generator. Non-destructive.</p>
+    {/if}
+  </section>
+
+  <section>
+    <h3>Plants</h3>
+    <div class="chips">
+      <button class={vegetation ? 'active' : ''} onclick={toggleVegetation}>
+        {vegetation ? 'on' : 'off'}
+      </button>
+      {#if vegetation}
+        <button onclick={() => editVegetation((v) => Object.assign(v, VEGETATION_DEFAULTS))}>
+          reset
+        </button>
+      {/if}
+    </div>
+    {#if vegetation}
+      <label>density <b>{vegetation.density.toFixed(2)}</b>
+        <input type="range" min="0" max="1" step="0.01" value={vegetation.density}
+          oninput={(e) => editVegetation((v) => (v.density = +e.target.value))} />
+      </label>
+      <label>size <b>{vegetation.scale.toFixed(2)}×</b>
+        <input type="range" min="0.2" max="3" step="0.02" value={vegetation.scale}
+          oninput={(e) => editVegetation((v) => (v.scale = +e.target.value))} />
+      </label>
+      <p class="muted small">
+        Grass, shrubs and trees, scattered on the GPU from the finished
+        heights. Which species grow comes from the material preset and the
+        ground itself — nothing takes root on rock, on a slope, or under
+        water — so these two are all the document carries.
+      </p>
+    {:else}
+      <p class="muted small">
+        Instanced plant scatter, placed and drawn entirely on the GPU.
+      </p>
     {/if}
   </section>
 

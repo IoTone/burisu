@@ -12,7 +12,7 @@
 
 use burysu_core::{
     Command, Document, ErosionFilter, NoiseParams, ObjectKind, Sky, Strata, TerrainSource,
-    Transform,
+    Transform, Vegetation,
 };
 use burysu_gpu::{OrbitCamera, Renderer};
 
@@ -65,6 +65,7 @@ fn main() -> Result<(), String> {
                 altitude_bias: if scene_name == "mesa" { -0.7 } else { 0.0 },
                 ..ErosionFilter::default()
             }),
+            vegetation: (scene_name != "mesa").then(Vegetation::default),
             thermal_passes: 0,
             hydraulic_passes: 0,
         },

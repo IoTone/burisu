@@ -65,6 +65,21 @@ pub fn material_sediment(name: &str) -> [f32; 3] {
     }
 }
 
+/// How much of each species this palette grows: grass, shrub, tree.
+///
+/// The scatter is part of the material, not a separate decision: a preset says
+/// what this ground *is*, and what grows on it follows from that. Volcanic
+/// rock grows almost nothing, desert grows scrub and no lawn, and the arctic
+/// palette's green is lichen and dwarf willow rather than meadow.
+pub fn material_vegetation(name: &str) -> [f32; 3] {
+    match name {
+        "desert" => [0.10, 0.50, 0.06],
+        "volcanic" => [0.02, 0.10, 0.01],
+        "arctic" => [0.18, 0.28, 0.04],
+        _ => [1.0, 0.55, 0.42],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

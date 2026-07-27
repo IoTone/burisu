@@ -198,6 +198,30 @@ the `burysu-core/src/erosion.rs` header.
   on every document change, and a shadow map re-rendered every frame to arrive
   at the same texture.
 
+### M4.7 — Vegetation ✅ (2026-07-26)
+- Grass, shrub and tree scatter, placed by a compute pass and drawn with one
+  `drawIndexedIndirect` per species. The CPU never sees an instance: placement
+  reads the same heightmap texture the terrain is displaced from, appends into
+  a shared instance buffer, and raises the `instanceCount` word of the indirect
+  arguments with an atomic. Changing the density is one dispatch; moving the
+  camera is nothing.
+- `firstInstance` is 0 in every draw — non-zero needs `indirect-first-instance`,
+  which compatibility mode does not have — so each species' slice is reached by
+  offsetting the instance vertex buffer instead.
+- Instance data is one 8-byte vertex stream (`unorm16x2` position and a packed
+  `uint32`), because V3D charges vertex-pull cost per *component*: four
+  one-byte attributes cost four times what one word does, and the unpacking is
+  free ALU.
+- The species mix belongs to the material preset (`material_vegetation`) and
+  the altitude/slope windows echo the material's own layer windows, so plants
+  never stand on painted rock. Nothing grows below the waterline.
+- Deliberately absent, each for a hardware reason written down in `veg.rs`: no
+  alpha test or billboards (V3D has no HSR or Forward Pixel Kill, so a
+  discarded fragment is paid for in full), no LOD chain (three draws is 0.6% of
+  Arm's 500-draw budget), no per-frame depth sort (a GPU radix sort costs more
+  than the overdraw it saves at this count — and it *is* the first thing to
+  revisit, because front-to-back ordering genuinely matters on this hardware).
+
 ### M5 — Final renderer
 - Progressive tracer: heightfield ray-march + analytic primitives, shadows,
   reflection/refraction, sky lighting; tile-based dispatch; pause/resume/cancel;

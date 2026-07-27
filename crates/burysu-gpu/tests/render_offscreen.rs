@@ -81,6 +81,7 @@ fn scene_mirror_renders_objects() {
             material: String::new(),
             strata: None,
             erosion: None,
+            vegetation: None,
             thermal_passes: 0,
             hydraulic_passes: 0,
         },
@@ -148,6 +149,7 @@ fn sediment_and_erosion_amounts_reach_the_frame() {
             sediment,
             ..ErosionFilter::default()
         }),
+        vegetation: None,
         thermal_passes: thermal,
         hydraulic_passes: hydraulic,
     };
@@ -226,6 +228,7 @@ fn zero_strength_erases_the_sediment_it_drew() {
         material: String::new(),
         strata: None,
         erosion,
+        vegetation: None,
         thermal_passes: 0,
         hydraulic_passes: 0,
     };
@@ -315,6 +318,7 @@ fn hidden_terrain_does_not_move_the_water() {
                 material: String::new(),
                 strata: None,
                 erosion: None,
+                vegetation: None,
                 thermal_passes: 0,
                 hydraulic_passes: 0,
             },
@@ -429,6 +433,7 @@ fn a_coarse_heightmap_renders_the_same_landform_as_a_fine_one() {
                 material: String::new(),
                 strata: None,
                 erosion: None,
+                vegetation: None,
                 thermal_passes: 0,
                 hydraulic_passes: 0,
             },
@@ -503,6 +508,7 @@ fn water_reads_its_colour_from_the_terrain_beneath_it() {
             material: String::new(),
             strata: None,
             erosion: None,
+            vegetation: None,
             thermal_passes: 0,
             hydraulic_passes: 0,
         },
@@ -558,4 +564,110 @@ fn water_reads_its_colour_from_the_terrain_beneath_it() {
         levels > 40,
         "the water spans only {levels} blue levels — that is a flat fill"
     );
+}
+
+/// The scatter is placed by a compute pass and drawn with one
+/// `drawIndexedIndirect` per species — the CPU never sees an instance, and so
+/// cannot check one. What it can check is that turning the density up puts
+/// plants in the frame, that turning it to zero takes them away again, and
+/// that they land where the material paints ground rather than rock.
+#[test]
+fn vegetation_is_placed_and_drawn_without_a_readback() {
+    use burysu_core::{
+        Command, Document, NoiseParams, ObjectKind, TerrainSource, Transform, Vegetation,
+    };
+
+    let _gpu = burysu_gpu::gpu_test_lock();
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let Some(mut renderer) =
+        pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
+    else {
+        burysu_gpu::no_adapter("render_offscreen");
+        return;
+    };
+    let camera = OrbitCamera {
+        pitch: 0.30,
+        dist: 1.5,
+        ..OrbitCamera::default()
+    };
+
+    let terrain = |vegetation: Option<Vegetation>| ObjectKind::Terrain {
+        source: TerrainSource::Procedural(NoiseParams {
+            octaves: 4,
+            ..NoiseParams::default()
+        }),
+        size: 256,
+        height_scale: 0.42,
+        material: "verdant".into(),
+        strata: None,
+        erosion: None,
+        vegetation,
+        thermal_passes: 0,
+        hydraulic_passes: 0,
+    };
+
+    let mut doc = Document::default();
+    doc.dispatch(Command::AddObject {
+        name: "terrain".into(),
+        kind: terrain(None),
+        transform: Transform::default(),
+    })
+    .unwrap();
+    let id = doc.scene.objects[0].id;
+    let render = |r: &mut Renderer, doc: &Document| {
+        r.sync_scene(&doc.scene).unwrap();
+        pollster::block_on(r.render_offscreen(&camera, 1.0, false)).unwrap()
+    };
+    let bare = render(&mut renderer, &doc);
+
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: terrain(Some(Vegetation {
+            density: 1.0,
+            scale: 2.0,
+        })),
+    })
+    .unwrap();
+    let grown = render(&mut renderer, &doc);
+
+    // Plants are green and small, so count pixels that went *greener* — a
+    // change alone could be anything, but a green shift on bare rock is a
+    // plant standing in front of it.
+    let greener = bare
+        .chunks_exact(4)
+        .zip(grown.chunks_exact(4))
+        .filter(|(a, b)| {
+            let d = |p: &[u8]| p[1] as i32 * 2 - p[0] as i32 - p[2] as i32;
+            d(b) - d(a) > 10
+        })
+        .count();
+    let share = greener as f32 / (320.0 * 240.0);
+    assert!(
+        share > 0.01,
+        "vegetation covered {share:.4} of the frame — the placement pass \
+         produced nothing, or the indirect draw drew nothing"
+    );
+
+    // Density zero is off, exactly — not "nearly none".
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: terrain(Some(Vegetation {
+            density: 0.0,
+            scale: 1.0,
+        })),
+    })
+    .unwrap();
+    assert_eq!(
+        render(&mut renderer, &doc),
+        bare,
+        "density 0 still drew something"
+    );
+
+    // And removing it entirely is the same picture as never having had it.
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: terrain(None),
+    })
+    .unwrap();
+    assert_eq!(render(&mut renderer, &doc), bare);
 }

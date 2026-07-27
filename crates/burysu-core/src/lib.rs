@@ -16,9 +16,13 @@ pub mod terrain;
 pub use color::{linear_to_srgb, srgb_to_linear};
 pub use command::{Command, CommandError, Document, Event};
 pub use erosion::ErosionFilter;
-pub use material::{material_layers, material_sediment, MaterialLayer, MATERIAL_PRESETS};
+pub use material::{
+    material_layers, material_sediment, material_vegetation, MaterialLayer, MATERIAL_PRESETS,
+};
 pub use pick::{pick_scene, PickHit, Ray, TerrainPick};
 pub use query::{Query, QueryResult};
-pub use scene::{Object, ObjectId, ObjectKind, Scene, Sky, SkyParams, TerrainSource, Transform};
+pub use scene::{
+    Object, ObjectId, ObjectKind, Scene, Sky, SkyParams, TerrainSource, Transform, Vegetation,
+};
 pub use strata::Strata;
 pub use terrain::{erode_reference, generate_raw, ErosionKind, Heightmap, NoiseKind, NoiseParams};

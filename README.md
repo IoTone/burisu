@@ -65,6 +65,23 @@ context-sensitive preset rail, live viewport, status bar.*
 |---|---|
 | *Terrain Lab: generator stack + filters, viewport as live preview* | *After 3× hydraulic erosion — sediment fills the valleys* |
 
+### Plants
+- Grass, shrubs and trees, **placed and drawn entirely on the GPU**. A compute
+  pass walks a jittered grid over the map, reads the finished heightmap, and
+  appends what grows at each slot straight into the instance buffer — bumping
+  the `instanceCount` word of that species' indirect-draw arguments as it goes.
+  The render pass issues one `drawIndexedIndirect` per species and never learns
+  how many plants it drew. Nothing is read back, nothing is uploaded per frame,
+  and dragging the density slider costs one dispatch instead of pushing tens of
+  thousands of transforms through the wasm boundary.
+- Which species grow, and where, comes from the material preset and the ground:
+  nothing takes root on rock, on a slope, or under water, and the windows echo
+  the material's own so plants never stand on painted stone. So the document
+  carries two numbers — how much and how big — and no transforms at all.
+- Small solid meshes rather than alpha-tested billboards, because V3D has no
+  hidden-surface removal: a discarded fragment costs exactly as much as a drawn
+  one, so a cutout quad is more expensive than the geometry it stands in for.
+
 ### Atmosphere
 - Analytic sky dome with a draggable **sun dome** widget, wind-scrolled 2D
   clouds, and distance fog. Four presets (clear-day, dusk, night, overcast)
@@ -206,6 +223,7 @@ Full setup, measurements, and the reasons behind every flag:
 | M3 | Sky, shadows, clouds, materials, erosion | ✅ |
 | M4 | Svelte workspace, Labs, gizmos, autosave/recovery | 🔨 build complete; UX hallway test remaining |
 | M4.6 | Landforms (bedding, concentration), water surface, debt paydown | ✅ |
+| M4.7 | GPU-placed, indirectly-drawn vegetation | ✅ |
 | M-AI | Muse assistant (Scene Intent DSL, REPL, LLM tiers) & flyby | 🔨 Tier 0 + REPL/control surface done; LLM tiers + flyby remain |
 | M5 | Progressive ray-traced final renderer | — |
 | M6 | Hardening & 1.0 | — |
@@ -230,6 +248,10 @@ is *not* evidence of visible output (we learned that the hard way).
   app) runs a 30-test WebGPU bisect on any suspect device.
 - Hydraulic erosion is a simplified transport model (full water/sediment
   pipe model planned with renderer polish).
+- Vegetation is not depth-sorted. Front-to-back ordering does matter on V3D —
+  it has no hidden-surface removal — but a GPU radix sort per frame costs more
+  than the overdraw it saves at this instance count. First thing to revisit if
+  the scatter grows.
 - Water does not refract what is under it — the bed's colour comes from the
   depth, not from reading the frame behind the surface. That needs a copy of
   the colour target, which the Pi tier cannot spare.
