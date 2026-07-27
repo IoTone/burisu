@@ -3,7 +3,7 @@
   // lab panel slides in on the right. Changes apply live; Cancel unwinds the
   // undo stack to the depth recorded when the lab opened; Apply just keeps.
   import { onMount } from 'svelte';
-  import { snapshot, undo } from '../engine.js';
+  import { snapshot, undo, beginGesture, endGesture } from '../engine.js';
 
   let { title, onclose, children } = $props();
 
@@ -14,7 +14,18 @@
       if (e.key === 'Escape') cancel();
     };
     document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    // A pointer held down anywhere in a lab is one gesture, so the whole drag
+    // is one undo step (engine.js). Release is caught on the window because a
+    // slider drag routinely ends with the cursor outside the panel.
+    const up = () => endGesture();
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      endGesture();
+    };
   });
 
   function cancel() {
@@ -26,7 +37,7 @@
   }
 </script>
 
-<div class="lab" role="dialog" aria-label={title}>
+<div class="lab" role="dialog" aria-label={title} onpointerdown={beginGesture}>
   <header>
     <h2>{title}</h2>
     <span class="hint">changes preview live · Esc cancels</span>
