@@ -28,7 +28,11 @@ const FOAM: vec3<f32> = vec3<f32>(0.82, 0.88, 0.90);
 // How far inshore the surf reaches, as a *horizontal* world distance. Depth
 // alone is the wrong measure: a wide flooded flat is a lagoon, and reading it
 // as surf turns the whole basin white.
-const SURF: f32 = 0.024;
+//
+// Thin. Surf is a *line*, and at this map's scale it is a line a few metres
+// wide against a landscape kilometres across; anything broader stops reading as
+// breaking water and starts reading as a white border drawn around the island.
+const SURF: f32 = 0.0075;
 // Ripple slope. Water is nearly flat; the reflection does the work.
 const RIPPLE: f32 = 0.0022;
 // How fast the sea deepens past the edge of the map. The plane runs out to
@@ -36,6 +40,12 @@ const RIPPLE: f32 = 0.0022;
 // there is no bed to be shallow over.
 const OFFSHORE: f32 = 3.0;
 /// Where the offshore ramp begins, as a fraction of the map's half-width.
+///
+/// Inside the footprint, so the bed is already below the surface by the time
+/// the heightmap clamp takes over. Starting it much earlier than this does not
+/// help: it makes the open sea deeper than the island's own shelf, and the
+/// step between them is the map's rectangle showing through the water again —
+/// only bigger.
 const OFFSHORE_START: f32 = 0.82;
 
 struct Color {
@@ -308,9 +318,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // flat stays a lagoon. The waves move the line about rather than leaving a
     // contour of the heightmap drawn across the beach.
     let run = depth / max(bed.slope, 0.04);
-    let wash = SURF * (1.0 + 0.55 * sin(dot(in.world.xz, vec2<f32>(41.0, 33.0)) + t * 1.7));
-    let foam = 1.0 - smoothstep(0.0, wash, run);
-    surface = mix(surface, FOAM * sun_color * sun.w * (0.35 + 0.65 * lit), foam * 0.85);
+    // The waves move the line about rather than leaving a contour of the
+    // heightmap drawn across the beach — and they vary its width more now that
+    // it is thin, because a thin line of constant width reads as drawn.
+    let wash = SURF * (1.0 + 0.85 * sin(dot(in.world.xz, vec2<f32>(41.0, 33.0)) + t * 1.7));
+    let foam = 1.0 - smoothstep(0.0, max(wash, 1e-5), run);
+    surface = mix(surface, FOAM * sun_color * sun.w * (0.35 + 0.65 * lit), foam * 0.75);
 
     // Selection. This shader never uses the tint as a colour, so the usual
     // push-toward-white would be invisible on water; the renderer raises the
