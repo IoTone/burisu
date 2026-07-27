@@ -974,7 +974,12 @@ impl Renderer {
             .iter()
             .filter(|o| !o.hidden)
             .find_map(|o| match o.kind {
-                ObjectKind::WaterPlane { level } => Some(level),
+                // The plane's own transform counts. Dragging the water up with
+                // the gizmo moved the surface and left the beach, the wet
+                // strand and the vegetation cutoff at the old contour.
+                ObjectKind::WaterPlane { level } => {
+                    Some(level + o.transform.translation[1] / HEIGHT_SCALE.max(1e-3))
+                }
                 _ => None,
             })
             .unwrap_or(-1.0);
@@ -1622,7 +1627,16 @@ impl Renderer {
             // water level, which the material needs in order to know where its
             // beaches go — a shore is a fact about the *ground*, and the
             // terrain shader cannot see the water object.
-            [self.sediment, self.water_level, 0.0, 0.0],
+            // b: whether a terrain is being drawn at all. The water shades
+            // against the heightmap, and the heightmap outlives a hidden or
+            // deleted terrain — so without this the sea keeps a mountain-shaped
+            // hole in it long after the mountain is gone.
+            [
+                self.sediment,
+                self.water_level,
+                if self.terrain_visible { 1.0 } else { 0.0 },
+                0.0,
+            ],
             // Whether the fragment stages must gamma-encode — see
             // `shader_must_encode`. Uniform across every draw in the frame.
             [

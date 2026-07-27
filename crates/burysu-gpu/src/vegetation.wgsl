@@ -26,6 +26,8 @@ struct VegVsOut {
     @location(0) normal: vec3<f32>,
     @location(1) tint: vec3<f32>,
     @location(2) shadow: vec3<f32>,
+    /// Per-vertex: leaves are slightly see-through, wood is not.
+    @location(3) opacity: f32,
 };
 
 fn mat_row(row: i32) -> mat4x4<f32> {
@@ -69,6 +71,7 @@ fn species_color(species: u32, t: f32) -> vec3<f32> {
 fn veg_vs(
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
+    @location(4) opacity: f32,
     @location(2) packed_pos: u32,
     @location(3) packed_var: u32,
 ) -> VegVsOut {
@@ -109,6 +112,7 @@ fn veg_vs(
     let n = vec3<f32>(normal.x * c - normal.z * s, normal.y, normal.x * s + normal.z * c);
     out.normal = n;
     out.tint = species_color(species, tint);
+    out.opacity = opacity;
     let sc = mat_row(1) * world;
     out.shadow = vec3<f32>(sc.xy * vec2<f32>(0.5, -0.5) + 0.5, sc.z);
     return out;
@@ -161,5 +165,5 @@ fn veg_fs(in: VegVsOut) -> @location(0) vec4<f32> {
     let dist = 1.0 / in.pos.w;
     let f = 1.0 - exp(-pow(max(dist * fog.a * 0.55, 1e-8), 2.0));
     let encode = textureLoad(env, vec2<i32>(7, 0), 0).r;
-    return vec4<f32>(present(mix(lit, fog.rgb, f), encode), 1.0);
+    return vec4<f32>(present(mix(lit, fog.rgb, f), encode), in.opacity);
 }

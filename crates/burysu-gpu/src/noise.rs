@@ -37,6 +37,10 @@ struct FilterUniforms {
     gully_weight: f32,
     rounding: f32,
     slope_onset: f32,
+    flat_guard: f32,
+    /// Keeps the scalar count even so `range` lands where the shader reads it
+    /// — see the note in erosion.wgsl.
+    _pad: f32,
     altitude_bias: f32,
     strata_amount: f32,
     strata_steps: f32,
@@ -526,6 +530,8 @@ impl NoiseGen {
                 gully_weight: p.gully_weight,
                 rounding: p.rounding,
                 slope_onset: p.slope_onset,
+                flat_guard: p.flat_guard,
+                _pad: 0.0,
                 altitude_bias: p.altitude_bias,
                 strata_amount: st.amount,
                 strata_steps: st.steps,

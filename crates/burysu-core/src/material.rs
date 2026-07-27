@@ -102,10 +102,10 @@ pub fn material_sediment(name: &str) -> [f32; 3] {
 /// palette's green is lichen and dwarf willow rather than meadow.
 pub fn material_vegetation(name: &str) -> [f32; 3] {
     match name {
-        "desert" => [0.10, 0.50, 0.06],
-        "volcanic" => [0.02, 0.10, 0.01],
-        "arctic" => [0.18, 0.28, 0.04],
-        _ => [1.0, 0.55, 0.42],
+        "desert" => [0.16, 0.72, 0.10],
+        "volcanic" => [0.04, 0.16, 0.02],
+        "arctic" => [0.26, 0.40, 0.07],
+        _ => [1.0, 0.85, 0.72],
     }
 }
 

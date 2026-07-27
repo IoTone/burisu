@@ -349,6 +349,10 @@
         <input type="range" min="0.05" max="2" step="0.01" value={erosion.slope_onset}
           oninput={(e) => editErosion((q) => (q.slope_onset = +e.target.value))} />
       </label>
+      <label>protect flats <b>{(Math.atan(erosion.flat_guard * (terrain?.height_scale ?? 0.55) / 2) * 57.3).toFixed(0)}°</b>
+        <input type="range" min="0" max="2" step="0.01" value={erosion.flat_guard}
+          oninput={(e) => editErosion((q) => (q.flat_guard = +e.target.value))} />
+      </label>
       <label>detail spread <b>{erosion.detail.toFixed(2)}</b>
         <input type="range" min="0.2" max="4" step="0.05" value={erosion.detail}
           oninput={(e) => editErosion((q) => (q.detail = +e.target.value))} />
@@ -369,6 +373,12 @@
         <input type="range" min="0" max="1" step="0.01" value={erosion.sediment}
           oninput={(e) => editErosion((q) => (q.sediment = +e.target.value))} />
       </label>
+      <p class="muted small">
+        <em>Protect flats</em> is the slope below which nothing is carved at
+        all — the gullies stop, and so does the sediment. Coverage sets where
+        erosion reaches full strength; this sets where it starts, which is not
+        the same control and cannot be reached from the other.
+      </p>
       <p class="muted small">
         Concentration decides which end of the hill the water works on: toward
         <em>peaks</em> for alpine relief, toward <em>lowlands</em> for badlands

@@ -35,6 +35,8 @@ const RIPPLE: f32 = 0.0022;
 // the horizon and the heightmap does not, so beyond the terrain's footprint
 // there is no bed to be shallow over.
 const OFFSHORE: f32 = 3.0;
+/// Where the offshore ramp begins, as a fraction of the map's half-width.
+const OFFSHORE_START: f32 = 0.82;
 
 struct Color {
     v: vec4<f32>,
@@ -106,7 +108,15 @@ fn bed_at(p: vec2<f32>, hm: vec4<f32>, height_scale: f32) -> Bed {
     // Past the map's edge the clamp would smear the border texel out to the
     // horizon, so the whole sea would take the depth of whatever happened to
     // be on the rim. It drops away instead.
-    let beyond = max(max(abs(p.x), abs(p.y)) - EXTENT * 0.5, 0.0);
+    // The offshore ramp starts *inside* the footprint, not at its edge.
+    //
+    // Starting it at the rim meant the bed there was whatever the border texel
+    // happened to be, and where that was above the waterline the water was
+    // discarded for a ring around the whole map — an island with a halo of
+    // sky at its shoreline. Beginning the descent before the edge means the
+    // bed is already below the surface by the time the clamp takes over.
+    let edge = max(abs(p.x), abs(p.y)) / (EXTENT * 0.5);
+    let beyond = max(edge - OFFSHORE_START, 0.0);
 
     // Texel-space gradient → world, via the world size of one texel.
     let per_texel = (size - 1.0) / EXTENT;
@@ -116,8 +126,14 @@ fn bed_at(p: vec2<f32>, hm: vec4<f32>, height_scale: f32) -> Bed {
     ) * unit * per_texel;
 
     var out: Bed;
-    out.height = (raw - hm.x) * unit - beyond * OFFSHORE;
-    out.slope = length(g) + select(0.0, OFFSHORE, beyond > 0.0);
+    // No terrain in the scene means no bed to be above: the water is open
+    // sea. Without this the plane is punched full of holes in the shape of a
+    // heightmap that is not being drawn.
+    let has_terrain = textureLoad(env, vec2<i32>(6, 0), 0).b;
+    out.height = select(-1e3, (raw - hm.x) * unit - beyond * OFFSHORE, has_terrain > 0.5);
+    // A ramp rather than a step. The step made `run = depth / slope` collapse
+    // right at the map edge, so the surf saturated into a hard white square.
+    out.slope = length(g) + beyond * OFFSHORE;
     return out;
 }
 
@@ -253,7 +269,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // edge-on we are is the cheap stand-in for the derivative we are not
     // allowed to take here (a `discard` above makes control flow non-uniform).
     let footprint = length(to_eye) / max(abs(view.y), 0.015);
-    let n = ripple_normal(in.world.xz, t, footprint);
+    var n = ripple_normal(in.world.xz, t, footprint);
+    // Seen from below, the surface faces the other way — and what it shows is
+    // not the sky but the water above it. Without this the underside is a flat
+    // horizon-coloured lid, because `dot(n, view)` goes negative, Fresnel pins
+    // at one, and the reflection clamps to the horizon.
+    let submerged = eye_hs.y < in.world.y;
+    if (submerged) {
+        n = vec3<f32>(-n.x, -n.y, -n.z);
+    }
     let lit = shadow_factor(in.shadow);
 
     // What comes up through the water: the bed, dimmed by how much of it
@@ -273,6 +297,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let glint = pow(max(dot(bounce, normalize(sun.xyz)), 1e-8), 220.0) * 2.2 * lit;
 
     var surface = mix(body, sky, fresnel) + glint * sun_color * sun.w;
+    if (submerged) {
+        // Looking up through it: the deep tint, lit from above, with the
+        // sky only at the steepest angles (Snell's window, approximated).
+        surface = mix(DEEP * sun_color * sun.w * 2.5, sky, fresnel * 0.5);
+    }
 
     // Shoreline. Measured as the horizontal run from here to where the bed
     // breaks the surface, so surf gathers on steep shores and a wide flooded

@@ -93,7 +93,14 @@ pub fn generate_raw(size: u32, params: &NoiseParams) -> Vec<f32> {
                 for x in 0..size {
                     let (u, v) = (x as f32 * inv, z as f32 * inv);
                     let i = (z * size + x) as usize;
-                    data[i] = landform::shape(data[i], u, v, wobble(u, v, params.seed), &lf);
+                    data[i] = landform::shape(
+                        data[i],
+                        u,
+                        v,
+                        wobble(u, v, params.seed),
+                        continent(u, v, params.seed),
+                        &lf,
+                    );
                 }
             }
         }
@@ -109,7 +116,14 @@ pub fn generate_raw(size: u32, params: &NoiseParams) -> Vec<f32> {
             // off the edge.
             let (wu, wv) = landform::warp(u, v, params.seed, lf.warp, value_noise);
             let h = fbm(wu, wv, params);
-            data.push(landform::shape(h, u, v, wobble(u, v, params.seed), &lf));
+            data.push(landform::shape(
+                h,
+                u,
+                v,
+                wobble(u, v, params.seed),
+                continent(u, v, params.seed),
+                &lf,
+            ));
         }
     }
     data
@@ -120,6 +134,16 @@ pub fn generate_raw(size: u32, params: &NoiseParams) -> Vec<f32> {
 /// together, and mirrored exactly in the WGSL kernel.
 fn wobble(x: f32, y: f32, seed: u32) -> f32 {
     value_noise(x * 1.7 + 7.1, y * 1.7 + 2.9, seed ^ 0xc2b2_ae35)
+}
+
+/// The land/sea field: two low-frequency octaves, in [0,1]. Thresholding this
+/// is what gives a coastline its bays and headlands — a radius cannot. Low
+/// enough in frequency that the features it draws are *land*-sized; any finer
+/// and an island's outline turns to lace.
+fn continent(x: f32, y: f32, seed: u32) -> f32 {
+    let a = value_noise(x * 1.55 + 31.7, y * 1.55 + 12.3, seed ^ 0x2545_f491);
+    let b = value_noise(x * 3.30 + 5.9, y * 3.30 + 27.1, seed ^ 0x7fee_f5c3);
+    a * 0.68 + b * 0.32
 }
 
 /// Stretch to exactly [0, 1] so downstream code (water levels, color ramps)

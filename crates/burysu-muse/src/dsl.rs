@@ -4,6 +4,7 @@
 //! model — does the scene-relative resolution. Both the surface-syntax
 //! parser (typed DSL) and the Tier-0 NL interpreter produce these `Action`s.
 
+use burysu_core::LandShape;
 use serde::{Deserialize, Serialize};
 
 pub const DSL_VERSION: u32 = 1;
@@ -20,15 +21,29 @@ pub const VOCABULARY: &str = r#"Reply with ONLY a JSON array of actions. No pros
 Each action is an object with an "op" field:
 {"op":"terrain","style":S,"scale":"small"|"medium"|"large","seed":<int|null>}
    S = mountains|hills|dunes|moonscape|volcano|snowy|plains|mesa|canyon
-{"op":"water","level":"valley_floor"|"shallow"|"deep"|<0.0-1.0>}
-{"op":"sky","preset":"clear_day"|"dusk"|"night"|"overcast"}
+{"op":"preset","name":P}   P = alpine|foothills|canyon|monument|island|fjord|ashfields|moonscape
+{"op":"structure","shape":"plain"|"island"|"coast"|"rift"|"dome"|"crater",
+   "amount":<0-1>,"radius":<0.1-1.4>,"warp":<0-1>}
+{"op":"bedding","off":<bool>,"amount":<0-1>,"steps":<2-48>,"tilt":<-1.5..1.5>}
+{"op":"plants","off":<bool>,"density":<0-1>,"size":<0.2-3>}
+{"op":"filter","off":<bool>,"strength":<0-2>,"gully_size":<0.01-1>,
+   "concentration":<-1..1>,"sediment":<0-1>,"protect_flats":<0-2>}
+{"op":"water","level":"valley_floor"|"shallow"|"deep"|{"absolute":<0-1>}}
+{"op":"set_water","level":<same as water>}   moves the water instead of adding
+{"op":"sky","preset":"clear-day"|"dusk"|"night"|"overcast"}
 {"op":"material","material":"verdant"|"desert"|"volcanic"|"arctic"}
-{"op":"erode","kind":"thermal"|"hydraulic","amount":"a_little"|"some"|"a_lot"}
+{"op":"erode","kind":"thermal"|"hydraulic","amount":"light"|"medium"|"heavy"}
 {"op":"object","shape":"sphere"|"cube"|"cylinder"|"cone"|"torus","count":<1-32>}
 {"op":"flyby","kind":"orbit"|"flyover"|"through_valley","duration_s":<float>}
-{"op":"move","id":<int>,"to":[x,y,z]} {"op":"remove","id":<int>}
-{"op":"hide","id":<int>} {"op":"show","id":<int>} {"op":"clear"}
-Prefer the fewest actions that answer the request. Omit what was not asked for."#;
+{"op":"move","id":<int>,"to":[x,y,z]}   {"op":"move","id":<int>,"by":[x,y,z]}
+{"op":"remove","id":<int>}   {"op":"duplicate","id":<int>}
+{"op":"rename","id":<int>,"name":"..."}
+{"op":"set_visible","id":<int>,"hidden":<bool>}
+{"op":"set_lock","id":<int>,"locked":<bool>}
+{"op":"clear"}
+Every field with a range is optional except "op", "style", "shape", "name" and
+"id"; omitting one leaves that setting alone. Prefer the fewest actions that
+answer the request, and prefer a preset when one matches."#;
 
 /// One intent operation. Serializes as `{ "op": "terrain", ... }` — the wire
 /// format an LLM tier would emit; extend by adding variants only.
@@ -92,8 +107,81 @@ pub enum Action {
     },
     /// Remove every object except the terrain.
     Clear,
-    /// Recognized but not yet executable — camera paths arrive with the
-    /// renderer milestone. The compiler emits a note, no commands.
+
+    // ---- the tunable layers ------------------------------------------------
+    //
+    // These are deliberately *not* folded into `Terrain`. A terrain style is a
+    // semantic word — "mountains", "canyon" — and the point of the DSL is that
+    // the model picks from a menu rather than dialling numbers. But the Labs
+    // grew real controls, and a language that cannot name them means the macro
+    // recorder cannot record them, which turns a saved `.muse` script into a
+    // different scene. Each of these is one layer of the filter chain, and
+    // every field is optional so a line can adjust one thing without
+    // flattening the rest.
+    /// Large-scale structure over the generator (`burysu_core::landform`).
+    Structure {
+        #[serde(default)]
+        shape: LandShape,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        amount: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warp: Option<f32>,
+    },
+    /// Sedimentary bedding (`burysu_core::strata`). `off` clears it.
+    Bedding {
+        #[serde(default)]
+        off: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        amount: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        steps: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tilt: Option<f32>,
+    },
+    /// Plant scatter (`burysu_core::scene::Vegetation`). `off` clears it.
+    Plants {
+        #[serde(default)]
+        off: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<f32>,
+    },
+    /// The erosion *filter* — gullies and ridges — as distinct from `Erode`,
+    /// which dials the simulated passes. `off` clears it.
+    Filter {
+        #[serde(default)]
+        off: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strength: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gully_size: Option<f32>,
+        /// Where the carving concentrates: −1 lowlands, +1 peaks.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        concentration: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sediment: Option<f32>,
+        /// Slope below which nothing is carved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protect_flats: Option<f32>,
+    },
+    /// Apply a starter scene by name (`burysu_core::presets`). The eight
+    /// best-tuned looks in the product; without this the assistant cannot
+    /// reach any of them, which is precisely backwards for a design whose
+    /// stated premise is that the quality lives in the presets.
+    Preset {
+        name: String,
+    },
+    /// Move the water that is already there, rather than adding another.
+    SetWater {
+        #[serde(default)]
+        level: Level,
+    },
+    /// A camera path. Not an edit: it produces no commands and there is
+    /// nothing for undo to take back — the compiler reports it as a post-op
+    /// the platform layer performs by driving the camera.
     Flyby {
         #[serde(default)]
         kind: FlybyKind,
@@ -227,7 +315,13 @@ impl Action {
     pub fn describe(&self) -> String {
         match self {
             Action::Terrain { style, scale, .. } => {
-                format!("Shape {} {}", scale.word(), style.word())
+                // `Scale::Medium` has no word, and joining an empty one left a
+                // literal double space in the plan card of the most common
+                // action in the product.
+                match scale.word() {
+                    "" => format!("Shape {}", style.word()),
+                    w => format!("Shape {w} {}", style.word()),
+                }
             }
             Action::Water { level } => format!("Add water at {}", level.word()),
             Action::Object { shape, count } => {
@@ -257,7 +351,39 @@ impl Action {
             Action::Duplicate { id } => format!("Duplicate #{id}"),
             Action::Rename { id, name } => format!("Rename #{id} to {name}"),
             Action::Clear => "Clear the scene".into(),
-            Action::Flyby { .. } => "Fly through the scene".into(),
+            Action::Flyby { kind, duration_s } => format!(
+                "{} for {:.0}s",
+                match kind {
+                    FlybyKind::Orbit => "Orbit the scene",
+                    FlybyKind::Flyover => "Fly over the scene",
+                    FlybyKind::ThroughValley => "Fly through the valley",
+                },
+                duration_s
+            ),
+            Action::Structure { shape, .. } => match shape {
+                LandShape::Plain => "Remove the large-scale structure".into(),
+                other => format!("Make the land {}-shaped", other.word()),
+            },
+            Action::Bedding { off, .. } => if *off {
+                "Remove the rock bedding"
+            } else {
+                "Bed the rock into layers"
+            }
+            .into(),
+            Action::Plants { off, .. } => if *off {
+                "Clear the plants"
+            } else {
+                "Scatter plants"
+            }
+            .into(),
+            Action::Filter { off, .. } => if *off {
+                "Turn the erosion filter off"
+            } else {
+                "Cut gullies into the terrain"
+            }
+            .into(),
+            Action::Preset { name } => format!("Build the {name} scene"),
+            Action::SetWater { level } => format!("Move the water to {}", level.word()),
         }
     }
 }

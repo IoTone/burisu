@@ -76,7 +76,9 @@ const WARP_FREQ: f32 = 2.3;
 const WARP_REACH: f32 = 0.18;
 const RELIEF: f32 = 1.6;
 const SHORE: f32 = 0.42;
-const SEABED: f32 = 0.75;
+const SEABED: f32 = 0.34;
+const KEEP: f32 = 0.46;
+const BORDER: f32 = 0.46;
 
 // Ascending edges only; a descending `smoothstep` is undefined in the lowered
 // HLSL/GLSL intrinsic (docs/WEBGPU-PLATFORM-NOTES.md).
@@ -101,6 +103,13 @@ fn wobble(x: f32, y: f32) -> f32 {
   return value_noise(x * 1.7 + 7.1, y * 1.7 + 2.9, P.seed ^ 0xc2b2ae35u);
 }
 
+// The land/sea field. See burysu_core::terrain::continent.
+fn continent(x: f32, y: f32) -> f32 {
+  let a = value_noise(x * 1.55 + 31.7, y * 1.55 + 12.3, P.seed ^ 0x2545f491u);
+  let b = value_noise(x * 3.30 + 5.9, y * 3.30 + 27.1, P.seed ^ 0x7feef5c3u);
+  return a * 0.68 + b * 0.32;
+}
+
 fn shape_height(h: f32, x: f32, y: f32) -> f32 {
   if (P.shape == 0u || P.land_amount <= 0.0) {
     return h;
@@ -108,17 +117,26 @@ fn shape_height(h: f32, x: f32, y: f32) -> f32 {
   let px = x * 2.0 - 1.0;
   let py = y * 2.0 - 1.0;
   let wob = (wobble(x, y) - 0.5) * 2.0;
+  let cont = continent(x, y);
 
   if (P.shape == 1u) {
-    let r = sqrt(px * px + py * py) / P.land_radius + wob * 0.20;
-    let mask = 1.0 - sstep(1.0 - SHORE, 1.0, r);
-    let bed = sstep(1.0 - SHORE * 0.5, 1.6, r) * SEABED * RELIEF;
+    // A rounded box keeps land off the map's edge and its corners; the
+    // coastline itself comes from thresholding the continent field, because a
+    // radius can only ever draw a disc. See the Rust reference.
+    let qx = max(abs(px) - KEEP, 0.0);
+    let qy = max(abs(py) - KEEP, 0.0);
+    let border = 1.0 - sstep(0.0, BORDER, sqrt(qx * qx + qy * qy));
+    let t = 0.66 - P.land_radius * 0.22;
+    let d = cont * border - t;
+    let mask = sstep(0.0, 0.07, d);
+    let bed = (1.0 - sstep(-0.34, 0.0, d)) * SEABED * RELIEF;
     return h * (1.0 - P.land_amount) + (h * mask - bed) * P.land_amount;
   }
   if (P.shape == 2u) {
-    let d = px * 0.83 + py * 0.56 + wob * 0.45 - (P.land_radius - 0.7) * 2.0;
+    let d = px * 0.83 + py * 0.56 + (cont - 0.5) * 1.5 + wob * 0.15
+      - (P.land_radius - 0.7) * 2.0;
     let mask = sstep(-SHORE, SHORE, d);
-    let bed = (1.0 - sstep(-SHORE * 1.6, 0.0, d)) * SEABED * RELIEF;
+    let bed = (1.0 - sstep(-SHORE * 2.4, -SHORE * 0.2, d)) * SEABED * RELIEF;
     return h * (1.0 - P.land_amount) + (h * mask - bed) * P.land_amount;
   }
   if (P.shape == 3u) {

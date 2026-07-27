@@ -153,9 +153,18 @@ pub fn repl_parse(line: &str) -> Repl {
 
 /// The one-line command reference shown by `help`.
 pub const HELP: &str = "\
+scenes:   preset alpine|foothills|canyon|monument|island|fjord|ashfields|moonscape
 compose:  terrain <style> [scale=..] [seed=..] · water [level=..] · sky <preset>
-          material <name> · erode [kind] [amount] · <shape> [xN] · clear
+          material <name> · <shape> [xN] · clear
+shape:    structure island|coast|rift|dome|crater|plain [amount=] [size=] [warp=]
+          bedding [off] [amount=] [beds=] [dip=]
+          filter [off] [strength=] [gully=] [concentration=] [sediment=]
+          plants [off] [density=] [size=]
+          erode [thermal|hydraulic] [light|medium|heavy]
+water:    level level=0.4 · level deep   (moves it; `water` adds one)
+camera:   flyby [orbit|flyover|through_valley] [duration=12s] · orbit
 objects:  list · select <id|none> · move <id> [to|by] x y z · remove <id>
+          duplicate <id> · rename <id> <name> · hide/show <id> · lock/unlock <id>
 history:  undo · redo
 natural:  or just describe it — \"mountains and a lake\", \"a moonscape at dusk\"";
 

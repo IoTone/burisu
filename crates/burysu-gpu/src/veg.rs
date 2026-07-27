@@ -37,8 +37,12 @@ use burysu_core::material_vegetation;
 
 use crate::mesh::MeshData;
 
+/// Opacity of foliage. Leaves are a thin scatter with sky behind them, and a
+/// solid one reads as plastic; the trunk stays at 1.
+const FOLIAGE: f32 = 0.80;
+
 /// Slots per side of the placement grid — must match `veg_place.wgsl`.
-const GRID: u32 = 128;
+const GRID: u32 = 176;
 /// Instances a species can hold. Equal to the whole grid, so overflow is
 /// arithmetically impossible: every slot places at most one plant.
 const SLICE: u32 = GRID * GRID;
@@ -257,9 +261,11 @@ impl Vegetation {
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[
                     wgpu::VertexBufferLayout {
-                        array_stride: 24,
+                        array_stride: 28,
                         step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x3, 1 => Float32x3, 4 => Float32
+                        ],
                     },
                     wgpu::VertexBufferLayout {
                         array_stride: INSTANCE_BYTES,
@@ -274,7 +280,13 @@ impl Vegetation {
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: color_format,
-                    blend: None,
+                    // A little transparency on the leaves, and the depth write
+                    // left on. Sorted transparency would want the depth write
+                    // off and a back-to-front pass; at this alpha the
+                    // difference is a slightly hard edge where two canopies
+                    // overlap, and the cost of a per-frame GPU sort is not
+                    // worth paying for it.
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -555,14 +567,18 @@ fn build_meshes() -> (MeshData, [Species; SPECIES]) {
     let mut idx: Vec<u32> = Vec::new();
     let mut out = Vec::new();
 
-    let push = |verts: &[([f32; 3], [f32; 3])],
+    // Position, normal, and opacity. The last one is per *vertex* because a
+    // tree is two materials: the canopy is a thin scatter of leaves and reads
+    // wrong as a solid, while the trunk is wood and reads wrong as anything
+    // else.
+    let push = |verts: &[([f32; 3], [f32; 3], f32)],
                 tris: &[[u32; 3]],
                 v: &mut Vec<f32>,
                 idx: &mut Vec<u32>| {
-        let base_vertex = (v.len() / 6) as i32;
+        let base_vertex = (v.len() / 7) as i32;
         let first_index = idx.len() as u32;
-        for (p, n) in verts {
-            v.extend_from_slice(&[p[0], p[1], p[2], n[0], n[1], n[2]]);
+        for (p, n, a) in verts {
+            v.extend_from_slice(&[p[0], p[1], p[2], n[0], n[1], n[2], *a]);
         }
         for t in tris {
             idx.extend_from_slice(t);
@@ -588,9 +604,9 @@ fn build_meshes() -> (MeshData, [Species; SPECIES]) {
             // The normal faces along the blade's own across-direction, which
             // for a two-sided fragment shader is all it needs to know.
             let n = [-s, 0.35, c];
-            verts.push(([-s * W, 0.0, c * W], n));
-            verts.push(([s * W, 0.0, -c * W], n));
-            verts.push(([c * H * lean, H, s * H * lean], n));
+            verts.push(([-s * W, 0.0, c * W], n, 1.0));
+            verts.push(([s * W, 0.0, -c * W], n, 1.0));
+            verts.push(([c * H * lean, H, s * H * lean], n, FOLIAGE));
             tris.push([i, i + 1, i + 2]);
         }
         out.push(push(&verts, &tris, &mut v, &mut idx));
@@ -601,12 +617,12 @@ fn build_meshes() -> (MeshData, [Species; SPECIES]) {
         const R: f32 = 0.0030;
         const H: f32 = 0.0046;
         let verts = vec![
-            ([0.0, H, 0.0], [0.0, 1.0, 0.0]),
-            ([R, H * 0.45, 0.0], [1.0, 0.2, 0.0]),
-            ([0.0, H * 0.45, R], [0.0, 0.2, 1.0]),
-            ([-R, H * 0.45, 0.0], [-1.0, 0.2, 0.0]),
-            ([0.0, H * 0.45, -R], [0.0, 0.2, -1.0]),
-            ([0.0, 0.0, 0.0], [0.0, -1.0, 0.0]),
+            ([0.0, H, 0.0], [0.0, 1.0, 0.0], FOLIAGE),
+            ([R, H * 0.45, 0.0], [1.0, 0.2, 0.0], FOLIAGE),
+            ([0.0, H * 0.45, R], [0.0, 0.2, 1.0], FOLIAGE),
+            ([-R, H * 0.45, 0.0], [-1.0, 0.2, 0.0], FOLIAGE),
+            ([0.0, H * 0.45, -R], [0.0, 0.2, -1.0], FOLIAGE),
+            ([0.0, 0.0, 0.0], [0.0, -1.0, 0.0], 1.0),
         ];
         let tris = vec![
             [0, 1, 2],
@@ -626,11 +642,22 @@ fn build_meshes() -> (MeshData, [Species; SPECIES]) {
         const R: f32 = 0.0034;
         const H: f32 = 0.0125;
         const STEM: f32 = 0.0030;
-        let mut verts = vec![([0.0, H, 0.0], [0.0, 1.0, 0.0])];
+        let mut verts = vec![([0.0, H, 0.0], [0.0, 1.0, 0.0], FOLIAGE)];
         let mut tris = Vec::new();
         for k in 0..5u32 {
-            let a = std::f32::consts::TAU * k as f32 / 5.0;
-            verts.push(([a.cos() * R, STEM, a.sin() * R], [a.cos(), 0.45, a.sin()]));
+            verts.push((
+                [
+                    (std::f32::consts::TAU * k as f32 / 5.0).cos() * R,
+                    STEM,
+                    (std::f32::consts::TAU * k as f32 / 5.0).sin() * R,
+                ],
+                [
+                    (std::f32::consts::TAU * k as f32 / 5.0).cos(),
+                    0.45,
+                    (std::f32::consts::TAU * k as f32 / 5.0).sin(),
+                ],
+                FOLIAGE,
+            ));
         }
         for k in 0..5u32 {
             tris.push([0, 1 + k, 1 + (k + 1) % 5]);
@@ -643,10 +670,11 @@ fn build_meshes() -> (MeshData, [Species; SPECIES]) {
             let (c, s) = (a.cos(), a.sin());
             let n = [-s, 0.0, c];
             let i = base + k * 4;
-            verts.push(([-c * T, 0.0, -s * T], n));
-            verts.push(([c * T, 0.0, s * T], n));
-            verts.push(([c * T, STEM, s * T], n));
-            verts.push(([-c * T, STEM, -s * T], n));
+            // The trunk stays solid: it is wood.
+            verts.push(([-c * T, 0.0, -s * T], n, 1.0));
+            verts.push(([c * T, 0.0, s * T], n, 1.0));
+            verts.push(([c * T, STEM, s * T], n, 1.0));
+            verts.push(([-c * T, STEM, -s * T], n, 1.0));
             tris.push([i, i + 1, i + 2]);
             tris.push([i, i + 2, i + 3]);
         }
@@ -674,8 +702,8 @@ mod tests {
     #[test]
     fn the_species_meshes_are_well_formed() {
         let (mesh, species) = build_meshes();
-        let vertex_count = mesh.vertices.len() / 6;
-        assert_eq!(mesh.vertices.len() % 6, 0);
+        let vertex_count = mesh.vertices.len() / 7;
+        assert_eq!(mesh.vertices.len() % 7, 0);
         for (i, s) in species.iter().enumerate() {
             assert!(s.index_count > 0, "species {i} has no triangles");
             assert_eq!(s.index_count % 3, 0);
@@ -698,7 +726,7 @@ mod tests {
     #[test]
     fn nothing_sinks_into_the_ground() {
         let (mesh, _) = build_meshes();
-        for chunk in mesh.vertices.chunks_exact(6) {
+        for chunk in mesh.vertices.chunks_exact(7) {
             assert!(chunk[1] >= 0.0, "vertex below the ground plane: {chunk:?}");
         }
     }

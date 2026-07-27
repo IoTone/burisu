@@ -28,7 +28,7 @@
 
 // Slots per side of the placement grid. Every slot is one *candidate*; the
 // density test decides how many become plants.
-const GRID: u32 = 128u;
+const GRID: u32 = 176u;
 const EXTENT: f32 = 2.0;
 const SPECIES: u32 = 3u;
 // Words per drawIndexedIndirect argument block: index count, instance count,
@@ -138,9 +138,14 @@ fn suitability(s: u32, alt: f32, slope: f32, cover: f32) -> f32 {
         // gives up on a real slope.
         return sqrt(max(cover, 0.0)) * (1.0 - smoothstep(0.34, 0.55, slope));
     }
-    // Tree wants soil and shelter: the flattest of the covered ground, and not
-    // the very bottom of the valley, which is where the water is.
-    return cover * smoothstep(0.02, 0.10, alt) * (1.0 - smoothstep(0.12, 0.26, slope));
+    // Tree wants a *slope*, and this is the one that surprises people: forest
+    // is thinnest on the flattest ground and thickest on the gentle hillside
+    // above it. Flat ground is where water stands and where soil goes to
+    // silt — it is meadow, marsh or field — while a slight grade drains, holds
+    // its soil, and is too much trouble to clear. So the tree band peaks off
+    // the level and falls away again before the ground turns to rock.
+    let grade = smoothstep(0.035, 0.115, slope) * (1.0 - smoothstep(0.19, 0.36, slope));
+    return cover * smoothstep(0.02, 0.10, alt) * grade;
 }
 
 // Dynamic indexing of a vector is legal WGSL, but this is one of the shapes

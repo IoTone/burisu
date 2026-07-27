@@ -141,13 +141,26 @@ const RELIEF: f32 = 1.6;
 /// How much a shore is *not* a cliff: the fraction of the radius over which an
 /// island or coast falls away.
 const SHORE: f32 = 0.42;
+/// Half-width of the region a border falloff leaves entirely alone, in centred
+/// map units. Outside it the land is taken away — sooner at the corners than
+/// at the edge midpoints, because the falloff is a rounded box and a corner is
+/// further from the middle than an edge is.
+const KEEP: f32 = 0.46;
+/// How far past `KEEP` the border takes the land away.
+const BORDER: f32 = 0.46;
 /// How far the seabed keeps going down past the shore.
 ///
 /// Masking the land to zero is not enough: zero becomes the map's minimum, the
 /// whole area outside the island sits at exactly one depth, and it renders as
-/// a flat shelf with the map's own rectangle visible in the water. A seabed
-/// slopes, so the mask keeps subtracting after the land has run out.
-const SEABED: f32 = 0.75;
+/// a flat shelf with the map's own rectangle visible in the water. So the bed
+/// keeps descending after the land has run out — but *gradually*, driven by
+/// how far below sea level the land field is rather than by a constant, or the
+/// step just moves outward and the shelf comes back.
+///
+/// Modest, too. A deep bed becomes the bulk of the height range, normalisation
+/// squeezes the land into the top of it, and every material window ends up
+/// somewhere it was not calibrated for — the symptom is snow at sea level.
+const SEABED: f32 = 0.34;
 
 /// Displace a sample position before the fractal sees it.
 ///
@@ -189,7 +202,7 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 /// the map, not on the warped copy of it, or an island's shore would wander
 /// off the edge. `wobble` is a noise value in [0,1] used to make boundaries
 /// meander; passing a constant gives compass-drawn shapes.
-pub fn shape(h: f32, x: f32, y: f32, wobble: f32, p: &Landform) -> f32 {
+pub fn shape(h: f32, x: f32, y: f32, wobble: f32, continent: f32, p: &Landform) -> f32 {
     if p.shape == LandShape::Plain || p.amount <= 0.0 {
         return h;
     }
@@ -200,16 +213,36 @@ pub fn shape(h: f32, x: f32, y: f32, wobble: f32, p: &Landform) -> f32 {
     match p.shape {
         LandShape::Plain => h,
 
-        // Multiplicative: the land keeps its own relief in the middle and is
-        // taken away towards the edge. Adding a bowl instead would leave the
-        // mountains standing in the sea with their feet cut off.
+        // Two masks, and neither of them is a circle.
+        //
+        // A radial falloff makes a *disc*, and no amount of wobble on the
+        // radius hides it — the eye reads the round outline first and
+        // everything else second. The mistake is asking one function to do two
+        // jobs. Keeping land off the edge of the map is a constraint about the
+        // *map*, and it wants a rounded box: a corner is further from the
+        // middle than an edge midpoint is, so corners should go to sea first,
+        // and the result is a shape with no obvious centre. Deciding where the
+        // coast runs is a question about the *land*, and it wants noise — so
+        // the coastline comes from thresholding a low-frequency field, which
+        // gives bays, headlands, peninsulas and the occasional offshore islet
+        // for free, none of which a radius can produce.
         LandShape::Island => {
-            let r = (px * px + py * py).sqrt() / p.radius;
-            // The coastline meanders by up to a fifth of the radius, which is
-            // the difference between an island and a coin.
-            let r = r + wob * 0.20;
-            let mask = 1.0 - smoothstep(1.0 - SHORE, 1.0, r);
-            let bed = smoothstep(1.0 - SHORE * 0.5, 1.6, r) * SEABED * RELIEF;
+            let qx = (px.abs() - KEEP).max(0.0);
+            let qy = (py.abs() - KEEP).max(0.0);
+            let border = 1.0 - smoothstep(0.0, BORDER, (qx * qx + qy * qy).sqrt());
+            // One smooth field for the whole question — land where it is above
+            // sea level, seabed where it is below, and the depth follows how
+            // far below. Deriving both from the *same* signed quantity is what
+            // keeps the coast and the bed continuous with each other.
+            // The threshold has to sit near the field's *mean* or it does not
+            // bite: value noise concentrates around 0.5, so a threshold well
+            // below that leaves the whole map above sea level and the border
+            // falloff becomes the coastline — which is a rounded box, which is
+            // to say a disc, which is the thing this shape exists to avoid.
+            let t = 0.66 - p.radius * 0.22;
+            let d = continent * border - t;
+            let mask = smoothstep(0.0, 0.07, d);
+            let bed = (1.0 - smoothstep(-0.34, 0.0, d)) * SEABED * RELIEF;
             h * (1.0 - p.amount) + (h * mask - bed) * p.amount
         }
 
@@ -217,9 +250,12 @@ pub fn shape(h: f32, x: f32, y: f32, wobble: f32, p: &Landform) -> f32 {
         // centre. Angled off the axes so it does not line up with the
         // heightmap's own rows.
         LandShape::Coast => {
-            let d = px * 0.83 + py * 0.56 + wob * 0.45 - (p.radius - 0.7) * 2.0;
+            // The continent field rather than the fine wobble: a coastline's
+            // bays are kilometres across, not metres.
+            let d = px * 0.83 + py * 0.56 + (continent - 0.5) * 1.5 + wob * 0.15
+                - (p.radius - 0.7) * 2.0;
             let mask = smoothstep(-SHORE, SHORE, d);
-            let bed = (1.0 - smoothstep(-SHORE * 1.6, 0.0, d)) * SEABED * RELIEF;
+            let bed = (1.0 - smoothstep(-SHORE * 2.4, -SHORE * 0.2, d)) * SEABED * RELIEF;
             h * (1.0 - p.amount) + (h * mask - bed) * p.amount
         }
 
@@ -301,6 +337,51 @@ mod tests {
         assert!(
             border < middle * 0.25,
             "island border averages {border:.3} against a middle of {middle:.3}"
+        );
+    }
+
+    /// The complaint this shape exists to answer: an island must not read as a
+    /// disc. Measured as the distance from the middle to the coastline along
+    /// rays in every direction — a circle gives the same number every time,
+    /// and a coastline does not.
+    #[test]
+    fn an_island_is_not_a_circle() {
+        let (n, data) = map(LandShape::Island);
+        // Sea level: the water a scene would sit at, as a share of the range.
+        let mut sorted = data.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let sea = sorted[sorted.len() * 45 / 100];
+
+        let mut reach = Vec::new();
+        for k in 0..24 {
+            let a = std::f32::consts::TAU * k as f32 / 24.0;
+            let (dx, dy) = (a.cos(), a.sin());
+            let mut last = 0.0f32;
+            for step in 0..100 {
+                let t = step as f32 / 100.0;
+                let (u, v) = (0.5 + dx * t * 0.5, 0.5 + dy * t * 0.5);
+                let (x, y) = (
+                    ((u * (n - 1) as f32) as u32).min(n - 1),
+                    ((v * (n - 1) as f32) as u32).min(n - 1),
+                );
+                if at(&data, n, x, y) > sea {
+                    last = t;
+                }
+            }
+            reach.push(last);
+        }
+        let mean = reach.iter().sum::<f32>() / reach.len() as f32;
+        assert!(mean > 0.1, "no island at all (mean reach {mean:.3})");
+        let spread = reach
+            .iter()
+            .map(|r| (r - mean).abs())
+            .fold(0.0f32, f32::max)
+            / mean;
+        assert!(
+            spread > 0.35,
+            "the coastline sits at {:.0}% of one radius in every direction — \
+             that is a disc, not an island",
+            (1.0 - spread) * 100.0
         );
     }
 

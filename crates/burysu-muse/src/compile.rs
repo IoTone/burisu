@@ -9,8 +9,8 @@
 //! lake" resolves the lake against the just-made mountains).
 
 use burysu_core::{
-    Command, Document, ErosionFilter, Heightmap, NoiseKind, NoiseParams, ObjectId, ObjectKind,
-    Scene, Sky, Strata, TerrainSource, Transform,
+    Command, Document, ErosionFilter, Heightmap, Landform, NoiseKind, NoiseParams, ObjectId,
+    ObjectKind, Scene, Sky, Strata, TerrainSource, Transform,
 };
 
 use crate::dsl::*;
@@ -103,6 +103,34 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
                 ..NoiseParams::default()
             };
             let (beds, bias) = style_landform(*style);
+            // Keep what the user built. A style owns the *basis* — which
+            // fractal, at what scale — and the audit found it quietly taking
+            // far more than that: replacing `NoiseParams` wholesale reset the
+            // landform to plain, the octaves to eight and, whenever the line
+            // omitted `seed=`, rerolled the world. One casual `terrain
+            // mountains` undid an hour in three Labs.
+            let prior = terrain_kind(scene).and_then(|(_, k)| match k {
+                ObjectKind::Terrain {
+                    source: TerrainSource::Procedural(p),
+                    ..
+                } => Some(p),
+                _ => None,
+            });
+            let params = NoiseParams {
+                seed: seed.or(prior.map(|p| p.seed)).unwrap_or(0),
+                octaves: prior.map_or(params.octaves, |p| p.octaves),
+                frequency: prior.map_or(params.frequency, |p| p.frequency),
+                lacunarity: prior.map_or(params.lacunarity, |p| p.lacunarity),
+                gain: prior.map_or(params.gain, |p| p.gain),
+                // …except the landform, which *is* what kind of place this is,
+                // and so is the style's to set. A mesa is bedded rock; asking
+                // for mountains afterwards has to stop being a mesa.
+                landform: prior.map_or(params.landform, |p| Landform {
+                    warp: p.landform.warp,
+                    ..params.landform
+                }),
+                ..params
+            };
             // A style owns the generator, the size, the palette — and the
             // landform: what rock this is and which end of the hill the water
             // works on. It does not own the *weathering*, so reshaping an
@@ -133,7 +161,11 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
                         // but never overwrites a filter that is already there
                         // beyond the one field it owns.
                         match erosion {
-                            Some(e) => e.altitude_bias = bias,
+                            // Only when the style has an opinion. Writing 0.0
+                            // over a filter the user tuned is the same
+                            // vandalism the comment above forbids.
+                            Some(e) if bias != 0.0 => e.altitude_bias = bias,
+                            Some(_) => {}
                             None if beds.is_some() => {
                                 *erosion = Some(ErosionFilter {
                                     altitude_bias: bias,
@@ -181,13 +213,25 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
             Lowered::cmds(commands)
         }
 
+        // "a lake" on a scene that already has one means *that* lake, not a
+        // second sheet of water floating through the first. Three `water`
+        // lines used to leave three stacked planes.
         Action::Water { level } => {
             let l = resolve_level(scene, displayed, *level);
-            Lowered::cmds(vec![Command::AddObject {
-                name: "water".into(),
-                kind: ObjectKind::WaterPlane { level: l },
-                transform: Transform::default(),
-            }])
+            match scene.objects.iter().find_map(|o| match o.kind {
+                ObjectKind::WaterPlane { .. } => Some(o.id),
+                _ => None,
+            }) {
+                Some(id) => Lowered::cmds(vec![Command::SetKind {
+                    id,
+                    kind: ObjectKind::WaterPlane { level: l },
+                }]),
+                None => Lowered::cmds(vec![Command::AddObject {
+                    name: "water".into(),
+                    kind: ObjectKind::WaterPlane { level: l },
+                    transform: Transform::default(),
+                }]),
+            }
         }
 
         Action::Object { shape, count } => {
@@ -294,6 +338,157 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
                 .map(|o| Command::RemoveObject { id: o.id })
                 .collect();
             Lowered::cmds(commands)
+        }
+
+        Action::Structure {
+            shape,
+            amount,
+            radius,
+            warp,
+        } => match terrain_kind(scene) {
+            Some((id, mut kind)) => {
+                if let ObjectKind::Terrain {
+                    source: TerrainSource::Procedural(p),
+                    ..
+                } = &mut kind
+                {
+                    let lf = &mut p.landform;
+                    lf.shape = *shape;
+                    if let Some(v) = amount {
+                        lf.amount = *v;
+                    }
+                    if let Some(v) = radius {
+                        lf.radius = *v;
+                    }
+                    if let Some(v) = warp {
+                        lf.warp = *v;
+                    }
+                    *lf = lf.sanitized();
+                }
+                Lowered::cmds(vec![Command::SetKind { id, kind }])
+            }
+            None => return Err("No terrain to shape yet.".into()),
+        },
+
+        Action::Bedding {
+            off,
+            amount,
+            steps,
+            tilt,
+        } => match terrain_kind(scene) {
+            Some((id, mut kind)) => {
+                if let ObjectKind::Terrain { strata, .. } = &mut kind {
+                    if *off {
+                        *strata = None;
+                    } else {
+                        let mut st = strata.unwrap_or_default();
+                        if let Some(v) = amount {
+                            st.amount = *v;
+                        }
+                        if let Some(v) = steps {
+                            st.steps = *v;
+                        }
+                        if let Some(v) = tilt {
+                            st.tilt = *v;
+                        }
+                        *strata = Some(st.sanitized());
+                    }
+                }
+                Lowered::cmds(vec![Command::SetKind { id, kind }])
+            }
+            None => return Err("No terrain to bed yet.".into()),
+        },
+
+        Action::Plants { off, density, size } => match terrain_kind(scene) {
+            Some((id, mut kind)) => {
+                if let ObjectKind::Terrain { vegetation, .. } = &mut kind {
+                    if *off {
+                        *vegetation = None;
+                    } else {
+                        let mut v = vegetation.unwrap_or_default();
+                        if let Some(d) = density {
+                            v.density = *d;
+                        }
+                        if let Some(sc) = size {
+                            v.scale = *sc;
+                        }
+                        *vegetation = Some(v.sanitized());
+                    }
+                }
+                Lowered::cmds(vec![Command::SetKind { id, kind }])
+            }
+            None => return Err("No terrain to plant yet.".into()),
+        },
+
+        Action::Filter {
+            off,
+            strength,
+            gully_size,
+            concentration,
+            sediment,
+            protect_flats,
+        } => match terrain_kind(scene) {
+            Some((id, mut kind)) => {
+                if let ObjectKind::Terrain { erosion, .. } = &mut kind {
+                    if *off {
+                        *erosion = None;
+                    } else {
+                        let mut e = erosion.unwrap_or_default();
+                        if let Some(v) = strength {
+                            e.strength = *v;
+                        }
+                        if let Some(v) = gully_size {
+                            e.scale = *v;
+                        }
+                        if let Some(v) = concentration {
+                            e.altitude_bias = *v;
+                        }
+                        if let Some(v) = sediment {
+                            e.sediment = *v;
+                        }
+                        if let Some(v) = protect_flats {
+                            e.flat_guard = *v;
+                        }
+                        *erosion = Some(e.sanitized());
+                    }
+                }
+                Lowered::cmds(vec![Command::SetKind { id, kind }])
+            }
+            None => return Err("No terrain to erode yet.".into()),
+        },
+
+        Action::Preset { name } => {
+            let known = burysu_core::SCENE_PRESETS.iter().any(|p| p.id == name);
+            if !known {
+                let names: Vec<_> = burysu_core::SCENE_PRESETS.iter().map(|p| p.id).collect();
+                return Err(format!(
+                    "No scene called \"{name}\". Try one of: {}.",
+                    names.join(", ")
+                ));
+            }
+            Lowered::cmds(burysu_core::scene_preset(name, scene))
+        }
+
+        // Move the water that is there. `Action::Water` adds one; conflating
+        // the two is how a sequence of level changes ends up as a stack of
+        // planes, one per line.
+        Action::SetWater { level } => {
+            let l = resolve_level(scene, displayed, *level);
+            match scene.objects.iter().find_map(|o| match o.kind {
+                ObjectKind::WaterPlane { .. } => Some(o.id),
+                _ => None,
+            }) {
+                Some(id) => Lowered::cmds(vec![Command::SetKind {
+                    id,
+                    kind: ObjectKind::WaterPlane { level: l },
+                }]),
+                // Nothing to move: do the obvious thing rather than complain.
+                None => Lowered::cmds(vec![Command::AddObject {
+                    name: "water".into(),
+                    kind: ObjectKind::WaterPlane { level: l },
+                    transform: Transform::default(),
+                }]),
+            }
         }
 
         Action::Flyby { kind, duration_s } => Lowered {

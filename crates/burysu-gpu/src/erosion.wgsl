@@ -25,6 +25,14 @@ struct FilterParams {
   gully_weight: f32,
   rounding: f32,
   slope_onset: f32,
+  // Slope below which nothing is carved. Paired with `_pad` to keep the
+  // scalar count even: `range` is a vec2f and wants 8-byte alignment, and an
+  // odd number of preceding scalars makes WGSL round its offset up while
+  // Rust's `#[repr(C)]` does not — the reduced min/max would then land four
+  // bytes short of where this shader reads it and the whole filter would
+  // normalise against garbage.
+  flat_guard: f32,
+  _pad: f32,
   altitude_bias: f32,
   // Bedded-rock shaping, applied to the input before anything else — see
   // burysu-core/src/strata.rs, which this mirrors.
@@ -148,13 +156,15 @@ fn erosion_at(uv: vec2f, height: f32, grad: vec2f) -> vec2f {
   var rounding_scale = 1.0;
 
   let slope = max(length(grad), EPS);
+  // The foot of the ramp — see the Rust reference.
+  let open = max(slope - F.flat_guard, 0.0);
   let input_rounding = F.rounding * INPUT_ROUNDING * F.slope_onset;
-  var mask = ease_out(round_toe(slope * F.slope_onset, input_rounding));
+  var mask = ease_out(round_toe(open * F.slope_onset, input_rounding));
 
   // The ridge map runs the same recursion without the rounding or the gully
   // weighting, and starts at zero rather than at the altitude — see the Rust
   // reference for why.
-  var ridge_mask = ease_out(slope * F.slope_onset * RIDGE_INPUT_ONSET);
+  var ridge_mask = ease_out(open * F.slope_onset * RIDGE_INPUT_ONSET);
   var ridge = 0.0;
 
   let assumed = ASSUMED_SLOPE * F.strength * TAU;
