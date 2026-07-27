@@ -23,8 +23,11 @@ use glam::{EulerRot, Mat4, Quat, Vec3};
 use mesh::{MeshData, MeshKind};
 
 /// The whole input to the terrain chain: generate → bed → erode → thermal →
-/// hydraulic. Every one of these changing means re-deriving from a fresh base,
-/// and none of them changing means there is nothing to do.
+/// hydraulic → beach. Every one of these changing means re-deriving from a
+/// fresh base, and none of them changing means there is nothing to do.
+///
+/// The last member is the quantised water level: the beach terrace is part of
+/// the chain, so moving the water re-planes the strand.
 type TerrainKey = (
     TerrainSource,
     u32,
@@ -32,6 +35,7 @@ type TerrainKey = (
     Option<ErosionFilter>,
     u32,
     u32,
+    i32,
 );
 
 const GRID_N: u32 = 256;
@@ -1055,7 +1059,20 @@ impl Renderer {
                 .write_buffer(&self.norm_buf, 12, bytemuck::cast_slice(&[*height_scale]));
             let thermal = (*thermal_passes).min(MAX_SIM_PASSES);
             let hydraulic = (*hydraulic_passes).min(MAX_SIM_PASSES);
-            let cache_key = (source.clone(), *size, *strata, *erosion, thermal, hydraulic);
+            // The water level is in the key because the beach pass is part of
+            // the chain: moving the water re-planes the strand, which is the
+            // whole point of a beach that belongs to the land. Quantised, so a
+            // slider drag is a handful of rebuilds rather than one per frame.
+            let water_key = (self.water_level * 4096.0) as i32;
+            let cache_key = (
+                source.clone(),
+                *size,
+                *strata,
+                *erosion,
+                thermal,
+                hydraulic,
+                water_key,
+            );
             if self.terrain_cache.as_ref() != Some(&cache_key) {
                 // Everything downstream of the generator is non-destructive:
                 // the whole chain re-runs over a freshly generated base every
@@ -1098,6 +1115,9 @@ impl Renderer {
                 if hydraulic > 0 {
                     self.erode(ErosionKind::Hydraulic, hydraulic);
                 }
+                // Last, so the strand is planed out of the finished ground
+                // rather than being cut and then re-gullied.
+                self.beach();
                 self.terrain_cache = Some(cache_key);
             }
             self.sediment = erosion.map_or(0.0, |e| e.sanitized().sediment);
@@ -1407,6 +1427,14 @@ impl Renderer {
     /// document (SetKind with an embedded PNG) to make it undoable.
     pub fn erode(&mut self, kind: ErosionKind, passes: u32) {
         self.noise.erode(&self.device, &self.queue, kind, passes);
+        self.sync_to_texture();
+    }
+
+    /// Plane the strand flat against the current water level. See
+    /// `noise.wgsl`'s `beach_main`; a no-op when the scene has no water.
+    pub fn beach(&mut self) {
+        self.noise
+            .beach(&self.device, &self.queue, self.water_level);
         self.sync_to_texture();
     }
 

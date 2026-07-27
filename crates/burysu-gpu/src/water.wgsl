@@ -44,7 +44,7 @@ const FOAM: vec3<f32> = vec3<f32>(0.82, 0.88, 0.90);
 // drawn around the island. The band that survives is close to a pixel at
 // normal viewing distance, which is right — from a kilometre up, breaking
 // water is a thread.
-const SURF: f32 = 0.0022;
+const SURF: f32 = 0.0034;
 // Ripple slope. Water is nearly flat; the reflection does the work.
 const RIPPLE: f32 = 0.0022;
 // The depth at which the bottom stops existing, in world units.
@@ -245,6 +245,46 @@ fn ripple_normal(p: vec2<f32>, t: f32, footprint: f32) -> vec3<f32> {
     return normalize(vec3<f32>(-slope.x * RIPPLE, 1.0, -slope.y * RIPPLE));
 }
 
+// Rafts of bubbles, 0 = clear water, 1 = solid foam.
+//
+// A cellular (Worley-ish) field: every lattice cell owns one raft with its own
+// jittered centre, its own radius and — this is the part that matters — its
+// own life. The raft blooms and dissipates in place on a period of its own,
+// so patches appear and go out where they are instead of the whole band
+// sliding along the shore. Scrolling a foam texture is the thing that reads as
+// CG: real foam does not travel, it *happens* and then stops being there.
+//
+// The sampling frame is squashed along one axis. Foam does not scatter evenly
+// — breaking waves put it down in lines, and Langmuir circulation gathers it
+// into windrows tens of metres apart aligned with the wind — so the rafts come
+// out as streaks rather than as polka dots.
+//
+// Nine cells and three hashes each. Called only within a few widths of the
+// shoreline; see the guard at the call site.
+fn foam_rafts(p: vec2<f32>, t: f32) -> f32 {
+    let q = vec2<f32>(p.x * 190.0 + p.y * 55.0, p.y * 320.0 - p.x * 90.0);
+    let base = floor(q);
+    var out = 0.0;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let cell = base + vec2<f32>(f32(dx), f32(dy));
+            let ix = i32(cell.x);
+            let iy = i32(cell.y);
+            let jx = lattice(ix, iy, 0x9e3779b9u);
+            let jy = lattice(ix, iy, 0x85ebca6bu);
+            let own = lattice(ix, iy, 0xc2b2ae35u);
+            let d = length(q - (cell + vec2<f32>(jx, jy)));
+            // Half the cycle dead, so there is genuinely clear water between
+            // rafts rather than a floor of grey everywhere. The period varies
+            // per cell, which is what stops the whole field from pulsing.
+            let life = smoothstep(0.0, 0.55, sin(t * (0.7 + own * 1.5) + own * 39.5));
+            let radius = 0.42 + jx * 0.55;
+            out = max(out, (1.0 - smoothstep(0.0, radius, d)) * life);
+        }
+    }
+    return out;
+}
+
 struct ShadowVsOut {
     @builtin(position) pos: vec4<f32>,
 };
@@ -394,12 +434,32 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // flat stays a lagoon. The waves move the line about rather than leaving a
     // contour of the heightmap drawn across the beach.
     let run = depth / max(bed.slope, 0.04);
-    // The waves move the line about rather than leaving a contour of the
-    // heightmap drawn across the beach — and they vary its width more now that
-    // it is thin, because a thin line of constant width reads as drawn.
-    let wash = SURF * (1.0 + 0.85 * sin(dot(in.world.xz, vec2<f32>(41.0, 33.0)) + t * 1.7));
-    let foam = 1.0 - smoothstep(0.0, max(wash, 1e-5), run);
-    surface = mix(surface, FOAM * sun_color * sun.w * (0.35 + 0.65 * lit), foam * 0.60);
+    var foam = 0.0;
+    // Only near the line. There are no derivatives in here — every read is a
+    // `textureLoad` — so the non-uniform branch is legal, and it keeps
+    // twenty-odd hashes off every pixel of open ocean.
+    if (run < SURF * 6.0) {
+        // How far up the beach the water is reaching, right here, right now.
+        //
+        // Was one sine. A sine is *periodic*, and against a coastline the eye
+        // finds the period immediately — the surf came out as evenly spaced
+        // scallops, which is the most reliable tell that a shoreline was drawn
+        // rather than run. Two noise fields drifting at different rates and in
+        // different directions: a slow one that advances and retreats the
+        // whole line, a faster one that makes it ragged along its length.
+        let swash = noise_d(in.world.xz * 5.5 + vec2<f32>(t * 0.06, t * -0.04), 0x51ed270bu).x;
+        let ragged = noise_d(in.world.xz * 34.0 + vec2<f32>(t * -0.21, t * 0.13), 0x27d4eb2du).x;
+        let wash = SURF * (0.45 + 2.1 * swash) * (0.45 + 1.2 * ragged);
+        let band = 1.0 - smoothstep(0.0, max(wash, 1e-6), run);
+        // …and then break it. A continuous band of any width is the other
+        // tell; real surf is rafts of bubbles with clear water between them.
+        foam = band * foam_rafts(in.world.xz, t);
+        surface = mix(
+            surface,
+            FOAM * sun_color * sun.w * (0.35 + 0.65 * lit),
+            foam * 0.88,
+        );
+    }
 
     // Selection. This shader never uses the tint as a colour, so the usual
     // push-toward-white would be invisible on water; the renderer raises the

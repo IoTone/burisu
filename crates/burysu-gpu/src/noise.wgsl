@@ -238,7 +238,9 @@ struct ErodeParams {
   _b: u32,
   talus: f32,
   rate: f32,
-  _c: f32,
+  // Where the water sits, in normalized height units, or −1 for no water.
+  // Only the beach pass reads it.
+  water: f32,
   _d: f32,
 };
 
@@ -272,6 +274,55 @@ fn erode_main(@builtin(global_invocation_id) gid: vec3u) {
     delta += erode_xfer(hn, h) - erode_xfer(h, hn);
   }
   erode_dst[gid.y * EP.size + gid.x] = h + delta;
+}
+
+// ---- the beach terrace ----
+//
+// A beach is *flat*. Not gently sloping — flat, near enough, for the part of
+// it the water actually reaches, because that part is a surface the swash has
+// planed level rather than ground the sea happens to have stopped at. Every
+// procedural shoreline that skips this reads the same way: the land keeps its
+// hillside gradient straight into the water, the sand is a stripe painted
+// across a slope, and the eye files it as a coloured contour line.
+//
+// So the seaward half of the beach band becomes an apron rising by a few
+// centimetres over its whole width, and the inland half is the ramp that
+// carries the apron back up to whatever the terrain was doing anyway.
+//
+// Where the ground is steep this does almost nothing, and that is the point:
+// `above` crosses the whole band inside a texel or two on a cliff, so there is
+// no apron to build. Beach width follows the shelf without being told to.
+const BEACH_FLAT: f32 = 0.040;
+// How much the apron itself rises across its width. Not zero — a dead-level
+// apron ponds water and reads as a table — but a small fraction of the drop it
+// replaces.
+const BEACH_LIP: f32 = 0.0050;
+
+fn terrace(h: f32, water: f32) -> f32 {
+  let above = h - water;
+  if (above <= 0.0 || above >= BEACH_FLAT * 2.0) {
+    return h;
+  }
+  // The apron: measured from the waterline, so it meets the water at exactly
+  // the water's own height and there is no step where the two join.
+  let apron = water + BEACH_LIP * clamp(above / BEACH_FLAT, 0.0, 1.0);
+  // …and hand back to the real terrain across the inland half.
+  return mix(apron, h, sstep(BEACH_FLAT, BEACH_FLAT * 2.0, above));
+}
+
+@compute @workgroup_size(8, 8)
+fn beach_main(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= EP.size || gid.y >= EP.size) { return; }
+  if (EP.water < 0.0) { return; }
+  let i = gid.y * EP.size + gid.x;
+  let range = minmax[0];
+  let span = max(range.y - range.x, 1e-6);
+  // The heights buffer is in raw generator units; the water level is a
+  // fraction of the range. Normalize, terrace, and put it back — so every
+  // consumer downstream (the drawn surface, the water's idea of the bed, the
+  // scatter, the picker) sees one shoreline rather than four.
+  let unit = (heights[i] - range.x) / span;
+  heights[i] = range.x + terrace(unit, EP.water) * span;
 }
 
 // ---- brush (M3): gaussian raise/lower, in place on `heights` ----
