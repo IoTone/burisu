@@ -10,6 +10,7 @@ pub mod material;
 pub mod pick;
 pub mod query;
 pub mod scene;
+pub mod strata;
 pub mod terrain;
 
 pub use color::{linear_to_srgb, srgb_to_linear};
@@ -19,4 +20,5 @@ pub use material::{material_layers, material_sediment, MaterialLayer, MATERIAL_P
 pub use pick::{pick_scene, PickHit, Ray, TerrainPick};
 pub use query::{Query, QueryResult};
 pub use scene::{Object, ObjectId, ObjectKind, Scene, Sky, SkyParams, TerrainSource, Transform};
+pub use strata::Strata;
 pub use terrain::{erode_reference, generate_raw, ErosionKind, Heightmap, NoiseKind, NoiseParams};

@@ -79,6 +79,7 @@ fn scene_mirror_renders_objects() {
             size: 128,
             height_scale: 0.55,
             material: String::new(),
+            strata: None,
             erosion: None,
             thermal_passes: 0,
             hydraulic_passes: 0,
@@ -142,6 +143,7 @@ fn sediment_and_erosion_amounts_reach_the_frame() {
         size: 128,
         height_scale: 0.55,
         material: String::new(),
+        strata: None,
         erosion: Some(ErosionFilter {
             sediment,
             ..ErosionFilter::default()
@@ -222,6 +224,7 @@ fn zero_strength_erases_the_sediment_it_drew() {
         size: 128,
         height_scale: 0.55,
         material: String::new(),
+        strata: None,
         erosion,
         thermal_passes: 0,
         hydraulic_passes: 0,
@@ -310,6 +313,7 @@ fn hidden_terrain_does_not_move_the_water() {
                 // Deliberately not the default: a stale value would show.
                 height_scale: 1.1,
                 material: String::new(),
+                strata: None,
                 erosion: None,
                 thermal_passes: 0,
                 hydraulic_passes: 0,
@@ -423,6 +427,7 @@ fn a_coarse_heightmap_renders_the_same_landform_as_a_fine_one() {
                 size,
                 height_scale: 0.55,
                 material: String::new(),
+                strata: None,
                 erosion: None,
                 thermal_passes: 0,
                 hydraulic_passes: 0,
@@ -496,6 +501,7 @@ fn water_reads_its_colour_from_the_terrain_beneath_it() {
             size: 256,
             height_scale: 0.55,
             material: String::new(),
+            strata: None,
             erosion: None,
             thermal_passes: 0,
             hydraulic_passes: 0,

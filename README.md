@@ -41,6 +41,19 @@ context-sensitive preset rail, live viewport, status bar.*
   Rune Skovbo Johansen's [Fast and Gorgeous Erosion
   Filter](https://blog.runevision.com/2026/03/fast-and-gorgeous-erosion-filter.html).
   Gullies read best over a smooth base — 3–4 generator octaves.
+- **Bedding**: flat-lying rock beds, terraced into the heights *before* the
+  erosion filter, so gullies cut down through the benches rather than being
+  laid over them. This is what a mountain is missing to be a mesa — fractal
+  noise makes self-similar relief, and canyon country is not self-similar, it
+  is stratigraphy. Three controls: amount, bed count (fewer means taller
+  cliffs), and dip. Dip is the one that decides whether it reads as geology:
+  level beds trace the terrain's own contours and look like a topographic map,
+  and a few degrees of tilt turns the same bands into rock.
+- **Erosion concentration**: which end of the hill the water works on. Alpine
+  relief is cut from the top, where the ice and the runoff are; badlands and
+  canyon country are cut from the bottom, where the base level is falling and
+  the cliffs retreat upward. Mid-slope keeps the strength the slider says
+  either way, so the control redistributes the carving rather than adding it.
 - **Simulated erosion**: thermal (talus-gated) and hydraulic (simplified
   transport) GPU kernels, dialled as *amounts* rather than applied by repeated
   clicks — the passes live in the document and re-run over a fresh base, so the
@@ -192,6 +205,7 @@ Full setup, measurements, and the reasons behind every flag:
 | M2 | Document model, command API, undo, picking | ✅ |
 | M3 | Sky, shadows, clouds, materials, erosion | ✅ |
 | M4 | Svelte workspace, Labs, gizmos, autosave/recovery | 🔨 build complete; UX hallway test remaining |
+| M4.6 | Landforms (bedding, concentration), water surface, debt paydown | ✅ |
 | M-AI | Muse assistant (Scene Intent DSL, REPL, LLM tiers) & flyby | 🔨 Tier 0 + REPL/control surface done; LLM tiers + flyby remain |
 | M5 | Progressive ray-traced final renderer | — |
 | M6 | Hardening & 1.0 | — |

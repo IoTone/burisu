@@ -168,6 +168,36 @@ the `burysu-core/src/erosion.rs` header.
   renderer re-runs over a fresh base, so the Lab shows sliders instead of
   apply-again buttons and undo no longer carries a heightmap PNG.
 
+### M4.6 — Landforms, water, and the debt the audits found ✅ (2026-07-26)
+- **Bedding** (`burysu-core/src/strata.rs` + the shared filter pass): height
+  terraced into rock beds with a dipping bedding plane, ahead of the erosion
+  filter in the chain. Mesas, buttes and canyon walls, from an operator that is
+  four lines of arithmetic — because the thing fractal noise cannot make is not
+  more detail, it is stratigraphy.
+- **Erosion concentration** (`ErosionFilter::altitude_bias`): one signed
+  control moving the carving between the peaks and the lowlands, neutral at
+  mid-slope. Alpine relief and badlands are the same filter with opposite bias.
+- Both have CPU references, WGSL twins, and parity cases in the erosion suite.
+- Muse styles `mesa` and `canyon` (with `butte`, `plateau`, `badlands`,
+  `gorge`, `tableland`, `ravine` as surface words). A style now owns the
+  *landform* — the bedding and the concentration — while the Erosion panel
+  keeps owning the weathering, so asking for mountains after a canyon actually
+  stops being a canyon.
+- **Water as a surface** rather than a translucent quad: depth-graded colour
+  read from the terrain underneath, Fresnel sky reflection off the sky dome's
+  own ramp, sun glint, swell-warped wave trains with screen-footprint LOD, and
+  a surf line measured as the horizontal run to the waterline. The plane runs
+  past the map, so one control is a lake or a sea.
+- Debt paid down, each with a test: the grid↔heightmap remap (integer division
+  gave zero gradients on coarse maps and a periodic error on fine ones), the
+  compatibility-mode workgroup limits, the remaining `pow(0, y)` sites, the
+  stale `terrain.wgsl` fork `diag.html` was calling verbatim, GPU suites that
+  reported success having skipped everything, undo grouping (FR-AST-4) and
+  gesture coalescing for Lab sliders, scene-relative water levels resolving
+  against the generator instead of the screen, per-object GPU resources rebuilt
+  on every document change, and a shadow map re-rendered every frame to arrive
+  at the same texture.
+
 ### M5 — Final renderer
 - Progressive tracer: heightfield ray-march + analytic primitives, shadows,
   reflection/refraction, sky lighting; tile-based dispatch; pause/resume/cancel;

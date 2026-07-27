@@ -98,6 +98,10 @@ pub enum Style {
     Volcano,
     Snowy,
     Plains,
+    /// Flat-topped remnants: bedded rock, cut from the base level upward.
+    Mesa,
+    /// The same rock, incised — thinner beds and a deeper cut.
+    Canyon,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -246,6 +250,8 @@ impl Style {
             Style::Volcano => "a volcano",
             Style::Snowy => "snowy peaks",
             Style::Plains => "plains",
+            Style::Mesa => "mesas",
+            Style::Canyon => "canyons",
         }
     }
 }

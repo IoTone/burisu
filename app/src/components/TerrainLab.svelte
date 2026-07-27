@@ -5,7 +5,9 @@
     snapshot, editTerrain, exportHeightmap, importHeightmapFile,
     beginGesture, endGesture, captureCoalesce,
   } from '../engine.js';
-  import { burysu_erosion_defaults, burysu_max_erosion_passes } from '../../pkg/burysu.js';
+  import {
+    burysu_erosion_defaults, burysu_strata_defaults, burysu_max_erosion_passes,
+  } from '../../pkg/burysu.js';
 
   // The engine owns both, so the shell can't drift from what it enforces.
   const MAX_PASSES = burysu_max_erosion_passes();
@@ -13,6 +15,7 @@
   // The engine owns the defaults so the two can't drift (see
   // burysu_erosion_defaults / ErosionFilter::default).
   const EROSION_DEFAULTS = JSON.parse(burysu_erosion_defaults());
+  const STRATA_DEFAULTS = JSON.parse(burysu_strata_defaults());
 
   const STYLES = [
     ['ridged', 'Ridged'],
@@ -75,6 +78,36 @@
       150
     );
   }
+  // --- Bedding. Flat-lying rock beds: what makes a mesa a mesa. Applied
+  // before the erosion filter, so gullies cut down through the benches.
+  let strata = $derived(terrain?.strata ?? null);
+  function editStrata(mutate) {
+    clearTimeout(timer);
+    const coalesce = captureCoalesce();
+    timer = setTimeout(
+      () =>
+        editTerrain($snapshot, (k) => {
+          const st = { ...(k.strata ?? STRATA_DEFAULTS) };
+          mutate(st);
+          k.strata = st;
+        }, coalesce),
+      150
+    );
+  }
+  function toggleStrata() {
+    clearTimeout(timer);
+    editTerrain($snapshot, (k) => {
+      k.strata = k.strata ? null : { ...STRATA_DEFAULTS };
+    });
+  }
+  // The slider is signed and the two ends mean opposite landforms, so it says
+  // which one rather than making the reader remember what −0.6 is.
+  function biasWord(v) {
+    if (v > 0.08) return `peaks ${v.toFixed(2)}`;
+    if (v < -0.08) return `lowlands ${(-v).toFixed(2)}`;
+    return 'even';
+  }
+
   function toggleErosion() {
     // Not debounced — a toggle should feel immediate.
     clearTimeout(timer);
@@ -145,6 +178,43 @@
   </section>
 
   <section>
+    <h3>Bedding</h3>
+    <div class="chips">
+      <button class={strata ? 'active' : ''} onclick={toggleStrata}>
+        {strata ? 'on' : 'off'}
+      </button>
+      {#if strata}
+        <button onclick={() => editStrata((s) => Object.assign(s, STRATA_DEFAULTS))}>reset</button>
+      {/if}
+    </div>
+    {#if strata}
+      <label>amount <b>{strata.amount.toFixed(2)}</b>
+        <input type="range" min="0" max="1" step="0.01" value={strata.amount}
+          oninput={(e) => editStrata((s) => (s.amount = +e.target.value))} />
+      </label>
+      <label>beds <b>{strata.steps.toFixed(0)}</b>
+        <input type="range" min="2" max="40" step="1" value={strata.steps}
+          oninput={(e) => editStrata((s) => (s.steps = +e.target.value))} />
+      </label>
+      <label>dip <b>{strata.tilt.toFixed(2)}</b>
+        <input type="range" min="-1.2" max="1.2" step="0.01" value={strata.tilt}
+          oninput={(e) => editStrata((s) => (s.tilt = +e.target.value))} />
+      </label>
+      <p class="muted small">
+        Flat-lying rock beds — the thing a mountain is missing to be a mesa.
+        Level beds trace the terrain's own contours and read as a map; give
+        them a few degrees of dip and they read as rock. Fewer beds means
+        taller cliffs. Works over a smooth base, like the gullies do.
+      </p>
+    {:else}
+      <p class="muted small">
+        Terraces the heights into rock beds, before the erosion filter cuts
+        into them. Mesas, buttes, canyon walls.
+      </p>
+    {/if}
+  </section>
+
+  <section>
     <h3>Erosion filter</h3>
     <div class="chips">
       <button class={erosion ? 'active' : ''} onclick={toggleErosion}>
@@ -179,10 +249,19 @@
         <input type="range" min="0" max="0.6" step="0.01" value={erosion.rounding}
           oninput={(e) => editErosion((q) => (q.rounding = +e.target.value))} />
       </label>
+      <label>concentration <b>{biasWord(erosion.altitude_bias)}</b>
+        <input type="range" min="-1" max="1" step="0.02" value={erosion.altitude_bias}
+          oninput={(e) => editErosion((q) => (q.altitude_bias = +e.target.value))} />
+      </label>
       <label>sediment <b>{erosion.sediment.toFixed(2)}</b>
         <input type="range" min="0" max="1" step="0.01" value={erosion.sediment}
           oninput={(e) => editErosion((q) => (q.sediment = +e.target.value))} />
       </label>
+      <p class="muted small">
+        Concentration decides which end of the hill the water works on: toward
+        <em>peaks</em> for alpine relief, toward <em>lowlands</em> for badlands
+        and retreating cliffs. Mid-slope keeps the strength either way.
+      </p>
       <p class="muted small">
         Gullies read best over a smooth base — try 3–4 generator octaves.
         Gully octaves follow the map size, so 512² carries finer branches than

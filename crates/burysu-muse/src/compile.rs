@@ -9,8 +9,8 @@
 //! lake" resolves the lake against the just-made mountains).
 
 use burysu_core::{
-    Command, Document, Heightmap, NoiseKind, NoiseParams, ObjectId, ObjectKind, Scene, Sky,
-    TerrainSource, Transform,
+    Command, Document, ErosionFilter, Heightmap, NoiseKind, NoiseParams, ObjectId, ObjectKind,
+    Scene, Sky, Strata, TerrainSource, Transform,
 };
 
 use crate::dsl::*;
@@ -93,10 +93,15 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
                 seed: seed.unwrap_or(0),
                 ..NoiseParams::default()
             };
-            // A style owns the generator, the size and the palette. It does not
-            // own the erosion settings, so reshaping an existing terrain keeps
-            // them: `terrain mountains` after an hour in the Erosion panel must
-            // not throw that hour away. Same rule `Action::Material` follows.
+            let (beds, bias) = style_landform(*style);
+            // A style owns the generator, the size, the palette — and the
+            // landform: what rock this is and which end of the hill the water
+            // works on. It does not own the *weathering*, so reshaping an
+            // existing terrain keeps the gully settings: `terrain mountains`
+            // after an hour in the Erosion panel must not throw that hour
+            // away. The split is that a style answers "what kind of land" and
+            // the Erosion panel answers "how worn", and asking for mountains
+            // after a canyon has to actually stop being a canyon.
             let mut commands = match terrain_kind(scene) {
                 Some((id, mut kind)) => {
                     if let ObjectKind::Terrain {
@@ -104,6 +109,8 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
                         size: sz,
                         height_scale: hs,
                         material,
+                        strata,
+                        erosion,
                         ..
                     } = &mut kind
                     {
@@ -111,6 +118,21 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
                         *sz = size;
                         *hs = height_scale;
                         *material = style_material(*style).to_string();
+                        *strata = beds;
+                        // Bedded rock with no water on it is a staircase, so a
+                        // landform style switches the filter on if it is off —
+                        // but never overwrites a filter that is already there
+                        // beyond the one field it owns.
+                        match erosion {
+                            Some(e) => e.altitude_bias = bias,
+                            None if beds.is_some() => {
+                                *erosion = Some(ErosionFilter {
+                                    altitude_bias: bias,
+                                    ..ErosionFilter::default()
+                                })
+                            }
+                            None => {}
+                        }
                     }
                     vec![Command::SetKind { id, kind }]
                 }
@@ -121,7 +143,11 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
                         size,
                         height_scale,
                         material: style_material(*style).to_string(),
-                        erosion: None,
+                        strata: beds,
+                        erosion: beds.map(|_| ErosionFilter {
+                            altitude_bias: bias,
+                            ..ErosionFilter::default()
+                        }),
                         thermal_passes: 0,
                         hydraulic_passes: 0,
                     },
@@ -270,7 +296,10 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
 fn style_noise(s: Style) -> NoiseKind {
     match s {
         Style::Mountains | Style::Volcano | Style::Snowy => NoiseKind::Ridged,
-        Style::Hills | Style::Plains => NoiseKind::Fbm,
+        // Bedded rock reads off a *smooth* base: terracing a ridged
+        // multifractal terraces its every spike, and the benches disappear
+        // into the detail instead of standing out of it.
+        Style::Hills | Style::Plains | Style::Mesa | Style::Canyon => NoiseKind::Fbm,
         Style::Dunes => NoiseKind::Billow,
         Style::Moonscape => NoiseKind::DiamondSquare,
     }
@@ -278,9 +307,35 @@ fn style_noise(s: Style) -> NoiseKind {
 fn style_material(s: Style) -> &'static str {
     match s {
         Style::Mountains | Style::Hills | Style::Plains => "verdant",
-        Style::Dunes => "desert",
+        Style::Dunes | Style::Mesa | Style::Canyon => "desert",
         Style::Moonscape | Style::Volcano => "volcanic",
         Style::Snowy => "arctic",
+    }
+}
+/// Bedding and where the carving concentrates — the two controls that turn a
+/// mountain into canyon country. Every other style leaves them off, which is
+/// how a `terrain mountains` line still means what it always did.
+fn style_landform(s: Style) -> (Option<Strata>, f32) {
+    match s {
+        Style::Mesa => (
+            Some(Strata {
+                amount: 0.75,
+                steps: 8.0,
+                tilt: 0.35,
+            }),
+            // Cut from the bottom: the base level is falling and the cliffs
+            // retreat upward into ground that stays flat until it goes.
+            -0.6,
+        ),
+        Style::Canyon => (
+            Some(Strata {
+                amount: 0.85,
+                steps: 15.0,
+                tilt: 0.45,
+            }),
+            -0.85,
+        ),
+        _ => (None, 0.0),
     }
 }
 fn style_sky(s: Style) -> Option<&'static str> {

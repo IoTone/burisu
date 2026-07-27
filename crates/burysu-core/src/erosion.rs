@@ -42,6 +42,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::strata::Strata;
 use crate::terrain::lattice;
 
 /// Artist-facing controls — and *only* those. Seven, all visible in the
@@ -83,6 +84,18 @@ pub struct ErosionFilter {
     /// Input steepness at which erosion reaches full strength — how much of
     /// the terrain gets gullies at all. Higher reaches onto flatter ground.
     pub slope_onset: f32,
+    /// Where on the hillside the carving concentrates, −1..1.
+    ///
+    /// A real landscape does not erode uniformly. Which end takes it hardest
+    /// is what tells two landforms apart: alpine relief is cut from the top,
+    /// where the ice and the runoff are and the rock is bare, and its valleys
+    /// are floored with the debris. Badlands and canyon country are cut from
+    /// the bottom, where the base level is falling and the cliffs are retreating
+    /// upward into ground that stays flat until it goes. So `+1` puts the
+    /// gullies on the peaks and `−1` puts them in the lowlands, and either way
+    /// mid-altitude keeps exactly the strength the slider says — the bias
+    /// redistributes the carving rather than adding or removing it.
+    pub altitude_bias: f32,
     /// Opacity of the sediment the material deposits along the gully floors
     /// — the pale alluvium that makes a mountainside read as eroded even
     /// where the geometry is subtle. 0 turns it off; the ridge map that
@@ -99,6 +112,7 @@ impl Default for ErosionFilter {
             gully_weight: 0.6,
             rounding: 0.2,
             slope_onset: 0.25,
+            altitude_bias: 0.0,
             sediment: 0.55,
         }
     }
@@ -117,6 +131,7 @@ impl ErosionFilter {
             gully_weight: f(self.gully_weight, 0.0, 1.0),
             rounding: f(self.rounding, 0.0, 1.0),
             slope_onset: f(self.slope_onset, 0.05, 8.0),
+            altitude_bias: f(self.altitude_bias, -1.0, 1.0),
             sediment: f(self.sediment, 0.0, 1.0),
         }
     }
@@ -212,9 +227,24 @@ pub fn sample(
     // The fade target: −1 in the valleys, +1 on the peaks. Wherever the mask
     // has closed, an octave fades to this instead of carving — which is what
     // keeps peaks pointed and stops valley floors from bulging.
+    // Zero strength is a real off switch, and that has to include the ridge
+    // map: left populated, it keeps the material painting alluvium down
+    // gullies that are not there. The kernel takes the same early exit.
+    if p.strength <= 0.0 {
+        return FilterSample {
+            height: 0.0,
+            ridge: 0.0,
+        };
+    }
     let altitude = (height * 2.0 - 1.0).clamp(-1.0, 1.0);
 
-    let mut strength = p.strength * p.scale;
+    // Where the carving concentrates. `altitude` is already −1 at the valley
+    // floors and +1 at the peaks, so this is one multiply: it is 1 at
+    // mid-altitude for any bias, and swings to 0 and 2 at the ends. Clamped at
+    // zero because a negative strength would carve upward.
+    let bias = (1.0 + p.altitude_bias * altitude).max(0.0);
+
+    let mut strength = p.strength * p.scale * bias;
     let mut freq = 1.0 / (p.scale * CELL_PITCH);
     let mut fade = altitude;
     let mut carved = 0.0;
@@ -483,10 +513,16 @@ fn normalized(data: &[f32]) -> Vec<f32> {
 /// Apply the filter to a whole heightmap in place — the CPU reference for the
 /// WGSL kernel. Output is in normalized units (input range mapped to [0,1],
 /// plus the erosion offset); callers renormalize downstream.
-pub fn apply(data: &mut [f32], size: u32, params: &ErosionFilter, seed: u32) {
+/// The whole per-point chain over a grid, as the kernel runs it: bedding
+/// first, then gullies cut down into it. `strata` is applied to the normalized
+/// input, so the gradient the filter steers off is the *terraced* surface —
+/// laying the two on top of each other in the other order gives benches with
+/// gullies painted across them rather than cut through them.
+pub fn apply(data: &mut [f32], size: u32, strata: &Strata, params: &ErosionFilter, seed: u32) {
     let p = params.sanitized();
     let octaves = effective_octaves(size, &p);
-    let src = normalized(data);
+    let mut src = normalized(data);
+    crate::strata::apply(&mut src, size, strata);
     let r = stencil_radius(size, &p);
     let inv = 1.0 / size as f32;
     for y in 0..size {
@@ -508,10 +544,17 @@ pub fn apply(data: &mut [f32], size: u32, params: &ErosionFilter, seed: u32) {
 
 /// Ridge map for the whole grid: −1 in creases, +1 on ridges. Kept separate so
 /// the height path pays nothing when nothing wants sediment.
-pub fn ridge_map(data: &[f32], size: u32, params: &ErosionFilter, seed: u32) -> Vec<f32> {
+pub fn ridge_map(
+    data: &[f32],
+    size: u32,
+    strata: &Strata,
+    params: &ErosionFilter,
+    seed: u32,
+) -> Vec<f32> {
     let p = params.sanitized();
     let octaves = effective_octaves(size, &p);
-    let src = normalized(data);
+    let mut src = normalized(data);
+    crate::strata::apply(&mut src, size, strata);
     let r = stencil_radius(size, &p);
     let inv = 1.0 / size as f32;
     let mut out = vec![0.0; (size * size) as usize];
@@ -529,6 +572,15 @@ pub fn ridge_map(data: &[f32], size: u32, params: &ErosionFilter, seed: u32) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// These exercise the filter, so the bedding operator that shares its pass
+    /// is turned off.
+    fn no_beds() -> Strata {
+        Strata {
+            amount: 0.0,
+            ..Strata::default()
+        }
+    }
     use crate::terrain::{generate_raw, NoiseParams};
 
     /// A smooth base — the filter's job is to *supply* the fine relief, so
@@ -546,16 +598,16 @@ mod tests {
     #[test]
     fn deterministic() {
         let (mut a, mut b) = (base(96), base(96));
-        apply(&mut a, 96, &ErosionFilter::default(), 7);
-        apply(&mut b, 96, &ErosionFilter::default(), 7);
+        apply(&mut a, 96, &no_beds(), &ErosionFilter::default(), 7);
+        apply(&mut b, 96, &no_beds(), &ErosionFilter::default(), 7);
         assert_eq!(a, b);
     }
 
     #[test]
     fn seed_changes_the_gullies() {
         let (mut a, mut b) = (base(96), base(96));
-        apply(&mut a, 96, &ErosionFilter::default(), 1);
-        apply(&mut b, 96, &ErosionFilter::default(), 2);
+        apply(&mut a, 96, &no_beds(), &ErosionFilter::default(), 1);
+        apply(&mut b, 96, &no_beds(), &ErosionFilter::default(), 2);
         assert_ne!(a, b);
     }
 
@@ -566,6 +618,7 @@ mod tests {
         apply(
             &mut after,
             64,
+            &no_beds(),
             &ErosionFilter {
                 strength: 0.0,
                 ..Default::default()
@@ -580,7 +633,7 @@ mod tests {
     #[test]
     fn output_stays_finite_and_bounded() {
         let mut d = base(128);
-        apply(&mut d, 128, &ErosionFilter::default(), 3);
+        apply(&mut d, 128, &no_beds(), &ErosionFilter::default(), 3);
         assert!(d.iter().all(|h| h.is_finite()));
         // The offset is bounded by `strength * scale * Σgainⁱ` either way,
         // around an input that lives in [0,1].
@@ -591,7 +644,7 @@ mod tests {
     fn erosion_adds_fine_relief() {
         let before = base(256);
         let mut after = before.clone();
-        apply(&mut after, 256, &ErosionFilter::default(), 5);
+        apply(&mut after, 256, &no_beds(), &ErosionFilter::default(), 5);
         let rough = |d: &[f32]| -> f64 {
             let mut r = 0.0;
             for y in 0..255usize {
@@ -617,7 +670,7 @@ mod tests {
         let p = ErosionFilter::default();
         let before = base(128);
         let mut after = before.clone();
-        apply(&mut after, 128, &p, 11);
+        apply(&mut after, 128, &no_beds(), &p, 11);
         let mut budget = 0.0;
         let mut s = p.strength * p.scale;
         for _ in 0..effective_octaves(128, &p) {
@@ -677,7 +730,7 @@ mod tests {
     #[test]
     fn ridge_map_is_signed_and_covers_both_ends() {
         let d = base(128);
-        let rm = ridge_map(&d, 128, &ErosionFilter::default(), 2);
+        let rm = ridge_map(&d, 128, &no_beds(), &ErosionFilter::default(), 2);
         assert!(rm.iter().all(|v| (-1.001..=1.001).contains(v)));
         assert!(rm.iter().any(|v| *v < -0.3), "no creases");
         assert!(rm.iter().any(|v| *v > 0.3), "no ridges");
@@ -711,13 +764,14 @@ mod tests {
             gully_weight: 12.0,
             rounding: -1.0,
             slope_onset: 0.0,
+            altitude_bias: f32::NAN,
             sediment: -3.0,
         }
         .sanitized();
         assert!(p.scale > 0.0 && p.strength.is_finite());
         assert!(effective_octaves(64, &p) <= MAX_OCTAVES);
         let mut d = base(64);
-        apply(&mut d, 64, &p, 0);
+        apply(&mut d, 64, &no_beds(), &p, 0);
         assert!(d.iter().all(|h| h.is_finite()));
     }
 }

@@ -300,6 +300,7 @@ fn default_terrain() -> Command {
             size: burysu_gpu::DEFAULT_HM_SIZE,
             height_scale: 0.55,
             material: String::new(),
+            strata: None,
             erosion: None,
             thermal_passes: 0,
             hydraulic_passes: 0,
@@ -527,6 +528,7 @@ pub fn burysu_import_heightmap(bytes: &[u8]) -> Result<(), JsValue> {
                 material,
                 // Baked into the pixels now — leaving the filter on would
                 // erode the already-eroded heights a second time.
+                strata: None,
                 erosion: None,
                 thermal_passes: 0,
                 hydraulic_passes: 0,
@@ -574,6 +576,7 @@ fn erode_by(a: &SharedApp, kind: ErosionKind, add: i64) {
         size,
         height_scale,
         material,
+        strata,
         erosion,
         thermal_passes,
         hydraulic_passes,
@@ -591,6 +594,7 @@ fn erode_by(a: &SharedApp, kind: ErosionKind, add: i64) {
         size: *size,
         height_scale: *height_scale,
         material: material.clone(),
+        strata: *strata,
         erosion: *erosion,
         thermal_passes: thermal,
         hydraulic_passes: hydraulic,
@@ -629,6 +633,13 @@ fn amount_word(passes: u32) -> &'static str {
 #[wasm_bindgen]
 pub fn burysu_erosion_defaults() -> String {
     serde_json::to_string(&burysu_core::ErosionFilter::default()).unwrap_or_default()
+}
+
+/// Defaults for the bedding operator, same contract as the erosion defaults:
+/// the engine owns them so the Lab and the kernel cannot drift.
+#[wasm_bindgen]
+pub fn burysu_strata_defaults() -> String {
+    serde_json::to_string(&burysu_core::Strata::default()).unwrap_or_default()
 }
 
 /// The ceiling on simulated-erosion passes, so the UI's slider range comes
@@ -1228,6 +1239,7 @@ fn attach_input(
                                     size,
                                     height_scale,
                                     material,
+                                    strata: None,
                                     erosion: None,
                                     thermal_passes: 0,
                                     hydraulic_passes: 0,
@@ -1280,6 +1292,7 @@ fn attach_input(
                     size,
                     height_scale,
                     material,
+                    strata,
                     erosion,
                     thermal_passes,
                     hydraulic_passes,
@@ -1301,6 +1314,7 @@ fn attach_input(
                         size: new_size,
                         height_scale: *height_scale,
                         material: new_material,
+                        strata: *strata,
                         erosion: *erosion,
                         thermal_passes: *thermal_passes,
                         hydraulic_passes: *hydraulic_passes,

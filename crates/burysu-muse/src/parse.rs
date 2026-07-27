@@ -300,7 +300,9 @@ pub(crate) fn style_from(w: &str) -> Option<Style> {
         "moonscape" | "moon" | "lunar" | "craters" => Style::Moonscape,
         "volcano" | "volcanic" | "lava" => Style::Volcano,
         "snowy" | "snow" | "arctic" | "glacier" | "ice" => Style::Snowy,
-        "plains" | "plain" | "flat" | "prairie" | "plateau" => Style::Plains,
+        "plains" | "plain" | "flat" | "prairie" => Style::Plains,
+        "mesa" | "mesas" | "butte" | "buttes" | "plateau" | "tableland" => Style::Mesa,
+        "canyon" | "canyons" | "gorge" | "badlands" | "ravine" => Style::Canyon,
         _ => return None,
     })
 }

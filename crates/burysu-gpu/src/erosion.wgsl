@@ -25,6 +25,12 @@ struct FilterParams {
   gully_weight: f32,
   rounding: f32,
   slope_onset: f32,
+  altitude_bias: f32,
+  // Bedded-rock shaping, applied to the input before anything else — see
+  // burysu-core/src/strata.rs, which this mirrors.
+  strata_amount: f32,
+  strata_steps: f32,
+  strata_tilt: f32,
   // The reduced (min, max) of `f_src`, copied in from the reduction buffer
   // on the GPU. It rides in the params struct rather than its own binding:
   // compat mode allows only four storage buffers per compute stage
@@ -50,6 +56,7 @@ const INPUT_ROUNDING: f32 = 0.1;
 const RIDGE_INPUT_ONSET: f32 = 2.24;
 const RIDGE_OCTAVE_ONSET: f32 = 1.5;
 // Promoted out of the UI — see the Rust reference for the measurements.
+const STRATA_RISER: f32 = 0.34;
 const LACUNARITY: f32 = 2.0;
 const GAIN: f32 = 0.62;
 const ASSUMED_SLOPE: f32 = 1.5;
@@ -72,6 +79,24 @@ fn pow_inv(t: f32, power: f32) -> f32 {
   // `max` because pow lowers to exp2(y*log2(x)) and log2(0) is -inf, which
   // the Finite Math Assumption makes indeterminate rather than zero.
   return 1.0 - pow(max(1.0 - clamp(t, 0.0, 1.0), 1e-8), power);
+}
+
+// Sedimentary bedding: flat treads, short risers, dipping across the map.
+// Mirrors burysu_core::strata::stratify — that file carries the reasoning.
+fn stratify(height: f32, uv: vec2f) -> f32 {
+  if (F.strata_amount <= 0.0) {
+    return height;
+  }
+  let d = F.strata_tilt * 0.5 * ((uv.x - 0.5) + (uv.y - 0.5));
+  let v = (height + d) * F.strata_steps;
+  let band = floor(v);
+  let f = v - band;
+  // Ascending edges only; a descending smoothstep is undefined in the
+  // lowered intrinsic (docs/WEBGPU-PLATFORM-NOTES.md).
+  let t = clamp((f - (1.0 - STRATA_RISER)) / STRATA_RISER, 0.0, 1.0);
+  let riser = t * t * (3.0 - 2.0 * t);
+  let terraced = (band + riser) / F.strata_steps - d;
+  return height + (terraced - height) * F.strata_amount;
 }
 
 fn jitter2(x: i32, y: i32, seed: u32) -> vec2f {
@@ -112,7 +137,11 @@ fn stripes(p: vec2f, dir: vec2f, seed: u32) -> vec4f {
 fn erosion_at(uv: vec2f, height: f32, grad: vec2f) -> vec2f {
   let altitude = clamp(height * 2.0 - 1.0, -1.0, 1.0);
 
-  var strength = F.strength * F.scale;
+  // Where the carving concentrates: 1 at mid-altitude for any bias, swinging
+  // to 0 and 2 at the ends. See the Rust reference.
+  let bias = max(1.0 + F.altitude_bias * altitude, 0.0);
+
+  var strength = F.strength * F.scale * bias;
   var freq = 1.0 / (F.scale * CELL_PITCH);
   var fade = altitude;
   var carved = 0.0;
@@ -169,6 +198,23 @@ fn f_at(x: i32, y: i32) -> f32 {
   return f_src[u32(clamp(y, 0, n - 1)) * F.size + u32(clamp(x, 0, n - 1))];
 }
 
+// The input, normalized and bedded. Every read of the height field goes
+// through here — including the gradient stencil, so the erosion filter steers
+// off the *terraced* surface and gullies cut down through the benches instead
+// of being laid over them.
+fn h_at(x: i32, y: i32, inv_range: f32) -> f32 {
+  // Clamp the *coordinate*, not just the index. The bedding plane dips across
+  // the map, so evaluating it at a coordinate off the edge gives a different
+  // bed than the texel actually being read — a stencil that reaches past the
+  // border would take a clamped height and an unclamped bed, and the two
+  // disagree by up to a whole band all the way round the map.
+  let n = i32(F.size);
+  let cx = clamp(x, 0, n - 1);
+  let cy = clamp(y, 0, n - 1);
+  let h = (f_at(cx, cy) - F.range.x) * inv_range;
+  return stratify(h, vec2f(f32(cx), f32(cy)) / f32(F.size));
+}
+
 @compute @workgroup_size(8, 8)
 fn erosion_main(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.x >= F.size || gid.y >= F.size) { return; }
@@ -181,18 +227,24 @@ fn erosion_main(@builtin(global_invocation_id) gid: vec3u) {
   // so the filter has to know where the peaks and valleys are.
   let range = F.range;
   let inv_range = 1.0 / max(range.y - range.x, EPS);
-  let h = (f_at(x, y) - range.x) * inv_range;
+  let h = h_at(x, y, inv_range);
   // Divisors follow the span actually sampled, so clamped edges stay unbiased.
   let span_x = f32(max(min(x + r, n - 1) - max(x - r, 0), 1));
   let span_y = f32(max(min(y + r, n - 1) - max(y - r, 0), 1));
-  let scale = f32(F.size) * inv_range;
+  let scale = f32(F.size);
   let grad = vec2f(
-    (f_at(x + r, y) - f_at(x - r, y)) / span_x * scale,
-    (f_at(x, y + r) - f_at(x, y - r)) / span_y * scale,
+    (h_at(x + r, y, inv_range) - h_at(x - r, y, inv_range)) / span_x * scale,
+    (h_at(x, y + r, inv_range) - h_at(x, y - r, inv_range)) / span_y * scale,
   );
 
   let uv = vec2f(f32(gid.x), f32(gid.y)) / f32(F.size);
-  let e = erosion_at(uv, h, grad);
+  // Zero strength is a real off switch, ridges included: leaving the ridge map
+  // populated would keep the material painting alluvium down gullies that are
+  // not there. Uniform across the dispatch, so it is a free branch.
+  var e = vec2f(0.0);
+  if (F.strength > 0.0) {
+    e = erosion_at(uv, h, grad);
+  }
   let i = gid.y * F.size + gid.x;
   f_dst[i] = h + e.x;
   f_ridge[i] = e.y;

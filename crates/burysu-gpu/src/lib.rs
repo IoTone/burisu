@@ -14,10 +14,23 @@ use std::collections::HashMap;
 
 use burysu_core::srgb_to_linear;
 use burysu_core::{
-    ErosionFilter, ErosionKind, Heightmap, NoiseParams, ObjectKind, Scene, Sky, TerrainSource,
+    ErosionFilter, ErosionKind, Heightmap, NoiseParams, ObjectKind, Scene, Sky, Strata,
+    TerrainSource,
 };
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use mesh::{MeshData, MeshKind};
+
+/// The whole input to the terrain chain: generate → bed → erode → thermal →
+/// hydraulic. Every one of these changing means re-deriving from a fresh base,
+/// and none of them changing means there is nothing to do.
+type TerrainKey = (
+    TerrainSource,
+    u32,
+    Option<Strata>,
+    Option<ErosionFilter>,
+    u32,
+    u32,
+);
 
 const GRID_N: u32 = 256;
 /// Ceiling on simulated-erosion passes. The document holds an amount, not a
@@ -127,8 +140,9 @@ pub struct Renderer {
     water_pipeline: wgpu::RenderPipeline,
     meshes: HashMap<MeshKind, GpuMesh>,
     object_draws: Vec<ObjectDraw>,
-    /// (source, size) of the currently mirrored terrain, to skip regens.
-    terrain_cache: Option<(TerrainSource, u32, Option<ErosionFilter>, u32, u32)>,
+    /// Everything that decides the heights, so an unrelated document change
+    /// does not re-run the chain.
+    terrain_cache: Option<TerrainKey>,
     terrain_visible: bool,
     terrain_height_scale: f32,
     selected: Option<burysu_core::ObjectId>,
@@ -941,6 +955,7 @@ impl Renderer {
                 size,
                 height_scale,
                 material,
+                strata,
                 erosion,
                 thermal_passes,
                 hydraulic_passes,
@@ -952,7 +967,7 @@ impl Renderer {
             self.terrain_height_scale = *height_scale;
             let thermal = (*thermal_passes).min(MAX_SIM_PASSES);
             let hydraulic = (*hydraulic_passes).min(MAX_SIM_PASSES);
-            let cache_key = (source.clone(), *size, *erosion, thermal, hydraulic);
+            let cache_key = (source.clone(), *size, *strata, *erosion, thermal, hydraulic);
             if self.terrain_cache.as_ref() != Some(&cache_key) {
                 // Everything downstream of the generator is non-destructive:
                 // the whole chain re-runs over a freshly generated base every
@@ -971,8 +986,21 @@ impl Renderer {
                         0
                     }
                 };
-                if let Some(filter) = erosion {
-                    self.apply_erosion_filter(filter, seed);
+                // One pass carries both the bedding and the gullies, and
+                // either one alone is reason to run it: the strata operator
+                // shapes the input the filter then cuts into.
+                if erosion.is_some() || strata.is_some() {
+                    self.apply_erosion_filter(
+                        &erosion.unwrap_or(ErosionFilter {
+                            strength: 0.0,
+                            ..ErosionFilter::default()
+                        }),
+                        &strata.unwrap_or(Strata {
+                            amount: 0.0,
+                            ..Strata::default()
+                        }),
+                        seed,
+                    );
                 }
                 // Talus relaxation before transport: thermal decides where the
                 // loose material is, hydraulic decides where it goes.
@@ -1228,9 +1256,9 @@ impl Renderer {
     /// texture. Unlike `erode`, this is *not* an edit the user snapshots — it
     /// is re-applied from the document's parameters after every regenerate,
     /// so undo is just the ordinary `SetKind` that changed them.
-    pub fn apply_erosion_filter(&mut self, filter: &ErosionFilter, seed: u32) {
+    pub fn apply_erosion_filter(&mut self, filter: &ErosionFilter, strata: &Strata, seed: u32) {
         self.noise
-            .erosion_filter(&self.device, &self.queue, filter, seed);
+            .erosion_filter(&self.device, &self.queue, filter, strata, seed);
         self.sync_to_texture();
     }
 

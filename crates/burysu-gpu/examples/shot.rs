@@ -11,7 +11,8 @@
 //! `scene` is one of `lake`, `terrain`, `objects`; `sky` is any sky preset.
 
 use burysu_core::{
-    Command, Document, ErosionFilter, NoiseParams, ObjectKind, Sky, TerrainSource, Transform,
+    Command, Document, ErosionFilter, NoiseParams, ObjectKind, Sky, Strata, TerrainSource,
+    Transform,
 };
 use burysu_gpu::{OrbitCamera, Renderer};
 
@@ -39,11 +40,31 @@ fn main() -> Result<(), String> {
     doc.dispatch(Command::AddObject {
         name: "terrain".into(),
         kind: ObjectKind::Terrain {
-            source: TerrainSource::Procedural(NoiseParams::default()),
+            source: TerrainSource::Procedural(if scene_name == "mesa" {
+                NoiseParams {
+                    kind: burysu_core::NoiseKind::Fbm,
+                    octaves: 4,
+                    ..NoiseParams::default()
+                }
+            } else {
+                NoiseParams::default()
+            }),
             size: 512,
             height_scale: 0.55,
-            material: "verdant".into(),
-            erosion: Some(ErosionFilter::default()),
+            material: if scene_name == "mesa" {
+                "desert".into()
+            } else {
+                "verdant".into()
+            },
+            strata: (scene_name == "mesa").then_some(Strata {
+                amount: 0.9,
+                steps: 8.0,
+                tilt: 0.4,
+            }),
+            erosion: Some(ErosionFilter {
+                altitude_bias: if scene_name == "mesa" { -0.7 } else { 0.0 },
+                ..ErosionFilter::default()
+            }),
             thermal_passes: 0,
             hydraulic_passes: 0,
         },

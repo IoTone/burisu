@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::erosion::ErosionFilter;
+use crate::strata::Strata;
 use crate::terrain::NoiseParams;
 
 /// Stable per-document object identity. Never reused within a document —
@@ -55,6 +56,11 @@ pub enum ObjectKind {
         /// serde default keeps pre-material `.burysu` files loading.
         #[serde(default)]
         material: String,
+        /// Sedimentary bedding (`strata::Strata`), applied to the generated
+        /// heights *before* the erosion filter, so gullies cut down through
+        /// the benches rather than being laid over them. `None` = off.
+        #[serde(default)]
+        strata: Option<Strata>,
         /// Non-destructive erosion filter, re-applied after every generate or
         /// import (`erosion::ErosionFilter`). `None` = off, which is also what
         /// documents written before the filter existed deserialize to.
