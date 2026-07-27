@@ -431,12 +431,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // Gentle ground only. This is the whole of what separates a beach from
         // a cliff foot, and it is a slope test, not a height test.
         let gentle = 1.0 - smoothstep(0.14, 0.34, slope);
+        // …and *how* gentle decides how wide the beach is, which is the part a
+        // constant band gets wrong. A shallow shelf makes waves break far out
+        // and spend their energy across a broad surf zone, which builds a wide
+        // dissipative beach; a steep shelf delivers the same energy to the
+        // shore in one place and leaves a narrow reflective one, or bare rock.
+        // The slope here is already measured over five points a few vertices
+        // apart, so it is a shelf-scale number rather than a surface one.
+        let shelf = 0.35 + 1.35 * gentle;
         // Sand reaches a little way up the shore and a long way down it: the
         // bed under shallow water is the same sorted material, and painting
         // grass down there is visible straight through the surface.
         let band = select(
-            1.0 - smoothstep(0.0, BEACH_ABOVE, above),
-            1.0 - smoothstep(0.0, BEACH_BELOW, -above),
+            1.0 - smoothstep(0.0, BEACH_ABOVE * shelf, above),
+            1.0 - smoothstep(0.0, BEACH_BELOW * shelf, -above),
             above < 0.0,
         );
         let beach = clamp(band * gentle, 0.0, 1.0);

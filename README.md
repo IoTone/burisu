@@ -143,6 +143,12 @@ context-sensitive preset rail, live viewport, status bar.*
 - **The level is a control**, in the Terrain Lab next to the ground it floods.
   It is a fraction of the terrain's own height range, so the same number means
   the same thing after a regenerate.
+- **How wide the beach is follows the shelf**, which is the part a constant
+  band gets wrong. A shallow shelf makes waves break far out and spend their
+  energy across a broad surf zone, building a wide dissipative beach; a steep
+  shelf delivers the same energy to the shore in one place and leaves a narrow
+  one, or bare rock. So the sandy side of an island is the gentle side, and the
+  cliff under the massif stays a cliff.
 - The **material knows about it**: sand on gentle shores and under the
   shallows, bare rock where the land meets the water as a cliff, and a narrow
   wet strand that is darker and takes a specular sheen — wet ground absorbs the
