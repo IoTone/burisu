@@ -4,6 +4,7 @@
   import {
     snapshot, editTerrain, exportHeightmap, importHeightmapFile,
     beginGesture, endGesture, captureCoalesce,
+    firstWater, setWaterLevel, toggleWater, landShapes,
   } from '../engine.js';
   import {
     burysu_erosion_defaults, burysu_strata_defaults, burysu_vegetation_defaults,
@@ -134,6 +135,33 @@
     });
   }
 
+  // --- Structure. The generator picks the *texture* of the relief; this picks
+  // whether the map is an island, a rift or a crater — which no amount of
+  // octave tuning will produce by accident.
+  let SHAPES = $state([]);
+  $effect(() => {
+    if ($snapshot && SHAPES.length === 0) SHAPES = landShapes();
+  });
+  let land = $derived(p.landform ?? { shape: 'plain', amount: 0.8, radius: 0.7, warp: 0.25 });
+  function editLand(mutate) {
+    edit((params) => {
+      const lf = { ...(params.landform ?? land) };
+      mutate(lf);
+      params.landform = lf;
+    });
+  }
+
+  // --- Water. It is a separate object in the scene, but its level is a fact
+  // about *this terrain* — the number is a percentile of these heights — so
+  // the control belongs next to the ground it floods rather than three
+  // palettes away under "add object".
+  let water = $derived(firstWater($snapshot));
+  function editWater(level) {
+    clearTimeout(timer);
+    const coalesce = captureCoalesce();
+    timer = setTimeout(() => setWaterLevel($snapshot, level, coalesce), 150);
+  }
+
   function toggleErosion() {
     // Not debounced — a toggle should feel immediate.
     clearTimeout(timer);
@@ -201,6 +229,64 @@
           onclick={() => editMeta((k) => (k.size = sz))}>{sz}²</button>
       {/each}
     </div>
+  </section>
+
+  <section>
+    <h3>Structure</h3>
+    <div class="chips">
+      {#each SHAPES as sh}
+        <button class={land.shape === sh ? 'active' : ''}
+          onclick={() => editLand((l) => (l.shape = sh))}>{sh}</button>
+      {/each}
+    </div>
+    {#if land.shape !== 'plain'}
+      <label>strength <b>{land.amount.toFixed(2)}</b>
+        <input type="range" min="0" max="1" step="0.01" value={land.amount}
+          oninput={(e) => editLand((l) => (l.amount = +e.target.value))} />
+      </label>
+      <label>size <b>{land.radius.toFixed(2)}</b>
+        <input type="range" min="0.15" max="1.4" step="0.01" value={land.radius}
+          oninput={(e) => editLand((l) => (l.radius = +e.target.value))} />
+      </label>
+    {/if}
+    <label>warp <b>{land.warp.toFixed(2)}</b>
+      <input type="range" min="0" max="1" step="0.01" value={land.warp}
+        oninput={(e) => editLand((l) => (l.warp = +e.target.value))} />
+    </label>
+    <p class="muted small">
+      Fractal noise is the same everywhere, which is why it only ever makes one
+      kind of place. These impose a structure on it: land with an edge, a
+      boundary, a line, a centre. <em>Warp</em> bends everything the generator
+      draws and costs almost nothing — it is the difference between
+      "procedural" and "somewhere".
+    </p>
+  </section>
+
+  <section>
+    <h3>Water</h3>
+    <div class="chips">
+      <button class={water ? 'active' : ''} onclick={() => toggleWater($snapshot)}>
+        {water ? 'on' : 'off'}
+      </button>
+    </div>
+    {#if water}
+      <label>level <b>{water.kind.WaterPlane.level.toFixed(2)}</b>
+        <input type="range" min="0" max="1" step="0.005"
+          value={water.kind.WaterPlane.level}
+          oninput={(e) => editWater(+e.target.value)} />
+      </label>
+      <p class="muted small">
+        A fraction of the terrain's own height range, so 0 is the lowest ground
+        on the map and 1 the highest — the same number means the same thing
+        after a regenerate. The material follows it: sand and wet rock on
+        gentle shores, and altitude measured from the waterline up.
+      </p>
+    {:else}
+      <p class="muted small">
+        No water in this scene. Adding some also gives the terrain a shoreline
+        to paint against.
+      </p>
+    {/if}
   </section>
 
   <section>

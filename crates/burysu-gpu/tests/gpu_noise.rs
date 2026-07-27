@@ -2,7 +2,9 @@
 //! (FSD §7). Needs any Vulkan/Metal/DX adapter — lavapipe (CPU) is enough,
 //! which is what CI installs. Skips with a note when no adapter exists.
 
-use burysu_core::{erode_reference, generate_raw, ErosionKind, NoiseKind, NoiseParams};
+use burysu_core::{
+    erode_reference, generate_raw, ErosionKind, LandShape, Landform, NoiseKind, NoiseParams,
+};
 use burysu_gpu::NoiseGen;
 
 const SIZE: u32 = 256;
@@ -52,24 +54,35 @@ fn gpu_matches_cpu_reference() {
 
     for kind in [NoiseKind::Fbm, NoiseKind::Ridged, NoiseKind::Billow] {
         for seed in [0u32, 7] {
-            let params = NoiseParams {
-                kind,
-                seed,
-                ..NoiseParams::default()
-            };
-            gen.generate(&device, &queue, &params);
-            let gpu = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
-            let cpu = generate_raw(SIZE, &params);
-            assert_eq!(gpu.len(), cpu.len());
+            // Every structural shape, and the domain warp, on both sides. The
+            // shape is a second non-fractal layer over the generator, so it is
+            // a second chance for the two implementations to disagree.
+            for shape in LandShape::ALL {
+                let params = NoiseParams {
+                    kind,
+                    seed,
+                    landform: Landform {
+                        shape,
+                        amount: 0.8,
+                        radius: 0.65,
+                        warp: 0.4,
+                    },
+                    ..NoiseParams::default()
+                };
+                gen.generate(&device, &queue, &params);
+                let gpu = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
+                let cpu = generate_raw(SIZE, &params);
+                assert_eq!(gpu.len(), cpu.len());
 
-            let mut max_err = 0.0f32;
-            for (g, c) in gpu.iter().zip(&cpu) {
-                max_err = max_err.max((g - c).abs());
+                let mut max_err = 0.0f32;
+                for (g, c) in gpu.iter().zip(&cpu) {
+                    max_err = max_err.max((g - c).abs());
+                }
+                assert!(
+                    max_err <= TOLERANCE,
+                    "{kind:?} seed {seed} {shape:?}: GPU/CPU max abs diff {max_err} > {TOLERANCE}"
+                );
             }
-            assert!(
-                max_err <= TOLERANCE,
-                "{kind:?} seed {seed}: GPU/CPU max abs diff {max_err} > {TOLERANCE}"
-            );
         }
     }
 

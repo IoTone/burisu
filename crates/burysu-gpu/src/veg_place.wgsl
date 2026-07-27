@@ -55,6 +55,8 @@ struct VegParams {
     _pad4: f32,
     // How much of each species this palette grows: grass, shrub, tree.
     mix: vec4<f32>,
+    // The material's own layer windows: [alt0, alt1, slope0, slope1] each.
+    windows: array<vec4<f32>, 4>,
     // (min, max) of the heightmap, copied in from the normalisation uniform on
     // the GPU — the CPU has never seen these numbers.
     range: vec2f,
@@ -96,28 +98,49 @@ fn ground(p: vec2f) -> vec2f {
     return vec2f(h, slope);
 }
 
-// How much of species `s` belongs at this altitude and slope. Windows rather
-// than thresholds, so the edge of a meadow fades instead of stopping.
-fn suitability(s: u32, alt: f32, slope: f32) -> f32 {
-    // Ascending edges only (docs/WEBGPU-PLATFORM-NOTES.md).
-    // These windows deliberately echo the *material's* — the grass layer in
-    // `material_layers` gives up at slope 0.28 and altitude 0.55 — because
-    // plants standing on painted rock is the one mistake a scatter cannot
-    // recover from. Vegetation is a little more conservative than the paint,
-    // so it sits inside the green rather than on its edge.
+// The ground-cover layer's share of the material blend at this point.
+//
+// This is the *same* arithmetic `terrain.wgsl` runs to paint the fragment,
+// with the same window softening — not an approximation of it. Plants standing
+// on painted rock is the classic failure of a scatter that keeps its own idea
+// of where the grass is, and the fix is not to tune two sets of thresholds
+// into agreement but to have only one set. So: ask the material.
+fn ground_cover(alt: f32, slope: f32) -> f32 {
+    var wsum = 0.0;
+    var cover = 0.0;
+    for (var l = 0; l < 4; l++) {
+        let r = V.windows[l];
+        // Ascending edges only (docs/WEBGPU-PLATFORM-NOTES.md).
+        let wa = smoothstep(r.x - 0.08, r.x + 0.08, alt)
+            * (1.0 - smoothstep(r.y - 0.08, r.y + 0.08, alt));
+        let ws = smoothstep(r.z - 0.06, r.z + 0.06, slope)
+            * (1.0 - smoothstep(r.w - 0.06, r.w + 0.06, slope));
+        let w = wa * ws + 1e-4;
+        wsum += w;
+        if (l == 0) {
+            cover = w;
+        }
+    }
+    return cover / max(wsum, 1e-6);
+}
+
+// How much of species `s` belongs here. All three scale with the ground cover
+// — that is what keeps them off the rock — and differ only in what *else* they
+// want on top of it.
+fn suitability(s: u32, alt: f32, slope: f32, cover: f32) -> f32 {
     if (s == 0u) {
-        // Grass: low and level, and the first thing to give up on a slope.
-        return (1.0 - smoothstep(0.38, 0.54, alt)) * (1.0 - smoothstep(0.13, 0.26, slope));
+        // Grass is the ground cover. Nothing further to say.
+        return cover;
     }
     if (s == 1u) {
-        // Shrub: further up and onto rougher ground than grass will hold.
-        return (1.0 - smoothstep(0.52, 0.72, alt)) * (1.0 - smoothstep(0.22, 0.40, slope));
+        // Shrub reaches out past the meadow onto ground the paint has only
+        // partly covered — hence the root, which lifts small values — but
+        // gives up on a real slope.
+        return sqrt(max(cover, 0.0)) * (1.0 - smoothstep(0.34, 0.55, slope));
     }
-    // Tree: needs soil, so it wants the low flat ground grass has — but not
-    // the very bottom, which is where the water is.
-    return smoothstep(0.02, 0.10, alt)
-        * (1.0 - smoothstep(0.34, 0.50, alt))
-        * (1.0 - smoothstep(0.10, 0.21, slope));
+    // Tree wants soil and shelter: the flattest of the covered ground, and not
+    // the very bottom of the valley, which is where the water is.
+    return cover * smoothstep(0.02, 0.10, alt) * (1.0 - smoothstep(0.12, 0.26, slope));
 }
 
 // Dynamic indexing of a vector is legal WGSL, but this is one of the shapes
@@ -159,11 +182,18 @@ fn place_main(@builtin(global_invocation_id) gid: vec3u) {
     // past all of them. That keeps a slot from growing a bush *and* a tree,
     // and it means the density control genuinely thins the whole scatter
     // rather than thinning each species independently.
+    // Same remap the material uses: altitude means height above the waterline,
+    // or the windows move with the seabed and the meadow ends up on the peaks.
+    var land_alt = alt;
+    if (V.water_level >= 0.0) {
+        land_alt = clamp((alt - V.water_level) / max(1.0 - V.water_level, 1e-3), 0.0, 1.0);
+    }
+    let cover = ground_cover(land_alt, slope);
     var acc = 0.0;
     var chosen = SPECIES;
     let want = roll / max(V.density, 1e-6);
     for (var s = 0u; s < SPECIES; s++) {
-        acc += suitability(s, alt, slope) * mix_of(s);
+        acc += suitability(s, land_alt, slope, cover) * mix_of(s);
         if (chosen == SPECIES && want < acc) {
             chosen = s;
         }

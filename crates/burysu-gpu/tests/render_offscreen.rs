@@ -538,16 +538,30 @@ fn water_reads_its_colour_from_the_terrain_beneath_it() {
     .unwrap();
     let deep = render(&mut renderer, &doc);
 
-    let changed = shallow
-        .chunks_exact(4)
-        .zip(deep.chunks_exact(4))
-        .filter(|(a, b)| (a[2] as i32 - b[2] as i32).abs() > 6)
-        .count();
-    let share = changed as f32 / (320.0 * 240.0);
+    // The sharp question is not how many pixels moved — the shoreline moving
+    // would do that on its own — but whether water that was *already there*
+    // changed colour. Under a flat tint it cannot; shaded against the bed it
+    // must, because there is now more bed above it to look through.
+    let water_mean = |img: &[u8]| -> (f64, usize) {
+        let mut sum = 0.0;
+        let mut n = 0;
+        for px in img.chunks_exact(4) {
+            if px[2] as i32 > px[0] as i32 + 12 {
+                sum += px[2] as f64;
+                n += 1;
+            }
+        }
+        (sum / n.max(1) as f64, n)
+    };
+    let (bright, n_shallow) = water_mean(&shallow);
+    let (dark, n_deep) = water_mean(&deep);
     assert!(
-        share > 0.10,
-        "raising the water level repainted only {share:.3} of the frame — \
-         the surface is not reading depth from the terrain"
+        n_shallow > 2000 && n_deep > 2000,
+        "not enough water in frame to judge ({n_shallow}, {n_deep})"
+    );
+    assert!(
+        dark < bright - 3.0,
+        "deepening the water did not darken it: {bright:.1} → {dark:.1}"
     );
 
     // And the surface is not one colour: count how many distinct blue levels

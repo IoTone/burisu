@@ -15,6 +15,10 @@ struct NoiseUniforms {
     frequency: f32,
     lacunarity: f32,
     gain: f32,
+    shape: u32,
+    land_amount: f32,
+    land_radius: f32,
+    land_warp: f32,
     _pad: f32,
 }
 
@@ -732,6 +736,7 @@ impl NoiseGen {
             self.upload(device, queue, bytemuck::cast_slice(&data));
             return;
         }
+        let lf = params.landform.sanitized();
         let kind = match params.kind {
             NoiseKind::Fbm => 0u32,
             NoiseKind::Ridged => 1,
@@ -749,6 +754,10 @@ impl NoiseGen {
                 frequency: params.frequency,
                 lacunarity: params.lacunarity,
                 gain: params.gain,
+                shape: lf.shape.index(),
+                land_amount: lf.amount,
+                land_radius: lf.radius,
+                land_warp: lf.warp,
                 _pad: 0.0,
             }),
         );
@@ -789,6 +798,10 @@ impl NoiseGen {
                 frequency: 0.0,
                 lacunarity: 0.0,
                 gain: 0.0,
+                shape: 0,
+                land_amount: 0.0,
+                land_radius: 1.0,
+                land_warp: 0.0,
                 _pad: 0.0,
             }),
         );

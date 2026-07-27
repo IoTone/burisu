@@ -20,7 +20,7 @@ const EXTENT: f32 = 2.0;
 
 // How fast light is lost with depth. At the default height scale a valley is
 // a few hundredths of a world unit deep, so this is large.
-const ABSORPTION: f32 = 30.0;
+const ABSORPTION: f32 = 26.0;
 // Bed visible through the shallows; deep water is nearly all reflection.
 const SHALLOW: vec3<f32> = vec3<f32>(0.09, 0.33, 0.31);
 const DEEP: vec3<f32> = vec3<f32>(0.004, 0.028, 0.062);
@@ -30,7 +30,7 @@ const FOAM: vec3<f32> = vec3<f32>(0.82, 0.88, 0.90);
 // as surf turns the whole basin white.
 const SURF: f32 = 0.024;
 // Ripple slope. Water is nearly flat; the reflection does the work.
-const RIPPLE: f32 = 0.0060;
+const RIPPLE: f32 = 0.0022;
 // How fast the sea deepens past the edge of the map. The plane runs out to
 // the horizon and the heightmap does not, so beyond the terrain's footprint
 // there is no bed to be shallow over.
@@ -121,37 +121,55 @@ fn bed_at(p: vec2<f32>, hm: vec4<f32>, height_scale: f32) -> Bed {
     return out;
 }
 
-// Surface normal from three crossing wave trains. Sines rather than a noise
-// lookup: the derivative is exact and free, the cost is entirely ALU, and on a
-// tiler the texture unit is the thing worth not spending.
-fn ripple_normal(p: vec2<f32>, t: f32, dist: f32) -> vec3<f32> {
-    // A long, slow swell displaces where the short waves are sampled. Without
-    // it, crossing sine trains stay in step with each other everywhere and the
-    // sea reads as corduroy; a couple of centimetres of warp is enough to stop
-    // the pattern closing, and it costs one more sine.
-    let swell = sin(dot(p, vec2<f32>(1.7, -2.3)) * 3.1 + t * 0.31);
-    let q = p + vec2<f32>(swell, -swell * 0.6) * 0.035;
+// Value noise and the exact gradient of the same interpolation, from one set
+// of four lattice samples.
+//
+// The waves used to be crossing sine trains, and crossing sine trains are
+// *periodic*: however many you add and however you rotate them, the sum
+// repeats, and on a plane that runs to the horizon the repeat is plainly
+// visible as corduroy. A warp helped and did not fix it. Noise does not
+// repeat, its gradient is what a normal wants anyway, and it costs four hashes
+// instead of a transcendental.
+fn noise_d(p: vec2<f32>, seed: u32) -> vec3<f32> {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let du = 6.0 * f * (1.0 - f);
+    let ix = i32(i.x);
+    let iy = i32(i.y);
+    let a = lattice(ix, iy, seed);
+    let b = lattice(ix + 1, iy, seed);
+    let c = lattice(ix, iy + 1, seed);
+    let d = lattice(ix + 1, iy + 1, seed);
+    let k = a - b - c + d;
+    return vec3<f32>(
+        a + (b - a) * u.x + (c - a) * u.y + k * u.x * u.y,
+        ((b - a) + k * u.y) * du.x,
+        ((c - a) + k * u.x) * du.y,
+    );
+}
 
+// Surface normal from three scrolling noise layers.
+//
+// `footprint` is how much world the pixel covers, and each layer fades out
+// where its own wavelength stops being resolvable — an ocean reaching the
+// horizon is nothing but sub-pixel detail, and detail smaller than a pixel is
+// not detail, it is shimmer.
+fn ripple_normal(p: vec2<f32>, t: f32, footprint: f32) -> vec3<f32> {
     var slope = vec2<f32>(0.0);
-    var dir = normalize(vec2<f32>(0.83, 0.56));
-    var freq = 88.0;
+    var freq = 22.0;
     var amp = 1.0;
-    var speed = 1.1;
-    var phase = 0.0;
-    for (var i = 0; i < 4; i++) {
-        // A wave train shorter than the pixel it lands in is not detail, it
-        // is moiré — and an ocean stretching to the horizon is nothing but
-        // such pixels. Each octave fades out at the distance where it stops
-        // being resolvable, which leaves the far water glassy rather than
-        // shimmering with a plaid.
-        let atten = exp(-dist * freq * 0.0016);
-        slope += dir * (cos(dot(q, dir) * freq + t * speed + phase) * amp * freq * atten);
-        // The golden angle, so no two octaves ever share a direction.
-        dir = vec2<f32>(dir.x * -0.7373 - dir.y * 0.6756, dir.x * 0.6756 - dir.y * 0.7373);
-        freq *= 2.13;
-        amp *= 0.44;
-        speed *= 1.37;
-        phase += 2.4;
+    var drift = vec2<f32>(0.31, 0.17);
+    for (var i = 0u; i < 3u; i++) {
+        let atten = exp(-footprint * freq * 0.0055);
+        if (atten > 0.004) {
+            let n = noise_d(p * freq + drift * t, 0x2545f491u + i * 0x9e3779b9u);
+            slope += n.yz * (amp * freq * atten);
+        }
+        freq *= 2.37;
+        amp *= 0.5;
+        // Each layer drifts elsewhere, so nothing travels as a block.
+        drift = vec2<f32>(drift.y * -1.6, drift.x * 1.3);
     }
     return normalize(vec3<f32>(-slope.x * RIPPLE, 1.0, -slope.y * RIPPLE));
 }

@@ -10,6 +10,8 @@ pub struct Heightmap {
 
 use serde::{Deserialize, Serialize};
 
+use crate::landform::{self, Landform};
+
 /// Which generator shapes the terrain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -28,6 +30,7 @@ pub enum NoiseKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct NoiseParams {
     pub kind: NoiseKind,
     pub seed: u32,
@@ -35,6 +38,10 @@ pub struct NoiseParams {
     pub frequency: f32,
     pub lacunarity: f32,
     pub gain: f32,
+    /// Large-scale structure over the fractal — see [`crate::landform`]. The
+    /// generator picks the *texture* of the relief; this picks whether the map
+    /// is an island, a rift or a crater, which no choice of octaves can.
+    pub landform: Landform,
 }
 
 impl Default for NoiseParams {
@@ -46,6 +53,7 @@ impl Default for NoiseParams {
             frequency: 2.0,
             lacunarity: 2.0,
             gain: 0.5,
+            landform: Landform::default(),
         }
     }
 }
@@ -73,17 +81,45 @@ impl Heightmap {
 /// Raw generator output before [0,1] normalization. This is what the GPU
 /// kernels produce and what the CPU/GPU validation tests compare.
 pub fn generate_raw(size: u32, params: &NoiseParams) -> Vec<f32> {
-    if params.kind == NoiseKind::DiamondSquare {
-        return diamond_square(size, params);
-    }
+    let lf = params.landform.sanitized();
     let inv = 1.0 / size as f32;
+    if params.kind == NoiseKind::DiamondSquare {
+        // Midpoint displacement builds the whole grid at once, so the
+        // structure goes on afterwards rather than per sample. Same function,
+        // same result — only the order of the loop differs.
+        let mut data = diamond_square(size, params);
+        if !lf.is_plain() {
+            for z in 0..size {
+                for x in 0..size {
+                    let (u, v) = (x as f32 * inv, z as f32 * inv);
+                    let i = (z * size + x) as usize;
+                    data[i] = landform::shape(data[i], u, v, wobble(u, v, params.seed), &lf);
+                }
+            }
+        }
+        return data;
+    }
     let mut data = Vec::with_capacity((size * size) as usize);
     for z in 0..size {
         for x in 0..size {
-            data.push(fbm(x as f32 * inv, z as f32 * inv, params));
+            let (u, v) = (x as f32 * inv, z as f32 * inv);
+            // Warp first — the fractal is evaluated somewhere else — then
+            // impose the structure at the position the sample really is, so an
+            // island's shore stays on the map rather than following the warp
+            // off the edge.
+            let (wu, wv) = landform::warp(u, v, params.seed, lf.warp, value_noise);
+            let h = fbm(wu, wv, params);
+            data.push(landform::shape(h, u, v, wobble(u, v, params.seed), &lf));
         }
     }
     data
+}
+
+/// The low-frequency wiggle that keeps a structure's boundaries from being
+/// drawn with a compass. Shared by every shape so one seed moves them all
+/// together, and mirrored exactly in the WGSL kernel.
+fn wobble(x: f32, y: f32, seed: u32) -> f32 {
+    value_noise(x * 1.7 + 7.1, y * 1.7 + 2.9, seed ^ 0xc2b2_ae35)
 }
 
 /// Stretch to exactly [0, 1] so downstream code (water levels, color ramps)

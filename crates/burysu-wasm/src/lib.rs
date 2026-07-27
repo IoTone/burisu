@@ -667,6 +667,17 @@ pub fn burysu_erosion_defaults() -> String {
     serde_json::to_string(&burysu_core::ErosionFilter::default()).unwrap_or_default()
 }
 
+/// The structural shapes the generator can impose, in the order the Lab shows
+/// them. Owned by the engine so the UI and the kernel cannot drift.
+#[wasm_bindgen]
+pub fn burysu_land_shapes() -> String {
+    let list: Vec<_> = burysu_core::LandShape::ALL
+        .iter()
+        .map(|s| s.word())
+        .collect();
+    serde_json::to_string(&list).unwrap_or_default()
+}
+
 /// Defaults for the bedding operator, same contract as the erosion defaults:
 /// the engine owns them so the Lab and the kernel cannot drift.
 #[wasm_bindgen]

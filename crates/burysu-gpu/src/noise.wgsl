@@ -11,6 +11,13 @@ struct NoiseParams {
   frequency: f32,
   lacunarity: f32,
   gain: f32,
+  // Large-scale structure — mirrors burysu_core::landform, which carries the
+  // reasoning. 0 = plain, 1 = island, 2 = coast, 3 = rift, 4 = dome,
+  // 5 = crater.
+  shape: u32,
+  land_amount: f32,
+  land_radius: f32,
+  land_warp: f32,
   _pad: f32,
 };
 
@@ -63,11 +70,85 @@ fn fbm(x: f32, y: f32) -> f32 {
   return sum;
 }
 
+// ---- large-scale structure (burysu-core/src/landform.rs) ----
+
+const WARP_FREQ: f32 = 2.3;
+const WARP_REACH: f32 = 0.18;
+const RELIEF: f32 = 1.6;
+const SHORE: f32 = 0.42;
+const SEABED: f32 = 0.75;
+
+// Ascending edges only; a descending `smoothstep` is undefined in the lowered
+// HLSL/GLSL intrinsic (docs/WEBGPU-PLATFORM-NOTES.md).
+fn sstep(e0: f32, e1: f32, x: f32) -> f32 {
+  let t = clamp((x - e0) / max(e1 - e0, 1e-6), 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
+fn warp_pos(x: f32, y: f32) -> vec2f {
+  if (P.land_warp <= 0.0) {
+    return vec2f(x, y);
+  }
+  // Decorrelated seeds and offsets: one field driving both axes shears the
+  // terrain along a diagonal instead of bending it.
+  let wx = value_noise(x * WARP_FREQ + 11.3, y * WARP_FREQ + 5.1, P.seed ^ 0x9e3779b9u);
+  let wy = value_noise(x * WARP_FREQ + 3.7, y * WARP_FREQ + 19.3, P.seed ^ 0x85ebca6bu);
+  let reach = P.land_warp * WARP_REACH;
+  return vec2f(x + (wx - 0.5) * reach, y + (wy - 0.5) * reach);
+}
+
+fn wobble(x: f32, y: f32) -> f32 {
+  return value_noise(x * 1.7 + 7.1, y * 1.7 + 2.9, P.seed ^ 0xc2b2ae35u);
+}
+
+fn shape_height(h: f32, x: f32, y: f32) -> f32 {
+  if (P.shape == 0u || P.land_amount <= 0.0) {
+    return h;
+  }
+  let px = x * 2.0 - 1.0;
+  let py = y * 2.0 - 1.0;
+  let wob = (wobble(x, y) - 0.5) * 2.0;
+
+  if (P.shape == 1u) {
+    let r = sqrt(px * px + py * py) / P.land_radius + wob * 0.20;
+    let mask = 1.0 - sstep(1.0 - SHORE, 1.0, r);
+    let bed = sstep(1.0 - SHORE * 0.5, 1.6, r) * SEABED * RELIEF;
+    return h * (1.0 - P.land_amount) + (h * mask - bed) * P.land_amount;
+  }
+  if (P.shape == 2u) {
+    let d = px * 0.83 + py * 0.56 + wob * 0.45 - (P.land_radius - 0.7) * 2.0;
+    let mask = sstep(-SHORE, SHORE, d);
+    let bed = (1.0 - sstep(-SHORE * 1.6, 0.0, d)) * SEABED * RELIEF;
+    return h * (1.0 - P.land_amount) + (h * mask - bed) * P.land_amount;
+  }
+  if (P.shape == 3u) {
+    let d = abs(px * -0.56 + py * 0.83 + wob * 0.35);
+    let trough = 1.0 - sstep(0.0, P.land_radius, d);
+    return h - trough * P.land_amount * RELIEF * 0.55;
+  }
+  if (P.shape == 4u) {
+    let r = (sqrt(px * px + py * py) + wob * 0.12) / P.land_radius;
+    let rise = 1.0 - sstep(0.0, 1.0, r);
+    return h + rise * rise * P.land_amount * RELIEF * 0.9;
+  }
+  // Crater: the rim is a bump in *r*, so it is a ring rather than a peak.
+  let r = (sqrt(px * px + py * py) + wob * 0.10) / P.land_radius;
+  let rim = exp(-((r - 1.0) * (r - 1.0)) * 9.0);
+  let floor_mask = 1.0 - sstep(0.72, 1.0, r);
+  return h + (rim * 1.15 - floor_mask * 0.95) * P.land_amount * RELIEF * 0.7;
+}
+
 @compute @workgroup_size(8, 8)
 fn noise_main(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.x >= P.size || gid.y >= P.size) { return; }
   let inv = 1.0 / f32(P.size);
-  heights[gid.y * P.size + gid.x] = fbm(f32(gid.x) * inv, f32(gid.y) * inv);
+  let u = f32(gid.x) * inv;
+  let v = f32(gid.y) * inv;
+  // Warp first — the fractal is evaluated somewhere else — then impose the
+  // structure at the position the sample really is, so an island's shore stays
+  // on the map rather than following the warp off the edge.
+  let w = warp_pos(u, v);
+  heights[gid.y * P.size + gid.x] = shape_height(fbm(w.x, w.y), u, v);
 }
 
 // ---- min/max reduction (feeds the normalization uniform) ----

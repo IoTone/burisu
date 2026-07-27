@@ -28,9 +28,11 @@ struct Norm {
 @group(0) @binding(2) var<uniform> norm: Norm;
 // 4×2: row 0 = camera view-proj columns, row 1 = sun (shadow) view-proj.
 @group(0) @binding(3) var mvp_tex: texture_2d<f32>;
-// Environment (fragment): texel 0 = sun_dir + intensity, 1 = fog rgb +
-// density, 4 = sun color, 6 = sediment opacity. Renderer::write_environment
-// owns the full layout.
+// Environment. Read in *both* stages now: the vertex shader needs the camera
+// position for the wet-strand highlight. Texel 0 = sun_dir + intensity,
+// 1 = fog rgb + density, 4 = sun color, 6 = (sediment opacity, water level),
+// 7 = gamma flag, 11 = camera eye. Renderer::write_environment owns the full
+// layout.
 @group(0) @binding(4) var env: texture_2d<f32>;
 // Sun-view depth (r32float color target, sampled with textureLoad — the
 // V3D-safe alternative to comparison samplers).
@@ -54,6 +56,10 @@ struct VsOut {
     @location(3) ridge: f32,
     // Slope of the *landform* rather than of the surface — see MACRO_STEP.
     @location(4) macro_slope: f32,
+    /// Fragment → camera, unnormalized. Only the wet-strand highlight needs
+    /// it, but a specular term without a view direction is not a specular
+    /// term.
+    @location(5) view: vec3<f32>,
 };
 
 // Spacing, in grid vertices, of the four extra points the material's slope is
@@ -69,6 +75,21 @@ struct VsOut {
 // cancel — and the layer windows are calibrated against real steepness.
 // Averaging the magnitudes keeps the scale and only drops the variance.
 const MACRO_STEP: f32 = 3.0;
+
+// Shore bands, in normalized height units. Sand runs further *below* the
+// waterline than above it, because the bed is the same sorted material and it
+// is visible straight through shallow water.
+const BEACH_ABOVE: f32 = 0.030;
+const BEACH_BELOW: f32 = 0.070;
+// Where the ground is still wet. Narrow — this is the strand, not the beach.
+const WET_ABOVE: f32 = 0.014;
+const WET_BELOW: f32 = 0.010;
+/// How much sky reaches unlit ground. Higher than the old flat 0.25 because
+/// this one is the sky's own colour rather than a slice of the sun's, so it
+/// has somewhere to go besides "grey".
+const AMBIENT: f32 = 0.40;
+/// How much of the sky a gully floor loses.
+const AO_DEPTH: f32 = 0.45;
 
 // Slope in the same [0,1] units the material windows use: 1 − normal.y.
 fn slope_of(g: vec2<f32>) -> f32 {
@@ -168,6 +189,9 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
         + slope_of(world_grad(surface_at(x, z + m).grad, hs))
         + slope_of(world_grad(surface_at(x, z - m).grad, hs))) * 0.2;
 
+    // env texel 11 is the camera eye (Renderer::write_frame_uniforms).
+    out.view = textureLoad(env, vec2<i32>(11, 0), 0).xyz - world.xyz;
+
     // Nearest texel of the same continuous mapping. The ridge map is a mask,
     // not a surface — one load, and the rasterizer does the interpolating.
     let last = i32(norm.v.z) - 1;
@@ -252,14 +276,30 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Layer selection reads the landform slope, not the surface slope.
     let slope = in.macro_slope;
 
+    // Altitude for the material means *above the waterline*, not a fraction of
+    // the whole map's range.
+    //
+    // Normalisation stretches min-to-max, so the moment a scene has a seabed
+    // the land is squeezed into the top of the range and every window moves
+    // with it — an island's beaches come out at the altitude the palette
+    // reserved for alpine meadow and its shoulders come out as snow. Measuring
+    // from the water instead makes "0.6" mean "three fifths of the way up the
+    // land", which is what the palettes were written against and what anyone
+    // reading them would assume.
+    let water_level = textureLoad(env, vec2<i32>(6, 0), 0).g;
+    var land_alt = in.height;
+    if (water_level >= 0.0) {
+        land_alt = clamp((in.height - water_level) / max(1.0 - water_level, 1e-3), 0.0, 1.0);
+    }
+
     // Four-layer procedural material: blend by altitude/slope windows.
     var acc = vec3<f32>(0.0);
     var wsum = 0.0;
     for (var l = 0; l < 4; l++) {
         let c = textureLoad(material_tex, vec2<i32>(l * 2, 0), 0).rgb;
         let r = textureLoad(material_tex, vec2<i32>(l * 2 + 1, 0), 0);
-        let wa = smoothstep(r.x - 0.08, r.x + 0.08, in.height)
-            * (1.0 - smoothstep(r.y - 0.08, r.y + 0.08, in.height));
+        let wa = smoothstep(r.x - 0.08, r.x + 0.08, land_alt)
+            * (1.0 - smoothstep(r.y - 0.08, r.y + 0.08, land_alt));
         let ws = smoothstep(r.z - 0.06, r.z + 0.06, slope)
             * (1.0 - smoothstep(r.w - 0.06, r.w + 0.06, slope));
         let w = wa * ws + 1e-4;
@@ -291,8 +331,68 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         albedo = mix(albedo, sediment, in_crease * settles * sediment_opacity);
     }
 
-    let ambient = 0.25;
-    let lit = albedo * sun_color * sun.w * (ambient + (1.0 - ambient) * ndl * shadow_factor(in.shadow));
+    // ---- the shore -------------------------------------------------------
+    //
+    // A shore is a fact about the *ground*, not about the water: the material
+    // has to know where the waterline is, because what the sea leaves behind
+    // it is not the rock of the hillside above. Sorted sand on gentle ground,
+    // bare rock where the land meets the water as a cliff — a beach halfway up
+    // a sea cliff is the giveaway that a shoreline was drawn as a contour
+    // rather than deposited.
+    //
+    var wet = 0.0;
+    if (water_level >= 0.0) {
+        let above = in.height - water_level;
+        // Gentle ground only. This is the whole of what separates a beach from
+        // a cliff foot, and it is a slope test, not a height test.
+        let gentle = 1.0 - smoothstep(0.14, 0.34, slope);
+        // Sand reaches a little way up the shore and a long way down it: the
+        // bed under shallow water is the same sorted material, and painting
+        // grass down there is visible straight through the surface.
+        let band = select(
+            1.0 - smoothstep(0.0, BEACH_ABOVE, above),
+            1.0 - smoothstep(0.0, BEACH_BELOW, -above),
+            above < 0.0,
+        );
+        let beach = clamp(band * gentle, 0.0, 1.0);
+        let sand = textureLoad(material_tex, vec2<i32>(9, 0), 0).rgb;
+        albedo = mix(albedo, sand, beach);
+
+        // Wet ground is darker, because water fills the pores and light that
+        // would have scattered straight back out is absorbed instead. It is
+        // also smoother, hence the sheen added below.
+        wet = clamp((1.0 - smoothstep(-WET_BELOW, WET_ABOVE, above)) * gentle, 0.0, 1.0);
+        albedo = albedo * mix(1.0, 0.55, wet);
+    }
+
+    // Ambient comes from the *sky*, not from a fraction of the sun.
+    //
+    // A flat `0.25 * sun_color` was the single worst thing in the picture and
+    // it is invisible until you look for it: at dusk the sun is orange, so
+    // every shadow was orange too, and the whole scene collapsed into one hue
+    // with no colour left to separate lit ground from shaded. Real ambient is
+    // the sky, and the sky is two colours — zenith overhead, horizon around —
+    // so an up-facing surface picks up the blue above it and a wall picks up
+    // the band it faces. That one change is what puts blue back in the shadows
+    // and lets a warm sun read as warm.
+    let horizon = textureLoad(env, vec2<i32>(2, 0), 0).rgb;
+    let zenith = textureLoad(env, vec2<i32>(3, 0), 0).rgb;
+    let sky_ambient = mix(horizon, zenith, normal.y * 0.5 + 0.5) * AMBIENT;
+
+    // Cheap occlusion from the erosion filter's own curvature map: a gully
+    // floor sees less of the sky than a ridge does. The ridge map is already
+    // interpolated across the surface, so this costs one multiply.
+    let ao = 1.0 - AO_DEPTH * clamp(-in.ridge, 0.0, 1.0);
+
+    var lit = albedo
+        * (sky_ambient * ao + sun_color * sun.w * ndl * shadow_factor(in.shadow));
+    // The other half of wetness: a smooth surface, so a specular highlight
+    // where the sun bounces off the strand.
+    if (wet > 0.0) {
+        let half_v = normalize(normalize(sun.xyz) + normalize(in.view));
+        let sheen = pow(max(dot(normal, half_v), 1e-8), 90.0);
+        lit += sun_color * sun.w * sheen * wet * 0.5;
+    }
     // Distance fog: fragment builtin w is 1/clip_w → view depth = 1/w.
     let dist = 1.0 / in.pos.w;
     let f = 1.0 - exp(-pow(max(dist * fog.a * 0.55, 1e-8), 2.0));

@@ -67,6 +67,11 @@ struct VegParams {
     _pad3: f32,
     _pad4: f32,
     mix: [f32; 4],
+    /// The material's own layer windows, `[alt0, alt1, slope0, slope1]` each.
+    /// The kernel evaluates exactly the blend the fragment shader does and
+    /// takes the ground-cover layer's share as its density — so the scatter
+    /// cannot drift from the paint, which is the standard way this goes wrong.
+    windows: [[f32; 4]; 4],
     /// Copied in from the normalisation uniform on the GPU — the CPU has never
     /// seen the heightmap's min and max, the reduction produces them.
     range: [f32; 2],
@@ -108,6 +113,9 @@ pub struct PlacementKey {
     pub scale: f32,
     pub water_level: f32,
     pub mix: [f32; 3],
+    /// The material's layer windows — changing the palette moves where the
+    /// ground cover is, so it has to move the plants.
+    pub windows: [[f32; 4]; 4],
 }
 
 impl Vegetation {
@@ -390,6 +398,7 @@ impl Vegetation {
                 _pad3: 0.0,
                 _pad4: 0.0,
                 mix: [key.mix[0], key.mix[1], key.mix[2], 0.0],
+                windows: key.windows,
                 range: [0.0, 1.0],
                 _tail: [0.0; 2],
             }),
@@ -519,6 +528,15 @@ fn make_draw_bg(
 /// The species mix a material preset grows, as the placement kernel wants it.
 pub fn mix_for(material: &str) -> [f32; 3] {
     material_vegetation(material)
+}
+
+/// The material's layer windows, flattened for the placement kernel.
+pub fn windows_for(material: &str) -> [[f32; 4]; 4] {
+    let layers = burysu_core::material_layers(material);
+    std::array::from_fn(|i| {
+        let l = &layers[i];
+        [l.alt[0], l.alt[1], l.slope[0], l.slope[1]]
+    })
 }
 
 /// Grass, shrub and tree, in one vertex and one index buffer.

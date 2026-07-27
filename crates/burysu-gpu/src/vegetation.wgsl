@@ -151,11 +151,13 @@ fn veg_fs(in: VegVsOut) -> @location(0) vec4<f32> {
     // Two-sided: these are thin things and the far side of a blade is lit by
     // what comes through it, not by nothing.
     let ndl = abs(dot(normalize(in.normal), normalize(sun.xyz)));
-    let ambient = 0.34;
-    let lit = in.tint
-        * sun_color
-        * sun.w
-        * (ambient + (1.0 - ambient) * ndl * shadow_factor(in.shadow));
+    // Sky ambient, not a slice of the sun — see terrain.wgsl for why that
+    // matters more than it sounds like it should.
+    let horizon = textureLoad(env, vec2<i32>(2, 0), 0).rgb;
+    let zenith = textureLoad(env, vec2<i32>(3, 0), 0).rgb;
+    let up = normalize(in.normal).y * 0.5 + 0.5;
+    let lit = in.tint * (mix(horizon, zenith, up) * 0.42
+        + sun_color * sun.w * ndl * shadow_factor(in.shadow));
     let dist = 1.0 / in.pos.w;
     let f = 1.0 - exp(-pow(max(dist * fog.a * 0.55, 1e-8), 2.0));
     let encode = textureLoad(env, vec2<i32>(7, 0), 0).r;

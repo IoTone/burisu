@@ -269,8 +269,11 @@ impl Sky {
                 zenith: [0.18, 0.16, 0.34],
                 sun_color: [1.0, 0.55, 0.30],
                 sun_intensity: 0.85,
-                fog_color: [0.75, 0.46, 0.32],
-                fog_density: 0.30,
+                fog_color: [0.72, 0.48, 0.38],
+                // Was 0.30, which put a warm haze over the whole scene and
+                // left nothing but hue. Distance haze should say "far away",
+                // not "orange".
+                fog_density: 0.19,
             },
             "night" => SkyParams {
                 cloud_coverage: 0.15,
@@ -292,7 +295,8 @@ impl Sky {
                 sun_color: [0.9, 0.9, 0.92],
                 sun_intensity: 0.45,
                 fog_color: [0.70, 0.72, 0.75],
-                fog_density: 0.45,
+                // Overcast is flat light, not thick air.
+                fog_density: 0.28,
             },
             // "clear-day" and anything unknown.
             _ => SkyParams {

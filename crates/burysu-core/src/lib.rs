@@ -7,6 +7,7 @@ pub mod command;
 pub mod erosion;
 pub mod flyby;
 pub mod io;
+pub mod landform;
 pub mod material;
 pub mod pick;
 pub mod presets;
@@ -19,8 +20,10 @@ pub use color::{linear_to_srgb, srgb_to_linear};
 pub use command::{Command, CommandError, Document, Event};
 pub use erosion::ErosionFilter;
 pub use flyby::{Keyframe, Path, PathKind};
+pub use landform::{LandShape, Landform};
 pub use material::{
-    material_layers, material_sediment, material_vegetation, MaterialLayer, MATERIAL_PRESETS,
+    material_beach, material_layers, material_sediment, material_vegetation, MaterialLayer,
+    GROUND_COVER, MATERIAL_PRESETS,
 };
 pub use pick::{pick_scene, PickHit, Ray, TerrainPick};
 pub use presets::{scene_preset, ScenePreset, SCENE_PRESETS};

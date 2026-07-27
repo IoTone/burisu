@@ -238,6 +238,36 @@ the `burysu-core/src/erosion.rs` header.
   than the overdraw it saves at this count — and it *is* the first thing to
   revisit, because front-to-back ordering genuinely matters on this hardware).
 
+### M4.8 — Structure, shore and shading ✅ (2026-07-26)
+The presets were eight ways of saying "mountains", because a generator is only
+a *basis* and every basis is statistically the same everywhere.
+- **`burysu-core/src/landform.rs`** — a non-fractal layer over the generator:
+  island, coast, rift, dome, crater, plus a domain warp. CPU reference and WGSL
+  twin, with every shape swept in the noise parity suite. Island and coast take
+  the *seabed* down past the shore as well as the land, because masking to zero
+  leaves the whole sea at one depth and the map's own rectangle visible in it.
+- The eight starter scenes rebuilt on it: a canyon is a rift, a shield volcano
+  is a dome, an impact basin is a crater, and an island is land with an edge.
+- **The shore.** The material reads the water level: sand on gentle ground near
+  the line and under the shallows, bare rock where the shore is a cliff, and a
+  wet strand that darkens and takes a sheen. Altitude for the material is
+  measured *above the waterline* — without that, a seabed squeezes the land
+  into the top of the normalised range and every window moves with it.
+- **Sky ambient.** Was a flat fraction of the sun colour, which made every
+  shadow the sun's own hue; now a hemisphere between horizon and zenith, with
+  the erosion filter's curvature map as cheap occlusion. Applied to terrain,
+  objects and plants.
+- **Vegetation follows the paint.** The placement kernel evaluates the same
+  four-layer blend the fragment shader does and uses the ground-cover layer's
+  share as density, instead of keeping its own windows to be tuned into
+  agreement — the failure mode the research names as the usual one.
+- Water: scrolling noise instead of crossing sine trains (which are periodic,
+  and read as corduroy on a plane running to the horizon), and the level is a
+  control in the Terrain Lab rather than something only a preset could set.
+- `scripts/smoke-web.sh` could fail the gate after *passing*: an EXIT trap's
+  last exit status is the script's, and Chromium sometimes still holds files
+  under its profile when the trap removes it.
+
 ### M5 — Final renderer
 - Progressive tracer: heightfield ray-march + analytic primitives, shadows,
   reflection/refraction, sky lighting; tile-based dispatch; pause/resume/cancel;

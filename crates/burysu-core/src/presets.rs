@@ -15,6 +15,7 @@
 
 use crate::command::Command;
 use crate::erosion::ErosionFilter;
+use crate::landform::{LandShape, Landform};
 use crate::scene::{
     ObjectKind, Scene, Sky, TerrainSource, Transform, Vegetation, DEFAULT_TERRAIN_HEIGHT_SCALE,
 };
@@ -33,42 +34,42 @@ pub const SCENE_PRESETS: [ScenePreset; 8] = [
     ScenePreset {
         id: "alpine",
         label: "Alpine",
-        note: "Ridged peaks cut from the top, snow on the summits, trees in the valleys",
+        note: "Warped ridges cut from the top, snow on the summits, trees below",
     },
     ScenePreset {
         id: "foothills",
         label: "Foothills",
-        note: "Gentle relief under thick vegetation",
+        note: "Low ground rising to a range, under thick vegetation",
     },
     ScenePreset {
         id: "canyon",
         label: "Red Canyon",
-        note: "Thin beds, deep incision, red rock in flat daylight",
+        note: "A rift cut through thin beds — the structure is a line",
     },
     ScenePreset {
         id: "monument",
         label: "Monument",
-        note: "Few thick beds at sunset: tall cliffs, flat tops, long shadows",
+        note: "A bedded tableland at sunset: tall cliffs, flat tops",
     },
     ScenePreset {
         id: "island",
         label: "Island",
-        note: "Sea above the ridges, surf on the steep shores",
+        note: "Land in the middle, sea at the edge, surf on the steep shores",
     },
     ScenePreset {
         id: "fjord",
         label: "Fjord",
-        note: "Deep water in a hard-eroded arctic landscape, overcast",
+        note: "A drowned arctic coast, water reaching up the valleys",
     },
     ScenePreset {
         id: "ashfields",
         label: "Ashfields",
-        note: "Volcanic rock relaxed to its angle of repose",
+        note: "A shield volcano relaxed to its angle of repose",
     },
     ScenePreset {
         id: "moonscape",
         label: "Moonscape",
-        note: "Midpoint relief, no water, no air, no plants",
+        note: "An impact basin: raised rim, sunk floor, no air",
     },
 ];
 
@@ -77,6 +78,11 @@ pub const SCENE_PRESETS: [ScenePreset; 8] = [
 /// near-identical functions.
 struct Recipe {
     noise: NoiseKind,
+    /// The large-scale structure. This is what actually makes one preset a
+    /// different *place* from another — the generator only decides the texture
+    /// of the relief, and eight textures of the same shape are eight
+    /// mountains.
+    landform: Landform,
     octaves: u32,
     height_scale: f32,
     material: &'static str,
@@ -92,9 +98,18 @@ struct Recipe {
 
 fn recipe(id: &str) -> Recipe {
     let base = ErosionFilter::default();
+    let land = |shape, amount, radius, warp| Landform {
+        shape,
+        amount,
+        radius,
+        warp,
+    };
     match id {
+        // A slope out of low ground rather than mountains to the horizon:
+        // foothills need somewhere to be the foot *of*.
         "foothills" => Recipe {
             noise: NoiseKind::Fbm,
+            landform: land(LandShape::Coast, 0.40, 0.85, 0.55),
             octaves: 4,
             height_scale: 0.34,
             material: "verdant",
@@ -113,8 +128,11 @@ fn recipe(id: &str) -> Recipe {
             hydraulic: 0,
             water: None,
         },
+        // A canyon is a *line*, which is the one thing fractal noise cannot
+        // draw. The rift cuts it; the bedding gives the walls their benches.
         "canyon" => Recipe {
             noise: NoiseKind::Fbm,
+            landform: land(LandShape::Rift, 0.95, 0.26, 0.45),
             octaves: 4,
             height_scale: 0.52,
             material: "desert",
@@ -134,20 +152,24 @@ fn recipe(id: &str) -> Recipe {
             hydraulic: 0,
             water: None,
         },
+        // A broad tableland with the bedding cutting it into buttes: the
+        // relief is low and the *cliffs* are the whole subject.
         "monument" => Recipe {
             noise: NoiseKind::Fbm,
-            octaves: 4,
-            height_scale: 0.48,
+            landform: land(LandShape::Dome, 0.45, 1.15, 0.35),
+            octaves: 3,
+            height_scale: 0.44,
             material: "desert",
             sky: "dusk",
             strata: Some(Strata {
-                amount: 0.92,
-                steps: 7.0,
-                tilt: 0.30,
+                amount: 0.94,
+                steps: 6.0,
+                tilt: 0.22,
             }),
             erosion: Some(ErosionFilter {
-                strength: 0.6,
-                altitude_bias: -0.6,
+                strength: 0.40,
+                scale: 0.16,
+                altitude_bias: -0.7,
                 ..base
             }),
             vegetation: Some(Vegetation {
@@ -158,10 +180,15 @@ fn recipe(id: &str) -> Recipe {
             hydraulic: 0,
             water: None,
         },
+        // Land in the middle, sea at the edge. Anything else is a slab of
+        // mountains with water poured round it.
         "island" => Recipe {
             noise: NoiseKind::Fbm,
+            landform: land(LandShape::Island, 1.0, 0.74, 0.5),
             octaves: 5,
-            height_scale: 0.5,
+            // Low enough that the island is green with a bare summit rather
+            // than a snowcap with a beach.
+            height_scale: 0.34,
             material: "verdant",
             sky: "clear-day",
             strata: None,
@@ -169,12 +196,13 @@ fn recipe(id: &str) -> Recipe {
             vegetation: Some(Vegetation::default()),
             thermal: 0,
             hydraulic: 0,
-            // Above the low ground and well below the ridges: an island, not a
-            // flooded plain.
             water: Some(0.40),
         },
+        // A drowned coast: one wandering land/sea boundary, hard relief behind
+        // it, and enough water to reach up the valleys.
         "fjord" => Recipe {
             noise: NoiseKind::Ridged,
+            landform: land(LandShape::Coast, 0.90, 0.98, 0.6),
             octaves: 4,
             height_scale: 0.68,
             material: "arctic",
@@ -192,10 +220,13 @@ fn recipe(id: &str) -> Recipe {
             }),
             thermal: 0,
             hydraulic: 0,
-            water: Some(0.32),
+            water: Some(0.42),
         },
+        // A shield volcano is a dome, and loose ash does not hold a slope —
+        // which is what the thermal passes say.
         "ashfields" => Recipe {
             noise: NoiseKind::Ridged,
+            landform: land(LandShape::Dome, 0.85, 0.80, 0.4),
             octaves: 5,
             height_scale: 0.55,
             material: "volcanic",
@@ -207,14 +238,15 @@ fn recipe(id: &str) -> Recipe {
                 ..base
             }),
             vegetation: None,
-            // Loose ash does not hold a slope; thermal relaxation is what says
-            // so, and it is the whole look of the place.
             thermal: 45,
             hydraulic: 0,
             water: None,
         },
+        // An impact basin: raised rim, sunk floor, and no water or air to
+        // have softened either.
         "moonscape" => Recipe {
             noise: NoiseKind::DiamondSquare,
+            landform: land(LandShape::Crater, 0.9, 0.58, 0.3),
             octaves: 8,
             height_scale: 0.45,
             material: "volcanic",
@@ -226,9 +258,12 @@ fn recipe(id: &str) -> Recipe {
             hydraulic: 0,
             water: None,
         },
-        // "alpine" and anything unknown.
+        // "alpine" and anything unknown. The one preset that genuinely wants
+        // mountains everywhere — so no structure, and a heavy warp instead, to
+        // bend the ranges into something that runs somewhere.
         _ => Recipe {
             noise: NoiseKind::Ridged,
+            landform: land(LandShape::Plain, 0.0, 0.7, 0.65),
             octaves: 4,
             height_scale: DEFAULT_TERRAIN_HEIGHT_SCALE,
             material: "verdant",
@@ -279,6 +314,7 @@ pub fn scene_preset(id: &str, scene: &Scene) -> Vec<Command> {
             kind: r.noise,
             seed,
             octaves: r.octaves,
+            landform: r.landform,
             ..NoiseParams::default()
         }),
         size,

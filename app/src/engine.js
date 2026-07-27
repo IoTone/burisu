@@ -20,6 +20,7 @@ import init, {
   burysu_set_transform,
   burysu_set_kind,
   burysu_scene_presets,
+  burysu_land_shapes,
   burysu_apply_scene_preset,
   burysu_flyby,
   burysu_flyby_stop,
@@ -187,6 +188,37 @@ export function addObject(name, kind, y = 0.8) {
 /** First terrain object in the snapshot scene, or null. */
 export function firstTerrain(snap) {
   return snap?.scene?.objects?.find((o) => typeof o.kind === 'object' && 'Terrain' in o.kind) ?? null;
+}
+
+/** The structural shapes the generator offers. */
+export function landShapes() {
+  return JSON.parse(burysu_land_shapes());
+}
+
+/** First water plane in the snapshot scene, or null. */
+export function firstWater(snap) {
+  return (
+    snap?.scene?.objects?.find((o) => typeof o.kind === 'object' && 'WaterPlane' in o.kind) ?? null
+  );
+}
+
+/**
+ * Move the water. The level is in normalized terrain-height units, which is
+ * what makes it scene-relative: 0 is the lowest ground on the map and 1 the
+ * highest, so the same number means the same thing after the terrain is
+ * regenerated at a different scale.
+ */
+export function setWaterLevel(snap, level, coalesce = false) {
+  const w = firstWater(snap);
+  if (!w) return;
+  burysu_set_kind(w.id, JSON.stringify({ WaterPlane: { level } }), coalesce);
+}
+
+/** Flood or drain the scene. */
+export function toggleWater(snap) {
+  const w = firstWater(snap);
+  if (w) dispatch({ cmd: 'remove_object', id: w.id });
+  else addObject('water', { WaterPlane: { level: 0.35 } }, 0);
 }
 
 // A pointer held down inside a Lab is one gesture, and one gesture is one
