@@ -1120,6 +1120,7 @@ impl Renderer {
                             density: v.density,
                             scale: v.scale,
                             water_level: water,
+                            bare_flats: v.bare_flats,
                             mix: veg::mix_for(material),
                             windows: veg::windows_for(material),
                         },

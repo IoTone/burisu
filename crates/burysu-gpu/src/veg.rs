@@ -41,10 +41,13 @@ use crate::mesh::MeshData;
 /// solid one reads as plastic; the trunk stays at 1.
 const FOLIAGE: f32 = 0.80;
 
-/// Slots per side of the placement grid — must match `veg_place.wgsl`.
-const GRID: u32 = 176;
+/// Slots per side of the placement grid — must match `veg_place.wgsl`, which
+/// explains why it is this large.
+const GRID: u32 = 394;
 /// Instances a species can hold. Equal to the whole grid, so overflow is
-/// arithmetically impossible: every slot places at most one plant.
+/// arithmetically impossible: every slot places at most one plant. It is also
+/// where the scatter's memory goes — three slices of 8 bytes each, so 3.7 MB,
+/// paid once and never resized.
 const SLICE: u32 = GRID * GRID;
 const SPECIES: usize = 3;
 /// `drawIndexedIndirect` argument words: index count, instance count, first
@@ -67,7 +70,7 @@ struct VegParams {
     height_scale: f32,
     map_size: f32,
     water_level: f32,
-    _pad2: f32,
+    bare_flats: f32,
     _pad3: f32,
     _pad4: f32,
     mix: [f32; 4],
@@ -116,6 +119,8 @@ pub struct PlacementKey {
     pub density: f32,
     pub scale: f32,
     pub water_level: f32,
+    /// How much of the flat ground is left bare, 0..1.
+    pub bare_flats: f32,
     pub mix: [f32; 3],
     /// The material's layer windows — changing the palette moves where the
     /// ground cover is, so it has to move the plants.
@@ -417,7 +422,7 @@ impl Vegetation {
                 height_scale,
                 map_size: map_size as f32,
                 water_level: key.water_level,
-                _pad2: 0.0,
+                bare_flats: key.bare_flats,
                 _pad3: 0.0,
                 _pad4: 0.0,
                 mix: [key.mix[0], key.mix[1], key.mix[2], 0.0],

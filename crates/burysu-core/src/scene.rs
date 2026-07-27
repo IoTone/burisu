@@ -174,10 +174,23 @@ impl Default for Sky {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Vegetation {
-    /// 0 = bare, 1 = as thick as the ground will carry.
+    /// 0 = bare. 1 is a plausible cover; the range runs to 5 because "as thick
+    /// as the ground will carry" is a look in its own right and a slider that
+    /// stops at plausible cannot reach it.
     pub density: f32,
     /// Size multiplier over each species' own nominal size.
     pub scale: f32,
+    /// How much of the *flat* ground is left bare, 0..1.
+    ///
+    /// The scatter already refuses to climb past a slope — that end is set by
+    /// the material and by what a root can hold. This is the other end, and it
+    /// has no natural value: flat ground is meadow, marsh, field or floodplain
+    /// depending on a story the terrain does not carry, so the choice is the
+    /// user's. 0 leaves the flats exactly as they were; 1 pushes the bare band
+    /// all the way up to where steepness has already taken the plants, so what
+    /// survives is a thin line of growth on the one grade that suits it.
+    #[serde(default)]
+    pub bare_flats: f32,
 }
 
 impl Default for Vegetation {
@@ -185,6 +198,7 @@ impl Default for Vegetation {
         Self {
             density: 0.85,
             scale: 1.0,
+            bare_flats: 0.0,
         }
     }
 }
@@ -193,8 +207,9 @@ impl Vegetation {
     pub fn sanitized(&self) -> Self {
         let f = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { lo };
         Self {
-            density: f(self.density, 0.0, 1.0),
+            density: f(self.density, 0.0, 5.0),
             scale: f(self.scale, 0.2, 3.0),
+            bare_flats: f(self.bare_flats, 0.0, 1.0),
         }
     }
 }

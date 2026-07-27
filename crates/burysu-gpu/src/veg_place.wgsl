@@ -28,7 +28,18 @@
 
 // Slots per side of the placement grid. Every slot is one *candidate*; the
 // density test decides how many become plants.
-const GRID: u32 = 176u;
+//
+// The grid is the hard ceiling on the scatter: a slot places at most one
+// plant, so no density above "every slot takes" can do anything, and a slider
+// whose top half is inert is worse than one that stops sooner. Density runs to
+// 5, so the grid carries five times the slots the nominal cover needs —
+// 394² ≈ 5 × 176².
+const GRID: u32 = 394u;
+// What the grid used to be, and what `density = 1` still means. Without this
+// the same document would suddenly grow five times the plants; with it,
+// raising the grid buys headroom and changes nothing else. Poisson thinning:
+// five times the candidates at a fifth of the acceptance is the same scatter.
+const SLOT_NORM: f32 = 5.0125;
 const EXTENT: f32 = 2.0;
 const SPECIES: u32 = 3u;
 // Words per drawIndexedIndirect argument block: index count, instance count,
@@ -50,7 +61,8 @@ struct VegParams {
     // Nothing grows below the waterline. Normalized height units, or −1 when
     // there is no water in the scene.
     water_level: f32,
-    _pad2: f32,
+    // How much flat ground is left bare, 0..1.
+    bare_flats: f32,
     _pad3: f32,
     _pad4: f32,
     // How much of each species this palette grows: grass, shrub, tree.
@@ -124,6 +136,29 @@ fn ground_cover(alt: f32, slope: f32) -> f32 {
     return cover / max(wsum, 1e-6);
 }
 
+// The slope at which steepness alone has already taken the trees — the middle
+// of the upper cutoff in `suitability`. It is the far end of the bare-flats
+// slider: pushed all the way over, the ground that is too flat to plant meets
+// the ground that is too steep, and what is left is a thin line of growth on
+// the one grade in between.
+const TREE_CEILING: f32 = 0.275;
+// Half-width of the bare/planted transition. Sharper than this and the edge of
+// the bare zone becomes a visible contour line drawn across the hillside.
+const BARE_SOFT: f32 = 0.05;
+
+// How much the flat-ground control leaves standing here.
+//
+// Written so that 0 is *exactly* 1.0 rather than nearly — the slider's left
+// end has to be the old behaviour bit for bit, or turning a new control to
+// zero would still change the scene, which is the fastest way to make a
+// parameter untrustworthy.
+fn flats_kept(slope: f32) -> f32 {
+    let b = clamp(V.bare_flats, 0.0, 1.0);
+    let knee = b * TREE_CEILING;
+    let open = smoothstep(knee - BARE_SOFT, knee + BARE_SOFT, slope);
+    return 1.0 - b * (1.0 - open);
+}
+
 // How much of species `s` belongs here. All three scale with the ground cover
 // — that is what keeps them off the rock — and differ only in what *else* they
 // want on top of it.
@@ -143,7 +178,8 @@ fn suitability(s: u32, alt: f32, slope: f32, cover: f32) -> f32 {
     // above it. Flat ground is where water stands and where soil goes to
     // silt — it is meadow, marsh or field — while a slight grade drains, holds
     // its soil, and is too much trouble to clear. So the tree band peaks off
-    // the level and falls away again before the ground turns to rock.
+    // the level and falls away again before the ground turns to rock. The
+    // upper cutoff here is what `TREE_CEILING` names.
     let grade = smoothstep(0.035, 0.115, slope) * (1.0 - smoothstep(0.19, 0.36, slope));
     return cover * smoothstep(0.02, 0.10, alt) * grade;
 }
@@ -194,11 +230,15 @@ fn place_main(@builtin(global_invocation_id) gid: vec3u) {
         land_alt = clamp((alt - V.water_level) / max(1.0 - V.water_level, 1e-3), 0.0, 1.0);
     }
     let cover = ground_cover(land_alt, slope);
+    // Applied to every species, not just the trees: the control is "no plants
+    // on the flats", and grass answering a question about trees would be the
+    // scatter keeping two ideas of the same ground again.
+    let flats = flats_kept(slope);
     var acc = 0.0;
     var chosen = SPECIES;
-    let want = roll / max(V.density, 1e-6);
+    let want = roll * SLOT_NORM / max(V.density, 1e-6);
     for (var s = 0u; s < SPECIES; s++) {
-        acc += suitability(s, land_alt, slope, cover) * mix_of(s);
+        acc += suitability(s, land_alt, slope, cover) * mix_of(s) * flats;
         if (chosen == SPECIES && want < acc) {
             chosen = s;
         }

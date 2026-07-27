@@ -79,12 +79,24 @@ const SHORE: f32 = 0.42;
 const SEABED: f32 = 0.34;
 const KEEP: f32 = 0.46;
 const BORDER: f32 = 0.46;
+const CORNER: f32 = 0.55;
 
 // Ascending edges only; a descending `smoothstep` is undefined in the lowered
 // HLSL/GLSL intrinsic (docs/WEBGPU-PLATFORM-NOTES.md).
 fn sstep(e0: f32, e1: f32, x: f32) -> f32 {
   let t = clamp((x - e0) / max(e1 - e0, 1e-6), 0.0, 1.0);
   return t * t * (3.0 - 2.0 * t);
+}
+
+// Distance past the keep-out region: a box distance leaned toward a circle, so
+// the corners lose more land than the edge midpoints and no isoline has a
+// straight side. The two terms agree on the axes. See the Rust reference.
+fn edge_distance(px: f32, py: f32) -> f32 {
+  let qx = max(abs(px) - KEEP, 0.0);
+  let qy = max(abs(py) - KEEP, 0.0);
+  let boxed = sqrt(qx * qx + qy * qy);
+  let round = max(sqrt(px * px + py * py) - KEEP, 0.0);
+  return boxed * (1.0 - CORNER) + round * CORNER;
 }
 
 fn warp_pos(x: f32, y: f32) -> vec2f {
@@ -120,12 +132,10 @@ fn shape_height(h: f32, x: f32, y: f32) -> f32 {
   let cont = continent(x, y);
 
   if (P.shape == 1u) {
-    // A rounded box keeps land off the map's edge and its corners; the
-    // coastline itself comes from thresholding the continent field, because a
-    // radius can only ever draw a disc. See the Rust reference.
-    let qx = max(abs(px) - KEEP, 0.0);
-    let qy = max(abs(py) - KEEP, 0.0);
-    let border = 1.0 - sstep(0.0, BORDER, sqrt(qx * qx + qy * qy));
+    // The border keeps land off the map's edge and, harder, off its corners;
+    // the coastline itself comes from thresholding the continent field,
+    // because a radius can only ever draw a disc. See the Rust reference.
+    let border = 1.0 - sstep(0.0, BORDER, edge_distance(px, py));
     let t = 0.66 - P.land_radius * 0.22;
     let d = cont * border - t;
     let mask = sstep(0.0, 0.07, d);

@@ -25,7 +25,7 @@ Each action is an object with an "op" field:
 {"op":"structure","shape":"plain"|"island"|"coast"|"rift"|"dome"|"crater",
    "amount":<0-1>,"radius":<0.1-1.4>,"warp":<0-1>}
 {"op":"bedding","off":<bool>,"amount":<0-1>,"steps":<2-48>,"tilt":<-1.5..1.5>}
-{"op":"plants","off":<bool>,"density":<0-1>,"size":<0.2-3>}
+{"op":"plants","off":<bool>,"density":<0-5>,"size":<0.2-3>,"bare_flats":<0-1>}
 {"op":"filter","off":<bool>,"strength":<0-2>,"gully_size":<0.01-1>,
    "concentration":<-1..1>,"sediment":<0-1>,"protect_flats":<0-2>}
 {"op":"water","level":"valley_floor"|"shallow"|"deep"|{"absolute":<0-1>}}
@@ -148,6 +148,9 @@ pub enum Action {
         density: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         size: Option<f32>,
+        /// How much of the flat ground is left bare, 0..1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bare_flats: Option<f32>,
     },
     /// The erosion *filter* — gullies and ridges — as distinct from `Erode`,
     /// which dials the simulated passes. `off` clears it.

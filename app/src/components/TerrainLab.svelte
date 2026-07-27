@@ -111,9 +111,18 @@
     return 'even';
   }
 
+  // The slider is 0..1, but what it means is a slope, so say the slope. The
+  // kernel's knee is `bare_flats × TREE_CEILING` in 1 − normal.y, and the angle
+  // that corresponds to is what a reader can actually picture.
+  function bareFlatsWord(v) {
+    if (v <= 0) return 'none';
+    return `below ${(Math.acos(1 - v * 0.275) * 57.3).toFixed(0)}°`;
+  }
+
   // --- Plant scatter. Placement lives on the GPU, so the document carries
-  // only how much and how big — where each plant stands is a function of the
-  // heights and the material, not a list anyone has to keep.
+  // only how much, how big, and how flat is too flat — where each plant stands
+  // is a function of the heights and the material, not a list anyone has to
+  // keep.
   let vegetation = $derived(terrain?.vegetation ?? null);
   function editVegetation(mutate) {
     clearTimeout(timer);
@@ -414,18 +423,27 @@
     </div>
     {#if vegetation}
       <label>density <b>{vegetation.density.toFixed(2)}</b>
-        <input type="range" min="0" max="1" step="0.01" value={vegetation.density}
+        <input type="range" min="0" max="5" step="0.01" value={vegetation.density}
           oninput={(e) => editVegetation((v) => (v.density = +e.target.value))} />
       </label>
       <label>size <b>{vegetation.scale.toFixed(2)}×</b>
         <input type="range" min="0.2" max="3" step="0.02" value={vegetation.scale}
           oninput={(e) => editVegetation((v) => (v.scale = +e.target.value))} />
       </label>
+      <label>bare flats <b>{bareFlatsWord(vegetation.bare_flats)}</b>
+        <input type="range" min="0" max="1" step="0.01" value={vegetation.bare_flats}
+          oninput={(e) => editVegetation((v) => (v.bare_flats = +e.target.value))} />
+      </label>
       <p class="muted small">
         Grass, shrubs and trees, scattered on the GPU from the finished
         heights. Which species grow comes from the material preset and the
-        ground itself — nothing takes root on rock, on a slope, or under
-        water — so these two are all the document carries.
+        ground itself — nothing takes root on rock, on a slope, or under water.
+      </p>
+      <p class="muted small">
+        <em>Bare flats</em> is the other end of that: the grade below which
+        nothing grows. All the way over, it meets the slope at which steepness
+        has already taken the plants, and what is left is a band of growth on
+        the one grade that drains without sliding.
       </p>
     {:else}
       <p class="muted small">

@@ -639,6 +639,7 @@ fn vegetation_is_placed_and_drawn_without_a_readback() {
         kind: terrain(Some(Vegetation {
             density: 1.0,
             scale: 2.0,
+            bare_flats: 0.0,
         })),
     })
     .unwrap();
@@ -662,12 +663,45 @@ fn vegetation_is_placed_and_drawn_without_a_readback() {
          produced nothing, or the indirect draw drew nothing"
     );
 
+    // Leaving the flats bare has to take plants away and leave the rest — the
+    // slope band the scatter keeps is real ground, so the frame must land
+    // strictly between "all of it" and "none of it".
+    let greener_than_bare = |frame: &[u8]| {
+        bare.chunks_exact(4)
+            .zip(frame.chunks_exact(4))
+            .filter(|(a, b)| {
+                let d = |p: &[u8]| p[1] as i32 * 2 - p[0] as i32 - p[2] as i32;
+                d(b) - d(a) > 10
+            })
+            .count()
+    };
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: terrain(Some(Vegetation {
+            density: 1.0,
+            scale: 2.0,
+            bare_flats: 1.0,
+        })),
+    })
+    .unwrap();
+    let on_slopes = greener_than_bare(&render(&mut renderer, &doc));
+    assert!(
+        on_slopes < greener * 3 / 4,
+        "bare_flats at full took away nothing ({on_slopes} against {greener})"
+    );
+    assert!(
+        on_slopes > 0,
+        "bare_flats at full cleared the whole map — it is a floor on slope, \
+         not an off switch"
+    );
+
     // Density zero is off, exactly — not "nearly none".
     doc.dispatch(Command::SetKind {
         id,
         kind: terrain(Some(Vegetation {
             density: 0.0,
             scale: 1.0,
+            bare_flats: 0.0,
         })),
     })
     .unwrap();

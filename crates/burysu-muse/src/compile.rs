@@ -399,7 +399,12 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
             None => return Err("No terrain to bed yet.".into()),
         },
 
-        Action::Plants { off, density, size } => match terrain_kind(scene) {
+        Action::Plants {
+            off,
+            density,
+            size,
+            bare_flats,
+        } => match terrain_kind(scene) {
             Some((id, mut kind)) => {
                 if let ObjectKind::Terrain { vegetation, .. } = &mut kind {
                     if *off {
@@ -411,6 +416,9 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
                         }
                         if let Some(sc) = size {
                             v.scale = *sc;
+                        }
+                        if let Some(b) = bare_flats {
+                            v.bare_flats = *b;
                         }
                         *vegetation = Some(v.sanitized());
                     }

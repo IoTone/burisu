@@ -123,6 +123,9 @@ fn recipe(id: &str) -> Recipe {
             vegetation: Some(Vegetation {
                 density: 1.0,
                 scale: 1.15,
+                // Pasture in the bottoms, woods up the sides — the shape of
+                // farmed hill country.
+                bare_flats: 0.30,
             }),
             thermal: 0,
             hydraulic: 0,
@@ -186,6 +189,9 @@ fn recipe(id: &str) -> Recipe {
             vegetation: Some(Vegetation {
                 density: 0.35,
                 scale: 0.9,
+                // The pan between the mesas is bare; what grows, grows on the
+                // talus.
+                bare_flats: 0.55,
             }),
             thermal: 0,
             hydraulic: 0,
@@ -234,6 +240,9 @@ fn recipe(id: &str) -> Recipe {
             vegetation: Some(Vegetation {
                 density: 0.4,
                 scale: 0.8,
+                // Forest clinging to the walls, nothing on the water-cut
+                // floors.
+                bare_flats: 0.50,
             }),
             thermal: 0,
             hydraulic: 0,
@@ -293,6 +302,8 @@ fn recipe(id: &str) -> Recipe {
             vegetation: Some(Vegetation {
                 density: 0.75,
                 scale: 1.0,
+                // Alpine meadow is a real thing, so only a little.
+                bare_flats: 0.20,
             }),
             thermal: 0,
             hydraulic: 0,

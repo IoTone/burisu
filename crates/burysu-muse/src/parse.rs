@@ -272,13 +272,14 @@ fn parse_bedding(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
 
 fn parse_plants(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
     let mut off = false;
-    let (mut density, mut size) = (None, None);
+    let (mut density, mut size, mut bare_flats) = (None, None, None);
     for (tok, at) in rest {
         let t = tok.to_ascii_lowercase();
         if let Some((k, v)) = t.split_once('=') {
             match k {
                 "density" => density = Some(num(k, v, *at)?),
                 "size" | "scale" => size = Some(num(k, v, *at)?),
+                "bare" | "bare_flats" | "flats" => bare_flats = Some(num(k, v, *at)?),
                 _ => return Err(err(*at, format!("unknown option `{k}`"))),
             }
         } else if t == "off" || t == "none" {
@@ -287,7 +288,12 @@ fn parse_plants(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
             return Err(err(*at, format!("unexpected `{tok}`")));
         }
     }
-    Ok(Action::Plants { off, density, size })
+    Ok(Action::Plants {
+        off,
+        density,
+        size,
+        bare_flats,
+    })
 }
 
 fn parse_filter(rest: &[(&str, usize)]) -> Result<Action, ParseError> {

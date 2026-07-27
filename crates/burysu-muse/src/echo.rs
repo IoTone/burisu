@@ -98,8 +98,8 @@ fn echo_kind(kind: &ObjectKind) -> Vec<String> {
             }
             match vegetation {
                 Some(v) => lines.push(format!(
-                    "plants density={:.3} size={:.3}",
-                    v.density, v.scale
+                    "plants density={:.3} size={:.3} bare={:.3}",
+                    v.density, v.scale, v.bare_flats
                 )),
                 None => lines.push("plants off".into()),
             }
@@ -238,6 +238,7 @@ mod tests {
             vegetation: Some(Vegetation {
                 density: 0.4,
                 scale: 1.6,
+                bare_flats: 0.65,
             }),
             thermal_passes: 0,
             hydraulic_passes: 0,
