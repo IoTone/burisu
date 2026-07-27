@@ -191,6 +191,23 @@ pub struct Vegetation {
     /// survives is a thin line of growth on the one grade that suits it.
     #[serde(default)]
     pub bare_flats: f32,
+    /// Where plants give up on a slope, as a multiplier on each species' own
+    /// limit. 1 is as designed; below it the treeline comes down the hillside,
+    /// above it plants climb ground they would not hold.
+    ///
+    /// A multiplier rather than one shared angle, because the species do not
+    /// agree and should not: scrub holds a bank that a conifer slides off.
+    /// This moves all three together and keeps the order between them.
+    ///
+    /// It also moves [`Self::bare_flats`], which is measured against it — so
+    /// "all the way over" still means "meets the steepness limit" after the
+    /// steepness limit has been dragged somewhere else.
+    #[serde(default = "one")]
+    pub steep_limit: f32,
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 impl Default for Vegetation {
@@ -199,6 +216,7 @@ impl Default for Vegetation {
             density: 0.85,
             scale: 1.0,
             bare_flats: 0.0,
+            steep_limit: 1.0,
         }
     }
 }
@@ -210,6 +228,7 @@ impl Vegetation {
             density: f(self.density, 0.0, 5.0),
             scale: f(self.scale, 0.2, 3.0),
             bare_flats: f(self.bare_flats, 0.0, 1.0),
+            steep_limit: f(self.steep_limit, 0.3, 1.6),
         }
     }
 }

@@ -159,7 +159,8 @@ compose:  terrain <style> [scale=..] [seed=..] · water [level=..] · sky <prese
 shape:    structure island|coast|rift|dome|crater|plain [amount=] [size=] [warp=]
           bedding [off] [amount=] [beds=] [dip=]
           filter [off] [strength=] [gully=] [concentration=] [sediment=]
-          plants [off] [density=] [size=] [bare=]   (bare: leave the flats bare)
+          plants [off] [density=] [size=] [bare=] [steep=]
+                 (bare: leave the flats bare · steep: where they give up a slope)
           erode [thermal|hydraulic] [light|medium|heavy]
 water:    level level=0.4 · level deep   (moves it; `water` adds one)
 camera:   flyby [orbit|flyover|through_valley] [duration=12s] · orbit

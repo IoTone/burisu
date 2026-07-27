@@ -111,12 +111,18 @@
     return 'even';
   }
 
-  // The slider is 0..1, but what it means is a slope, so say the slope. The
-  // kernel's knee is `bare_flats × TREE_CEILING` in 1 − normal.y, and the angle
-  // that corresponds to is what a reader can actually picture.
-  function bareFlatsWord(v) {
+  // Both plant-slope sliders are abstract numbers that mean an *angle* — the
+  // tilt of the ground away from horizontal — so they say the angle. The
+  // kernel works in 1 − normal.y, which is 1 − cos of that tilt; TREE_CEILING
+  // is the 0.275 both ends are measured against.
+  const TREE_CEILING = 0.275;
+  const degrees = (s) => Math.acos(Math.max(1 - s, -1)) * 57.3;
+  function bareFlatsWord(v, steep) {
     if (v <= 0) return 'none';
-    return `below ${(Math.acos(1 - v * 0.275) * 57.3).toFixed(0)}°`;
+    return `below ${degrees(v * TREE_CEILING * steep).toFixed(0)}°`;
+  }
+  function steepWord(v) {
+    return `above ${degrees(TREE_CEILING * v).toFixed(0)}°`;
   }
 
   // --- Plant scatter. Placement lives on the GPU, so the document carries
@@ -430,9 +436,13 @@
         <input type="range" min="0.2" max="3" step="0.02" value={vegetation.scale}
           oninput={(e) => editVegetation((v) => (v.scale = +e.target.value))} />
       </label>
-      <label>bare flats <b>{bareFlatsWord(vegetation.bare_flats)}</b>
+      <label>bare flats <b>{bareFlatsWord(vegetation.bare_flats, vegetation.steep_limit)}</b>
         <input type="range" min="0" max="1" step="0.01" value={vegetation.bare_flats}
           oninput={(e) => editVegetation((v) => (v.bare_flats = +e.target.value))} />
+      </label>
+      <label>too steep <b>{steepWord(vegetation.steep_limit)}</b>
+        <input type="range" min="0.3" max="1.6" step="0.01" value={vegetation.steep_limit}
+          oninput={(e) => editVegetation((v) => (v.steep_limit = +e.target.value))} />
       </label>
       <p class="muted small">
         Grass, shrubs and trees, scattered on the GPU from the finished
@@ -440,10 +450,12 @@
         ground itself — nothing takes root on rock, on a slope, or under water.
       </p>
       <p class="muted small">
-        <em>Bare flats</em> is the other end of that: the grade below which
-        nothing grows. All the way over, it meets the slope at which steepness
-        has already taken the plants, and what is left is a band of growth on
-        the one grade that drains without sliding.
+        The two slope controls are the ends of one window, both measured as the
+        ground's tilt away from horizontal. <em>Too steep</em> moves every
+        species' own limit together, so scrub still holds a bank a conifer
+        slides off. <em>Bare flats</em> is measured against it, so all the way
+        over the two meet and what is left is a band of growth on the one grade
+        that drains without sliding.
       </p>
     {:else}
       <p class="muted small">

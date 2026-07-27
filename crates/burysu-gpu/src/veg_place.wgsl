@@ -63,7 +63,8 @@ struct VegParams {
     water_level: f32,
     // How much flat ground is left bare, 0..1.
     bare_flats: f32,
-    _pad3: f32,
+    // Multiplier on every species' own steepness limit. 1 = as designed.
+    steep_limit: f32,
     _pad4: f32,
     // How much of each species this palette grows: grass, shrub, tree.
     mix: vec4<f32>,
@@ -146,6 +147,13 @@ const TREE_CEILING: f32 = 0.275;
 // the bare zone becomes a visible contour line drawn across the hillside.
 const BARE_SOFT: f32 = 0.05;
 
+// The steepness limit, sanitized. Every upper slope cutoff below is written as
+// its designed value times this, so the species keep their order — scrub holds
+// a bank a conifer slides off, at any setting of the slider.
+fn steep() -> f32 {
+    return clamp(V.steep_limit, 0.3, 1.6);
+}
+
 // How much the flat-ground control leaves standing here.
 //
 // Written so that 0 is *exactly* 1.0 rather than nearly — the slider's left
@@ -154,7 +162,12 @@ const BARE_SOFT: f32 = 0.05;
 // parameter untrustworthy.
 fn flats_kept(slope: f32) -> f32 {
     let b = clamp(V.bare_flats, 0.0, 1.0);
-    let knee = b * TREE_CEILING;
+    // Against the *moved* ceiling, not the designed one: the far end of this
+    // slider means "meets the steepness limit", and the steepness limit is now
+    // something the user can drag. Measuring against a constant would make the
+    // two sliders cross — a band of growth below the flats knee and above the
+    // steep one, which is nothing at all.
+    let knee = b * TREE_CEILING * steep();
     let open = smoothstep(knee - BARE_SOFT, knee + BARE_SOFT, slope);
     return 1.0 - b * (1.0 - open);
 }
@@ -171,7 +184,8 @@ fn suitability(s: u32, alt: f32, slope: f32, cover: f32) -> f32 {
         // Shrub reaches out past the meadow onto ground the paint has only
         // partly covered — hence the root, which lifts small values — but
         // gives up on a real slope.
-        return sqrt(max(cover, 0.0)) * (1.0 - smoothstep(0.34, 0.55, slope));
+        let l = steep();
+        return sqrt(max(cover, 0.0)) * (1.0 - smoothstep(0.34 * l, 0.55 * l, slope));
     }
     // Tree wants a *slope*, and this is the one that surprises people: forest
     // is thinnest on the flattest ground and thickest on the gentle hillside
@@ -180,7 +194,8 @@ fn suitability(s: u32, alt: f32, slope: f32, cover: f32) -> f32 {
     // its soil, and is too much trouble to clear. So the tree band peaks off
     // the level and falls away again before the ground turns to rock. The
     // upper cutoff here is what `TREE_CEILING` names.
-    let grade = smoothstep(0.035, 0.115, slope) * (1.0 - smoothstep(0.19, 0.36, slope));
+    let l = steep();
+    let grade = smoothstep(0.035, 0.115, slope) * (1.0 - smoothstep(0.19 * l, 0.36 * l, slope));
     return cover * smoothstep(0.02, 0.10, alt) * grade;
 }
 

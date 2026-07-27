@@ -175,6 +175,7 @@ pub fn interpret(text: &str) -> Interpretation {
             density: None,
             size: None,
             bare_flats: None,
+            steep_limit: None,
         });
         matched.push("bare".into());
     } else if has_any(&[
@@ -212,11 +213,19 @@ pub fn interpret(text: &str) -> Interpretation {
         } else {
             None
         };
+        // "clinging", "on the cliffs" — plants that hold ground they should
+        // not. The steepness limit is the only control that can say it.
+        let steep_limit = if has_any(&["clinging", "cliffs", "crags", "windswept"]) {
+            Some(1.4)
+        } else {
+            None
+        };
         actions.push(Action::Plants {
             off: false,
             density,
             size: None,
             bare_flats,
+            steep_limit,
         });
         matched.push("plants".into());
     }

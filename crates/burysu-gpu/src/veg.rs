@@ -71,7 +71,7 @@ struct VegParams {
     map_size: f32,
     water_level: f32,
     bare_flats: f32,
-    _pad3: f32,
+    steep_limit: f32,
     _pad4: f32,
     mix: [f32; 4],
     /// The material's own layer windows, `[alt0, alt1, slope0, slope1]` each.
@@ -121,6 +121,8 @@ pub struct PlacementKey {
     pub water_level: f32,
     /// How much of the flat ground is left bare, 0..1.
     pub bare_flats: f32,
+    /// Multiplier on every species' own steepness limit.
+    pub steep_limit: f32,
     pub mix: [f32; 3],
     /// The material's layer windows — changing the palette moves where the
     /// ground cover is, so it has to move the plants.
@@ -423,7 +425,7 @@ impl Vegetation {
                 map_size: map_size as f32,
                 water_level: key.water_level,
                 bare_flats: key.bare_flats,
-                _pad3: 0.0,
+                steep_limit: key.steep_limit,
                 _pad4: 0.0,
                 mix: [key.mix[0], key.mix[1], key.mix[2], 0.0],
                 windows: key.windows,

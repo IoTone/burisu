@@ -404,6 +404,7 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
             density,
             size,
             bare_flats,
+            steep_limit,
         } => match terrain_kind(scene) {
             Some((id, mut kind)) => {
                 if let ObjectKind::Terrain { vegetation, .. } = &mut kind {
@@ -419,6 +420,9 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
                         }
                         if let Some(b) = bare_flats {
                             v.bare_flats = *b;
+                        }
+                        if let Some(s) = steep_limit {
+                            v.steep_limit = *s;
                         }
                         *vegetation = Some(v.sanitized());
                     }

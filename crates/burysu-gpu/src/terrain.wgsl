@@ -87,6 +87,18 @@ const BEACH_BELOW: f32 = 0.070;
 // Where the ground is still wet. Narrow — this is the strand, not the beach.
 const WET_ABOVE: f32 = 0.014;
 const WET_BELOW: f32 = 0.010;
+// What the water takes out of the light on its way *down* to the bed. Same
+// coefficients as `water.wgsl`, per channel and in world units, because it is
+// the same water.
+//
+// The upward path is already paid: the water surface blends itself over the
+// bed by depth, and that blend *is* the return trip. This is the other half,
+// and without it submerged ground is lit as though the sea were not there —
+// full sun, full sky ambient, and a specular highlight on the sea floor. The
+// symptom is a bed that looks like a lit beach behind tinted glass instead of
+// ground fading into the water, which is exactly what "it looks shallow"
+// means.
+const UNDERWATER: vec3<f32> = vec3<f32>(92.0, 50.0, 33.0);
 /// How much sky reaches unlit ground. Higher than the old flat 0.25 because
 /// this one is the sky's own colour rather than a slice of the sun's, so it
 /// has somewhere to go besides "grey".
@@ -405,8 +417,19 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // rather than deposited.
     //
     var wet = 0.0;
+    // Wet ground that is still above the water — the strand. The sheen belongs
+    // to a film of water on sand catching the sun; below the surface the same
+    // term is a specular highlight on the sea floor, which is not a thing that
+    // happens and reads as the seabed being lit from underneath.
+    var strand = 0.0;
+    // How much water stands over this fragment, in world units.
+    var under = 0.0;
     if (water_level >= 0.0) {
         let above = in.height - water_level;
+        // Normalized height → world distance. The height scale rides in the
+        // env texture because the fragment stage cannot read the vertex
+        // uniform block.
+        under = max(-above, 0.0) * textureLoad(env, vec2<i32>(6, 0), 0).a;
         // Gentle ground only. This is the whole of what separates a beach from
         // a cliff foot, and it is a slope test, not a height test.
         let gentle = 1.0 - smoothstep(0.14, 0.34, slope);
@@ -435,6 +458,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // also smoother, hence the sheen added below.
         wet = clamp((1.0 - smoothstep(-WET_BELOW, WET_ABOVE, above)) * gentle, 0.0, 1.0);
         albedo = albedo * mix(1.0, 0.55, wet);
+        strand = wet * smoothstep(-WET_BELOW, 0.0, above);
     }
 
     // Ambient comes from the *sky*, not from a fraction of the sun.
@@ -458,10 +482,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         * (sky_ambient * ao + sun_color * sun.w * ndl * shadow_factor(in.shadow));
     // The other half of wetness: a smooth surface, so a specular highlight
     // where the sun bounces off the strand.
-    if (wet > 0.0) {
+    if (strand > 0.0) {
         let half_v = normalize(normalize(sun.xyz) + normalize(in.view));
         let sheen = pow(max(dot(normal, half_v), 1e-8), 90.0);
-        lit += sun_color * sun.w * sheen * wet * 0.5;
+        lit += sun_color * sun.w * sheen * strand * 0.5;
+    }
+    // Everything reaching submerged ground came down through the water first.
+    // One exponential, per channel, so the bed reddens out first and then
+    // fades to the water's own colour with depth rather than staying a lit
+    // surface until the surface blend happens to cover it.
+    if (under > 0.0) {
+        lit = lit * exp(-under * UNDERWATER);
     }
     // Distance fog: fragment builtin w is 1/clip_w → view depth = 1/w.
     let dist = 1.0 / in.pos.w;

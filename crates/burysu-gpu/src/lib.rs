@@ -1121,6 +1121,7 @@ impl Renderer {
                             scale: v.scale,
                             water_level: water,
                             bare_flats: v.bare_flats,
+                            steep_limit: v.steep_limit,
                             mix: veg::mix_for(material),
                             windows: veg::windows_for(material),
                         },
@@ -1708,11 +1709,17 @@ impl Renderer {
             // against the heightmap, and the heightmap outlives a hidden or
             // deleted terrain — so without this the sea keeps a mountain-shaped
             // hole in it long after the mountain is gone.
+            // a: the terrain's height scale, so the fragment stage can turn a
+            // normalized height difference into a world distance — which is
+            // what it needs to know how much water stands over a submerged
+            // fragment. It is in the vertex uniform too, but that block is not
+            // visible to the fragment stage and making it so would break the
+            // one-uniform-block rule the V3D findings are built on.
             [
                 self.sediment,
                 self.water_level,
                 if self.terrain_visible { 1.0 } else { 0.0 },
-                0.0,
+                self.terrain_height_scale,
             ],
             // Whether the fragment stages must gamma-encode — see
             // `shader_must_encode`. Uniform across every draw in the frame.

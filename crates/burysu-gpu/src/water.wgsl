@@ -20,7 +20,16 @@ const EXTENT: f32 = 2.0;
 
 // How fast light is lost with depth. At the default height scale a valley is
 // a few hundredths of a world unit deep, so this is large.
-const ABSORPTION: f32 = 26.0;
+//
+// Per channel, and steeply so, because that is the whole of what makes water
+// read as *deep*. A single coefficient fades one colour into another and the
+// eye reads it as a tinted sheet; real water takes red out within a metre or
+// two, green over several, and blue over tens, which is why the sea goes
+// green-then-blue-then-black rather than simply darker. Splitting the term is
+// what stops a bay from looking like a puddle: the same bed under the same
+// water darkens three times as fast in red as in blue, and the gradient does
+// the depth cue by itself.
+const ABSORPTION: vec3<f32> = vec3<f32>(92.0, 50.0, 33.0);
 // Bed visible through the shallows; deep water is nearly all reflection.
 const SHALLOW: vec3<f32> = vec3<f32>(0.09, 0.33, 0.31);
 const DEEP: vec3<f32> = vec3<f32>(0.004, 0.028, 0.062);
@@ -29,12 +38,31 @@ const FOAM: vec3<f32> = vec3<f32>(0.82, 0.88, 0.90);
 // alone is the wrong measure: a wide flooded flat is a lagoon, and reading it
 // as surf turns the whole basin white.
 //
-// Thin. Surf is a *line*, and at this map's scale it is a line a few metres
-// wide against a landscape kilometres across; anything broader stops reading as
-// breaking water and starts reading as a white border drawn around the island.
-const SURF: f32 = 0.0075;
+// Thin, and then thinner. Surf is a *line*, and at this map's scale it is a
+// line a few metres wide against a landscape kilometres across; anything
+// broader stops reading as breaking water and starts reading as a white border
+// drawn around the island. The band that survives is close to a pixel at
+// normal viewing distance, which is right — from a kilometre up, breaking
+// water is a thread.
+const SURF: f32 = 0.0022;
 // Ripple slope. Water is nearly flat; the reflection does the work.
 const RIPPLE: f32 = 0.0022;
+// The depth at which the bottom stops existing, in world units.
+//
+// One mask for everything that comes from below the surface — how much bed
+// shows through, and whether the sun reaching the water is shadowed — and it
+// reaches zero well *inside* the shallows, before the water visibly lightens
+// toward the shore. Past this depth the sea is surface and nothing else: sky,
+// glint, and the water's own colour.
+//
+// This is what removes the rectangle. The shadow map's casters include the
+// seabed, which runs to the map's square edge, so at a low sun the "shadow"
+// on the open sea was the shape of the terrain slab — a hard-edged
+// parallelogram of darker water with no object in the scene that could have
+// cast it. Fading the shadow out with the bottom that produced it is both the
+// cheaper fix and the more honest one: below this depth the renderer has
+// nothing true to say about what is down there, so it says nothing.
+const SEEN: f32 = 0.030;
 // How fast the sea deepens past the edge of the map. The plane runs out to
 // the horizon and the heightmap does not, so beyond the terrain's footprint
 // there is no bed to be shallow over.
@@ -126,8 +154,24 @@ fn bed_at(p: vec2<f32>, hm: vec4<f32>, height_scale: f32) -> Bed {
     // discarded for a ring around the whole map — an island with a halo of
     // sky at its shoreline. Beginning the descent before the edge means the
     // bed is already below the surface by the time the clamp takes over.
-    let edge = max(abs(p.x), abs(p.y)) / (EXTENT * 0.5);
-    let beyond = max(edge - OFFSHORE_START, 0.0);
+    // Two things wrong with the obvious `max(|x|,|z|)` and a hard corner at
+    // the start of the ramp, and both of them draw a square on the sea:
+    //
+    // The max-norm's contours *are* squares, so the depth changes along four
+    // straight lines. Leaning it toward the Euclidean norm rounds them — the
+    // two agree exactly on the axes, so the ramp still begins at the same
+    // distance off each edge, and they differ most on the diagonals, so the
+    // corners simply deepen sooner. Same argument as the island's border.
+    //
+    // And `max(x - start, 0)` has a crease: the depth is flat, then linear,
+    // with a discontinuous derivative at the join. Under a slow absorption
+    // that was a soft gradient nobody noticed. Under a fast one it is a visible
+    // line. Squaring the ramp against a smoothstep makes the descent start
+    // from nothing.
+    let q = abs(p) / (EXTENT * 0.5);
+    let edge = mix(max(q.x, q.y), length(q), 0.5);
+    let ramp = smoothstep(OFFSHORE_START, 1.0, edge);
+    let beyond = ramp * max(edge - OFFSHORE_START, 0.0);
 
     // Texel-space gradient → world, via the world size of one texel.
     let per_texel = (size - 1.0) / EXTENT;
@@ -218,6 +262,15 @@ fn fs_shadow(in: ShadowVsOut) -> @location(0) vec4<f32> {
 }
 
 // 2×2 PCF over the r32float sun-depth map; 1 = fully lit.
+//
+// The sea is the one surface that runs off the end of the shadow map. The
+// terrain is inside it by construction, but the water plane goes to the
+// horizon, and the island's shadow at a low sun is far longer than the map is
+// wide — so the shadow stopped dead at the map's border and drew a straight
+// diagonal cut across the sea, which reads as a rectangle around the terrain
+// and is the sort of thing that cannot be unseen. Off the edge there is no
+// information either way, so the honest answer is to let the shadow lose
+// confidence as it approaches the border rather than to assert lit.
 fn shadow_factor(sc: vec3<f32>) -> f32 {
     if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z > 1.0) {
         return 1.0;
@@ -232,7 +285,9 @@ fn shadow_factor(sc: vec3<f32>) -> f32 {
             sum += select(1.0, 0.0, stored < sc.z - 0.0025);
         }
     }
-    return sum / 4.0;
+    // Distance to the nearest border of the map, in shadow-map units.
+    let border = min(min(sc.x, 1.0 - sc.x), min(sc.y, 1.0 - sc.y));
+    return mix(1.0, sum / 4.0, smoothstep(0.0, 0.10, border));
 }
 
 // See terrain.wgsl — the shader owns gamma, because compatibility mode will
@@ -279,7 +334,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // leaves exactly that band ringing with moiré. Dividing by how far from
     // edge-on we are is the cheap stand-in for the derivative we are not
     // allowed to take here (a `discard` above makes control flow non-uniform).
-    let footprint = length(to_eye) / max(abs(view.y), 0.015);
+    //
+    // The square root is the part that took a bug to find. A pixel's footprint
+    // on a grazing plane is *anisotropic*: long along the view direction,
+    // ordinary across it. Dividing by `view.y` uses the long axis for both, so
+    // water seen edge-on — a basin behind a ridge, a bay past a headland —
+    // filtered every ripple away, the normal collapsed to exactly vertical,
+    // and the surface became a perfect mirror returning one flat sliver of
+    // horizon sky. It reads as a white hole with nothing behind it, and it is
+    // the reason that patch looked like a gap in the world rather than water.
+    // The geometric mean of the two axes is `across / sqrt(view.y)`, which is
+    // both the right answer and a much gentler one.
+    let footprint = length(to_eye) / max(sqrt(abs(view.y)), 0.05);
     var n = ripple_normal(in.world.xz, t, footprint);
     // Seen from below, the surface faces the other way — and what it shows is
     // not the sky but the water above it. Without this the underside is a flat
@@ -289,12 +355,21 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (submerged) {
         n = vec3<f32>(-n.x, -n.y, -n.z);
     }
-    let lit = shadow_factor(in.shadow);
+    // How much of the bottom is still in play here. Everything below the
+    // surface is gated on this — see SEEN.
+    let seen = 1.0 - smoothstep(0.0, SEEN, depth);
+    // A shadow is information about the bottom, so it fades with the bottom.
+    let lit = mix(1.0, shadow_factor(in.shadow), seen);
 
     // What comes up through the water: the bed, dimmed by how much of it
     // there is to look through.
-    let absorbed = 1.0 - exp(-depth * ABSORPTION);
+    let absorbed = vec3<f32>(1.0) - exp(-depth * ABSORPTION);
     let body = mix(SHALLOW, DEEP, absorbed) * sun_color * sun.w * (0.30 + 0.70 * lit);
+    // One scalar for everything that needs "how much water is there" rather
+    // than "what colour is it". Green: it sits between the two extremes, so
+    // neither the red channel's very short reach nor blue's very long one
+    // stands in for the whole.
+    let opacity = absorbed.g;
 
     // What comes off it. Schlick against a water-ish F0; at a grazing angle
     // this is nearly all of the surface, which is why a lake is a mirror from
@@ -324,7 +399,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // it is thin, because a thin line of constant width reads as drawn.
     let wash = SURF * (1.0 + 0.85 * sin(dot(in.world.xz, vec2<f32>(41.0, 33.0)) + t * 1.7));
     let foam = 1.0 - smoothstep(0.0, max(wash, 1e-5), run);
-    surface = mix(surface, FOAM * sun_color * sun.w * (0.35 + 0.65 * lit), foam * 0.75);
+    surface = mix(surface, FOAM * sun_color * sun.w * (0.35 + 0.65 * lit), foam * 0.60);
 
     // Selection. This shader never uses the tint as a colour, so the usual
     // push-toward-white would be invisible on water; the renderer raises the
@@ -334,7 +409,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     surface = mix(surface, vec3<f32>(0.82, 0.92, 1.0), selected * 0.24);
 
     // Shallow water lets the bed through; deep water and foam do not.
-    let alpha = clamp(mix(0.42, 0.94, absorbed) + foam * 0.5, 0.0, 1.0);
+    //
+    // The far end has to reach 1 — *exactly* 1, and before the shore lightens.
+    // Six percent short sounds like nothing, but the body of deep water is
+    // nearly black and the bed under it is a lit sandy surface, so six percent
+    // of the second over the first is clearly visible: the seabed's ridges
+    // showed through water that had already absorbed everything, and the sea
+    // read as a varnish over the terrain rather than as depth. So the ceiling
+    // is not a number the absorption happens to approach, it is the same
+    // `seen` mask the shadow uses, which reaches zero by construction.
+    let alpha = clamp(mix(1.0, mix(0.38, 0.94, opacity), seen) + foam * 0.5, 0.0, 1.0);
 
     let dist = 1.0 / in.pos.w;
     let f = 1.0 - exp(-pow(max(dist * fog.a * 0.55, 1e-8), 2.0));

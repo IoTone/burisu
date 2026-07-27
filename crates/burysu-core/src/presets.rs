@@ -126,6 +126,7 @@ fn recipe(id: &str) -> Recipe {
                 // Pasture in the bottoms, woods up the sides — the shape of
                 // farmed hill country.
                 bare_flats: 0.30,
+                ..Vegetation::default()
             }),
             thermal: 0,
             hydraulic: 0,
@@ -192,6 +193,7 @@ fn recipe(id: &str) -> Recipe {
                 // The pan between the mesas is bare; what grows, grows on the
                 // talus.
                 bare_flats: 0.55,
+                ..Vegetation::default()
             }),
             thermal: 0,
             hydraulic: 0,
@@ -243,6 +245,7 @@ fn recipe(id: &str) -> Recipe {
                 // Forest clinging to the walls, nothing on the water-cut
                 // floors.
                 bare_flats: 0.50,
+                ..Vegetation::default()
             }),
             thermal: 0,
             hydraulic: 0,
@@ -304,6 +307,7 @@ fn recipe(id: &str) -> Recipe {
                 scale: 1.0,
                 // Alpine meadow is a real thing, so only a little.
                 bare_flats: 0.20,
+                ..Vegetation::default()
             }),
             thermal: 0,
             hydraulic: 0,

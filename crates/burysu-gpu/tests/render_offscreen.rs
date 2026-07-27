@@ -578,6 +578,57 @@ fn water_reads_its_colour_from_the_terrain_beneath_it() {
         levels > 40,
         "the water spans only {levels} blue levels — that is a flat fill"
     );
+
+    // Deep water is opaque, exactly. Flood the map so nothing stands above the
+    // surface, then move the bed: the frame must not change by one bit.
+    //
+    // This is the property that removes the rectangle. Everything that came
+    // from below — the bed showing through, and the shadow the sun cast on the
+    // *seabed*, whose caster runs to the map's square edge — had to stop
+    // contributing before the sea got deep, or the shape of the terrain slab
+    // is legible in the open ocean.
+    doc.dispatch(Command::SetKind {
+        id: water_id,
+        kind: ObjectKind::WaterPlane { level: 1.0 },
+    })
+    .unwrap();
+    let flooded = render(&mut renderer, &doc);
+    let terrain_id = doc.scene.objects[0].id;
+    doc.dispatch(Command::SetKind {
+        id: terrain_id,
+        kind: ObjectKind::Terrain {
+            source: TerrainSource::Procedural(NoiseParams {
+                seed: 12345,
+                octaves: 3,
+                ..NoiseParams::default()
+            }),
+            size: 256,
+            height_scale: 0.55,
+            material: String::new(),
+            strata: None,
+            erosion: None,
+            vegetation: None,
+            thermal_passes: 0,
+            hydraulic_passes: 0,
+        },
+    })
+    .unwrap();
+    let moved = render(&mut renderer, &doc);
+    // Not bit-exact: the peaks come within `SEEN` of the surface, and those
+    // shallows are *supposed* to follow the bed. Everything else must not.
+    let changed = flooded
+        .chunks_exact(4)
+        .zip(moved.chunks_exact(4))
+        .filter(|(a, b)| (0..3).any(|i| (a[i] as i32 - b[i] as i32).abs() > 2))
+        .count();
+    let share = changed as f32 / (320.0 * 240.0);
+    assert!(
+        share < 0.04,
+        "moving the bed under deep water changed {:.1}% of the frame — the \
+         seabed is showing through, as colour or as its own shadow, and either \
+         way the map's rectangle is legible in the open sea",
+        share * 100.0
+    );
 }
 
 /// The scatter is placed by a compute pass and drawn with one
@@ -639,7 +690,7 @@ fn vegetation_is_placed_and_drawn_without_a_readback() {
         kind: terrain(Some(Vegetation {
             density: 1.0,
             scale: 2.0,
-            bare_flats: 0.0,
+            ..Vegetation::default()
         })),
     })
     .unwrap();
@@ -681,6 +732,7 @@ fn vegetation_is_placed_and_drawn_without_a_readback() {
             density: 1.0,
             scale: 2.0,
             bare_flats: 1.0,
+            ..Vegetation::default()
         })),
     })
     .unwrap();
@@ -701,7 +753,7 @@ fn vegetation_is_placed_and_drawn_without_a_readback() {
         kind: terrain(Some(Vegetation {
             density: 0.0,
             scale: 1.0,
-            bare_flats: 0.0,
+            ..Vegetation::default()
         })),
     })
     .unwrap();
