@@ -41,7 +41,7 @@ fn cpu_reference(params: &NoiseParams, filter: &ErosionFilter, seed: u32) -> Vec
 #[test]
 fn gpu_filter_matches_cpu_reference() {
     let Some((device, queue)) = gpu_device() else {
-        eprintln!("erosion: no GPU adapter available, skipping");
+        burysu_gpu::no_adapter("erosion");
         return;
     };
     let gen = NoiseGen::new(&device, SIZE);
@@ -116,7 +116,7 @@ fn check(name: &str, kind: NoiseKind, seed: u32, what: &str, gpu: &[f32], cpu: &
 #[test]
 fn zero_strength_leaves_the_heightmap_alone() {
     let Some((device, queue)) = gpu_device() else {
-        eprintln!("erosion: no GPU adapter available, skipping");
+        burysu_gpu::no_adapter("erosion");
         return;
     };
     let gen = NoiseGen::new(&device, SIZE);

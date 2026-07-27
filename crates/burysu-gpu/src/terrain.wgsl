@@ -68,15 +68,7 @@ struct VsOut {
 // it — it measures the hillside's average tilt, in which opposing gully walls
 // cancel — and the layer windows are calibrated against real steepness.
 // Averaging the magnitudes keeps the scale and only drops the variance.
-const MACRO_STEP: i32 = 3;
-
-// Height gradient at a grid vertex, in world units per world unit.
-fn grad_at(x: i32, z: i32, hs: f32, step: f32) -> vec2<f32> {
-    return vec2<f32>(
-        (height_at(x + 1, z) - height_at(x - 1, z)) * hs / (2.0 * step),
-        (height_at(x, z + 1) - height_at(x, z - 1)) * hs / (2.0 * step),
-    );
-}
+const MACRO_STEP: f32 = 3.0;
 
 // Slope in the same [0,1] units the material windows use: 1 − normal.y.
 fn slope_of(g: vec2<f32>) -> f32 {
@@ -92,30 +84,74 @@ fn mat_row(row: i32) -> mat4x4<f32> {
     );
 }
 
-// x/z are in grid-vertex coordinates; the heightmap may be higher-res.
-fn height_at(x: i32, z: i32) -> f32 {
-    let n = i32(params.v.x);
-    let hm = i32(norm.v.z);
-    let cx = clamp(x, 0, n - 1) * (hm - 1) / (n - 1);
-    let cz = clamp(z, 0, n - 1) * (hm - 1) / (n - 1);
-    let raw = textureLoad(heightmap, vec2<i32>(cx, cz), 0).r;
-    return (raw - norm.v.x) / max(norm.v.y - norm.v.x, 1e-6);
+// The grid and the heightmap are independent resolutions, so a grid vertex
+// lands *between* heightmap texels. This maps one to the other in floating
+// point; the integer form it replaces (`x * (hm - 1) / (n - 1)`, truncating)
+// was wrong in both directions. On a map coarser than the grid, consecutive
+// vertices truncated to the same texel, so a one-step difference across them
+// was exactly zero — at 64² against the 256 grid that was most of the terrain,
+// rendered as facets with no slope at all, which the material then painted as
+// the flattest layer regardless of the landform. On a finer map the stride
+// alternated (2, 2, 3 texels at 512²) while the divisor stayed constant, a
+// periodic error in the gradient with the map's own beat frequency.
+fn hm_coord(gx: f32, gz: f32) -> vec2<f32> {
+    let n = params.v.x;
+    let hm = norm.v.z;
+    let s = max(hm - 1.0, 1.0) / max(n - 1.0, 1.0);
+    return vec2<f32>(clamp(gx, 0.0, n - 1.0), clamp(gz, 0.0, n - 1.0)) * s;
+}
+
+// A height and the gradient of the same interpolated surface, from one 2×2
+// fetch. Deriving the gradient analytically instead of re-sampling neighbours
+// costs nothing — the four texels are already in hand — and it is the exact
+// slope of the surface being drawn rather than a difference across it.
+struct Surface {
+    height: f32,
+    // d(normalized height) / d(heightmap texel). `world_grad` scales it.
+    grad: vec2<f32>,
+};
+
+fn surface_at(gx: f32, gz: f32) -> Surface {
+    let p = hm_coord(gx, gz);
+    let base = floor(p);
+    let f = p - base;
+    let last = i32(norm.v.z) - 1;
+    let i0 = clamp(vec2<i32>(base), vec2<i32>(0), vec2<i32>(last));
+    let i1 = clamp(i0 + vec2<i32>(1), vec2<i32>(0), vec2<i32>(last));
+    let h00 = textureLoad(heightmap, vec2<i32>(i0.x, i0.y), 0).r;
+    let h10 = textureLoad(heightmap, vec2<i32>(i1.x, i0.y), 0).r;
+    let h01 = textureLoad(heightmap, vec2<i32>(i0.x, i1.y), 0).r;
+    let h11 = textureLoad(heightmap, vec2<i32>(i1.x, i1.y), 0).r;
+    let inv = 1.0 / max(norm.v.y - norm.v.x, 1e-6);
+
+    var out: Surface;
+    out.height = (mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y) - norm.v.x) * inv;
+    out.grad = vec2<f32>(
+        mix(h10 - h00, h11 - h01, f.y) * inv,
+        mix(h01 - h00, h11 - h10, f.x) * inv,
+    );
+    return out;
+}
+
+// Texel-space gradient → world units per world unit. One heightmap texel spans
+// `extent / (hm - 1)` of the world, whatever the grid does.
+fn world_grad(g: vec2<f32>, hs: f32) -> vec2<f32> {
+    return g * hs * max(norm.v.z - 1.0, 1.0) / params.v.y;
 }
 
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
     let n = u32(params.v.x);
-    let x = i32(vi % n);
-    let z = i32(vi / n);
+    let x = f32(vi % n);
+    let z = f32(vi / n);
     let extent = params.v.y;
     let hs = params.v.z;
 
-    let h = height_at(x, z);
-    let fx = (f32(x) / f32(n - 1u) - 0.5) * extent;
-    let fz = (f32(z) / f32(n - 1u) - 0.5) * extent;
-
-    let step = extent / f32(n - 1u);
-    let g = grad_at(x, z, hs, step);
+    let s = surface_at(x, z);
+    let h = s.height;
+    let g = world_grad(s.grad, hs);
+    let fx = (x / f32(n - 1u) - 0.5) * extent;
+    let fz = (z / f32(n - 1u) - 0.5) * extent;
 
     var out: VsOut;
     let world = vec4<f32>(fx, h * hs, fz, 1.0);
@@ -127,18 +163,16 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
 
     let m = MACRO_STEP;
     out.macro_slope = (slope_of(g)
-        + slope_of(grad_at(x + m, z, hs, step))
-        + slope_of(grad_at(x - m, z, hs, step))
-        + slope_of(grad_at(x, z + m, hs, step))
-        + slope_of(grad_at(x, z - m, hs, step))) * 0.2;
+        + slope_of(world_grad(surface_at(x + m, z).grad, hs))
+        + slope_of(world_grad(surface_at(x - m, z).grad, hs))
+        + slope_of(world_grad(surface_at(x, z + m).grad, hs))
+        + slope_of(world_grad(surface_at(x, z - m).grad, hs))) * 0.2;
 
-    // Same grid-vertex → heightmap-texel mapping as `height_at`.
-    let hm = i32(norm.v.z);
-    let gn = i32(n);
-    out.ridge = textureLoad(ridge_map, vec2<i32>(
-        clamp(x, 0, gn - 1) * (hm - 1) / (gn - 1),
-        clamp(z, 0, gn - 1) * (hm - 1) / (gn - 1),
-    ), 0).r;
+    // Nearest texel of the same continuous mapping. The ridge map is a mask,
+    // not a surface — one load, and the rasterizer does the interpolating.
+    let last = i32(norm.v.z) - 1;
+    let rp = clamp(vec2<i32>(round(hm_coord(x, z))), vec2<i32>(0), vec2<i32>(last));
+    out.ridge = textureLoad(ridge_map, rp, 0).r;
     return out;
 }
 
@@ -150,12 +184,12 @@ struct ShadowVsOut {
 @vertex
 fn vs_shadow(@builtin(vertex_index) vi: u32) -> ShadowVsOut {
     let n = u32(params.v.x);
-    let x = i32(vi % n);
-    let z = i32(vi / n);
+    let x = f32(vi % n);
+    let z = f32(vi / n);
     let extent = params.v.y;
-    let h = height_at(x, z);
-    let fx = (f32(x) / f32(n - 1u) - 0.5) * extent;
-    let fz = (f32(z) / f32(n - 1u) - 0.5) * extent;
+    let h = surface_at(x, z).height;
+    let fx = (x / f32(n - 1u) - 0.5) * extent;
+    let fz = (z / f32(n - 1u) - 0.5) * extent;
     var out: ShadowVsOut;
     out.pos = mat_row(1) * vec4<f32>(fx, h * params.v.z, fz, 1.0);
     return out;
@@ -261,7 +295,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let lit = albedo * sun_color * sun.w * (ambient + (1.0 - ambient) * ndl * shadow_factor(in.shadow));
     // Distance fog: fragment builtin w is 1/clip_w → view depth = 1/w.
     let dist = 1.0 / in.pos.w;
-    let f = 1.0 - exp(-pow(dist * fog.a * 0.55, 2.0));
+    let f = 1.0 - exp(-pow(max(dist * fog.a * 0.55, 1e-8), 2.0));
     let encode = textureLoad(env, vec2<i32>(7, 0), 0).r;
     return vec4<f32>(present(mix(lit, fog.rgb, f), encode), 1.0);
 }

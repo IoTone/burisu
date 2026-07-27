@@ -8,3 +8,7 @@ node_modules
 # Stray research/scratch pages must never land in the repo root again.
 /*.html
 .claude/
+
+# Copied from crates/burysu-gpu/src/terrain.wgsl at build time so diag.html
+# bisects the shader the app actually ships. A committed copy drifts.
+app/public/terrain.wgsl

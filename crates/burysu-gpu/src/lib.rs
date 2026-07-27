@@ -180,7 +180,7 @@ impl Renderer {
                     label: Some("burysu"),
                     required_features: wgpu::Features::empty(),
                     // Conservative limits: keep the Pi-class tier viable (FSD §5).
-                    required_limits: wgpu::Limits::downlevel_defaults(),
+                    required_limits: compat_limits(),
                     memory_hints: wgpu::MemoryHints::default(),
                 },
                 None,
@@ -1693,6 +1693,44 @@ fn object_color_srgb(kind: &ObjectKind) -> [f32; 4] {
         ObjectKind::Torus => [0.52, 0.46, 0.56, 1.0],
         ObjectKind::PointLight { color, .. } => [color[0], color[1], color[2], 1.0],
         ObjectKind::Camera { .. } => [0.35, 0.62, 0.72, 1.0],
+    }
+}
+
+/// What a GPU test does when the machine has no adapter.
+///
+/// Returning quietly is right on a laptop with no working Vulkan install, and
+/// wrong in CI: a suite where every test skips still reports success, so the
+/// shaders can stop compiling — or stop matching their CPU references — and
+/// the run stays green. Setting `BURYSU_REQUIRE_GPU` turns absence into a
+/// failure, which is what `scripts/check.sh` does after it has satisfied
+/// itself that an adapter should exist.
+pub fn no_adapter(suite: &str) {
+    if std::env::var("BURYSU_REQUIRE_GPU").is_ok_and(|v| !v.is_empty() && v != "0") {
+        panic!(
+            "{suite}: BURYSU_REQUIRE_GPU is set, but no GPU adapter was available — \
+             the suite would have skipped silently"
+        );
+    }
+    eprintln!("{suite}: no GPU adapter available, skipping");
+}
+
+/// The limits we ask for, which are the ones a WebGPU **compatibility mode**
+/// adapter guarantees — not the ones a desktop adapter happens to offer.
+///
+/// `downlevel_defaults` allows 256 invocations per workgroup; the compatibility
+/// mode default is 128, and so is the maximum for a single workgroup dimension.
+/// Requesting the lower number costs nothing on a desktop and turns "this
+/// shader would not have created a pipeline on the Pi" into a failure on the
+/// machine we are developing on, which is the only place we would notice.
+///
+/// Requesting *less* than an adapter supports is always allowed, so this never
+/// narrows where the app runs.
+pub fn compat_limits() -> wgpu::Limits {
+    wgpu::Limits {
+        max_compute_invocations_per_workgroup: 128,
+        max_compute_workgroup_size_x: 128,
+        max_compute_workgroup_size_y: 128,
+        ..wgpu::Limits::downlevel_defaults()
     }
 }
 

@@ -85,7 +85,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let zenith = textureLoad(env, vec2<i32>(3, 0), 0).rgb;
     let sun_color = textureLoad(env, vec2<i32>(4, 0), 0).rgb;
 
-    var col = mix(horizon, zenith, pow(clamp(d.y, 0.0, 1.0), 0.6));
+    var col = mix(horizon, zenith, pow(max(clamp(d.y, 0.0, 1.0), 1e-8), 0.6));
     // Below the horizon, sink into haze.
     col = mix(fog.rgb, col, smoothstep(-0.06, 0.02, d.y));
 
@@ -115,7 +115,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let cos_sun = dot(d, normalize(sun.xyz));
     // Disc + tight glow + broad forward scatter.
     let disc = smoothstep(0.9994, 0.9999, cos_sun) * 3.0;
-    let glow = pow(max(cos_sun, 0.0), 180.0) * 0.5 + pow(max(cos_sun, 0.0), 8.0) * 0.08;
+    // 1e-8, not 0: pow(0, y) is indeterminate under the Finite Math Assumption.
+    let toward_sun = max(cos_sun, 1e-8);
+    let glow = pow(toward_sun, 180.0) * 0.5 + pow(toward_sun, 8.0) * 0.08;
     col += sun_color * sun.w * (disc + glow);
 
     let encode = textureLoad(env, vec2<i32>(7, 0), 0).r;

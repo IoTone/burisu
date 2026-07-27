@@ -193,8 +193,13 @@ either already bitten us or is the same shape as something that has.
    `a + b & c` cannot parse at all. naga accepts some of these; Dawn does not
    (bug B5).
 7. **Compute workgroups are 8×8 (64 invocations).** Compatibility mode's
-   *default* limit is 128, not 256. Our 16×16 kernels work on the Pi only
-   because its adapter happens to report more than the floor.
+   *default* limit is 128, not 256, and so is the per-dimension maximum. Every
+   kernel is 8×8 or smaller, and the reduction that genuinely wants a wide
+   workgroup uses 128. We used to ship 16×16 (256) and a 256-wide reduction,
+   which worked on the Pi only because its adapter reported above the floor —
+   an accident, not a guarantee. `burysu_gpu::compat_limits()` now *requests*
+   the compatibility floor, so a kernel that outgrows it fails to create its
+   pipeline on the desktop, where someone will see it.
 8. **No `var<storage>` reachable from a `@vertex` entry point.**
    `maxStorageBuffersInVertexStage` is **0** in compatibility mode, and the
    effective limit is the *minimum* of that and the per-stage limit — so

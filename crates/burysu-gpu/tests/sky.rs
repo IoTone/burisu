@@ -17,7 +17,7 @@ fn render_sky(preset: &str) -> Option<Vec<u8>> {
 #[test]
 fn sky_presets_differ_and_look_right() {
     let Some(day) = render_sky("clear-day") else {
-        eprintln!("sky: no GPU adapter available, skipping");
+        burysu_gpu::no_adapter("sky");
         return;
     };
     let dusk = render_sky("dusk").unwrap();

@@ -69,7 +69,9 @@ fn round_toe(t: f32, width: f32) -> f32 {
 }
 
 fn pow_inv(t: f32, power: f32) -> f32 {
-  return 1.0 - pow(1.0 - clamp(t, 0.0, 1.0), power);
+  // `max` because pow lowers to exp2(y*log2(x)) and log2(0) is -inf, which
+  // the Finite Math Assumption makes indeterminate rather than zero.
+  return 1.0 - pow(max(1.0 - clamp(t, 0.0, 1.0), 1e-8), power);
 }
 
 fn jitter2(x: i32, y: i32, seed: u32) -> vec2f {

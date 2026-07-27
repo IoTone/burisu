@@ -33,7 +33,7 @@ fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
 #[test]
 fn gpu_matches_cpu_reference() {
     let Some((device, queue)) = gpu_device() else {
-        eprintln!("gpu_noise: no GPU adapter available, skipping");
+        burysu_gpu::no_adapter("gpu_noise");
         return;
     };
     let mut gen = NoiseGen::new(&device, SIZE);
@@ -80,7 +80,7 @@ fn gpu_matches_cpu_reference() {
 #[test]
 fn gpu_erosion_matches_cpu_reference() {
     let Some((device, queue)) = gpu_device() else {
-        eprintln!("gpu_noise: no GPU adapter available, skipping");
+        burysu_gpu::no_adapter("gpu_noise");
         return;
     };
     let gen = NoiseGen::new(&device, 128);
@@ -109,7 +109,7 @@ fn gpu_erosion_matches_cpu_reference() {
 #[test]
 fn gpu_brush_raises_center() {
     let Some((device, queue)) = gpu_device() else {
-        eprintln!("gpu_noise: no GPU adapter available, skipping");
+        burysu_gpu::no_adapter("gpu_noise");
         return;
     };
     let gen = NoiseGen::new(&device, 128);
@@ -138,7 +138,7 @@ fn gpu_brush_raises_center() {
 #[test]
 fn gpu_minmax_reduction_matches_cpu() {
     let Some((device, queue)) = gpu_device() else {
-        eprintln!("gpu_noise: no GPU adapter available, skipping");
+        burysu_gpu::no_adapter("gpu_noise");
         return;
     };
     let gen = NoiseGen::new(&device, SIZE);

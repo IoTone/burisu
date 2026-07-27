@@ -11,7 +11,7 @@ fn out_of_frame_occluder_casts_visible_shadow() {
     let Some(mut renderer) =
         pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
     else {
-        eprintln!("shadow: no GPU adapter available, skipping");
+        burysu_gpu::no_adapter("shadow");
         return;
     };
     let camera = OrbitCamera::default();

@@ -5,13 +5,28 @@
 
 use burysu_gpu::{OrbitCamera, Renderer};
 
+/// One wgpu device at a time in this process.
+///
+/// Every test in this file builds its own `Renderer`, and therefore its own
+/// device. Creating several concurrently from libtest's thread pool segfaults
+/// inside the driver — intermittently, which is worse than reliably: the
+/// suite had a standing one-in-two crash that read as flaky hardware. The
+/// tests have no reason to overlap, so they don't.
+fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // Not `unwrap`: a panicking test must fail on its own assertion, not
+    // poison every test that runs after it.
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[test]
 fn offscreen_frame_contains_terrain() {
+    let _gpu = gpu_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let Some(renderer) =
         pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
     else {
-        eprintln!("render_offscreen: no GPU adapter available, skipping");
+        burysu_gpu::no_adapter("render_offscreen");
         return;
     };
     let mut renderer = renderer;
@@ -47,11 +62,12 @@ fn offscreen_frame_contains_terrain() {
 fn scene_mirror_renders_objects() {
     use burysu_core::{Command, Document, NoiseParams, ObjectKind, TerrainSource, Transform};
 
+    let _gpu = gpu_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let Some(renderer) =
         pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
     else {
-        eprintln!("render_offscreen: no GPU adapter available, skipping");
+        burysu_gpu::no_adapter("render_offscreen");
         return;
     };
     let mut renderer = renderer;
@@ -124,11 +140,12 @@ fn sediment_and_erosion_amounts_reach_the_frame() {
         Command, Document, ErosionFilter, NoiseParams, ObjectKind, TerrainSource, Transform,
     };
 
+    let _gpu = gpu_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let Some(mut renderer) =
         pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
     else {
-        eprintln!("render_offscreen: no GPU adapter available, skipping");
+        burysu_gpu::no_adapter("render_offscreen");
         return;
     };
     let camera = OrbitCamera::default();
@@ -204,11 +221,12 @@ fn zero_strength_erases_the_sediment_it_drew() {
         Command, Document, ErosionFilter, NoiseParams, ObjectKind, TerrainSource, Transform,
     };
 
+    let _gpu = gpu_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let Some(mut renderer) =
         pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
     else {
-        eprintln!("render_offscreen: no GPU adapter available, skipping");
+        burysu_gpu::no_adapter("render_offscreen");
         return;
     };
     let camera = OrbitCamera::default();
@@ -273,11 +291,12 @@ fn zero_strength_erases_the_sediment_it_drew() {
 fn hidden_terrain_does_not_move_the_water() {
     use burysu_core::{Command, Document, NoiseParams, ObjectKind, TerrainSource, Transform};
 
+    let _gpu = gpu_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let Some(mut renderer) =
         pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
     else {
-        eprintln!("render_offscreen: no GPU adapter available, skipping");
+        burysu_gpu::no_adapter("render_offscreen");
         return;
     };
     let camera = OrbitCamera::default();
@@ -371,13 +390,90 @@ fn every_presentation_path_gamma_encodes_exactly_once() {
 
     // And the offscreen path, which is what every other test in this file
     // renders through, encodes in hardware.
+    let _gpu = gpu_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let Some(renderer) =
         pollster::block_on(async { Renderer::new_offscreen(&instance, 32, 32).await.ok() })
     else {
-        eprintln!("render_offscreen: no GPU adapter available, skipping");
+        burysu_gpu::no_adapter("render_offscreen");
         return;
     };
     assert!(renderer.color_format().is_srgb());
     assert!(!burysu_gpu::shader_must_encode(renderer.color_format()));
+}
+
+/// The heightmap and the display grid are independent resolutions, and the
+/// vertex shader has to map between them. It used to do that with integer
+/// division (`x * (hm - 1) / (n - 1)`), which truncates: on a map coarser than
+/// the 256-vertex grid, neighbouring vertices landed on the *same* texel, so
+/// the one-step difference the normal and the material slope are built from
+/// came out exactly zero over most of the terrain. The landform was still
+/// displaced correctly — it just reported itself as flat, so the material
+/// painted it with the flattest layer and the lighting went matte.
+///
+/// The property that catches it: the same procedural landform sampled coarsely
+/// and finely is the same landform. Fewer texels lose detail, they do not
+/// change what the surface is made of or which way it faces.
+#[test]
+fn a_coarse_heightmap_renders_the_same_landform_as_a_fine_one() {
+    use burysu_core::{Command, Document, NoiseParams, ObjectKind, TerrainSource, Transform};
+
+    let _gpu = gpu_lock();
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let Some(mut renderer) =
+        pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
+    else {
+        burysu_gpu::no_adapter("render_offscreen");
+        return;
+    };
+    let camera = OrbitCamera::default();
+
+    let frame_at = |renderer: &mut Renderer, size: u32| {
+        let mut doc = Document::default();
+        doc.dispatch(Command::AddObject {
+            name: "terrain".into(),
+            kind: ObjectKind::Terrain {
+                source: TerrainSource::Procedural(NoiseParams::default()),
+                size,
+                height_scale: 0.55,
+                material: String::new(),
+                erosion: None,
+                thermal_passes: 0,
+                hydraulic_passes: 0,
+            },
+            transform: Transform::default(),
+        })
+        .unwrap();
+        renderer.sync_scene(&doc.scene).unwrap();
+        pollster::block_on(renderer.render_offscreen(&camera, 0.0, false)).unwrap()
+    };
+
+    let coarse = frame_at(&mut renderer, 64);
+    let fine = frame_at(&mut renderer, 256);
+
+    let mean_delta = coarse
+        .iter()
+        .zip(&fine)
+        .map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs())
+        .sum::<u32>() as f32
+        / coarse.len() as f32
+        / 255.0;
+    assert!(
+        mean_delta < 0.08,
+        "a 64² and a 256² sampling of the same landform differ by {mean_delta:.3} \
+         per channel — the coarse map is not being read as a surface"
+    );
+
+    // And the coarse frame is a landscape, not a flat wash: the material has
+    // to still be choosing between layers somewhere.
+    let spread = {
+        let mut lo = 255u8;
+        let mut hi = 0u8;
+        for px in coarse.chunks_exact(4) {
+            lo = lo.min(px[1]);
+            hi = hi.max(px[1]);
+        }
+        hi - lo
+    };
+    assert!(spread > 60, "coarse frame green spans only {spread} levels");
 }

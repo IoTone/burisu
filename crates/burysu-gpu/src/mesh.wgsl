@@ -110,7 +110,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let ambient = 0.3;
     let lit = in.tint.rgb * sun_color * sun.w * (ambient + (1.0 - ambient) * ndl * shadow_factor(in.shadow));
     let dist = 1.0 / in.pos.w;
-    let f = 1.0 - exp(-pow(dist * fog.a * 0.55, 2.0));
+    let f = 1.0 - exp(-pow(max(dist * fog.a * 0.55, 1e-8), 2.0));
     let encode = textureLoad(env, vec2<i32>(7, 0), 0).r;
     return vec4<f32>(present(mix(lit, fog.rgb, f), encode), in.tint.a);
 }

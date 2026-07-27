@@ -13,7 +13,16 @@ step "cargo clippy (-D warnings)"
 cargo clippy --workspace --all-targets --quiet -- -D warnings
 
 step "cargo test --workspace"
-# GPU tests self-skip when no adapter exists (CI installs lavapipe).
+# The GPU suites skip themselves when no adapter exists, which is right on a
+# machine without one and wrong here: a run where every GPU test skipped is
+# indistinguishable from a run where they all passed. If an adapter is present
+# now, require one for the whole suite — that way a lost adapter mid-run, or a
+# device request that starts failing, is a red test rather than a quiet skip.
+if cargo run --quiet -p burysu-gpu --example adapter_present 2>/dev/null; then
+  export BURYSU_REQUIRE_GPU=1
+else
+  echo "  (no GPU adapter — GPU suites will skip; CI installs lavapipe)"
+fi
 cargo test --workspace --quiet
 
 step "wasm build + payload budget (NFR-2)"
