@@ -1,0 +1,468 @@
+//! Starter scenes: one click, a whole landscape.
+//!
+//! The preset rail used to offer the four *generators*, which is a menu of
+//! implementation details — "ridged multifractal" is not a place. What the
+//! filter chain has since grown (bedding, erosion concentration, plants,
+//! water as a surface) makes the interesting settings interact: a canyon is
+//! bedded rock with the carving biased to the lowlands and a desert palette
+//! and no vegetation, and getting there from the generator menu means finding
+//! four panels and knowing what to do in each.
+//!
+//! So these are complete looks, and every one of them is reachable by hand
+//! afterwards — a preset is a starting point, not a mode. Each returns plain
+//! [`Command`]s against the current scene, which means it is undoable as one
+//! step like anything else and needs no special path through the document.
+
+use crate::command::Command;
+use crate::erosion::ErosionFilter;
+use crate::scene::{
+    ObjectKind, Scene, Sky, TerrainSource, Transform, Vegetation, DEFAULT_TERRAIN_HEIGHT_SCALE,
+};
+use crate::strata::Strata;
+use crate::terrain::{NoiseKind, NoiseParams};
+
+/// A starter scene, in the order the rail shows them.
+pub struct ScenePreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// One line for the tooltip — what makes this one different.
+    pub note: &'static str,
+}
+
+pub const SCENE_PRESETS: [ScenePreset; 8] = [
+    ScenePreset {
+        id: "alpine",
+        label: "Alpine",
+        note: "Ridged peaks cut from the top, snow on the summits, trees in the valleys",
+    },
+    ScenePreset {
+        id: "foothills",
+        label: "Foothills",
+        note: "Gentle relief under thick vegetation",
+    },
+    ScenePreset {
+        id: "canyon",
+        label: "Red Canyon",
+        note: "Thin beds, deep incision, red rock in flat daylight",
+    },
+    ScenePreset {
+        id: "monument",
+        label: "Monument",
+        note: "Few thick beds at sunset: tall cliffs, flat tops, long shadows",
+    },
+    ScenePreset {
+        id: "island",
+        label: "Island",
+        note: "Sea above the ridges, surf on the steep shores",
+    },
+    ScenePreset {
+        id: "fjord",
+        label: "Fjord",
+        note: "Deep water in a hard-eroded arctic landscape, overcast",
+    },
+    ScenePreset {
+        id: "ashfields",
+        label: "Ashfields",
+        note: "Volcanic rock relaxed to its angle of repose",
+    },
+    ScenePreset {
+        id: "moonscape",
+        label: "Moonscape",
+        note: "Midpoint relief, no water, no air, no plants",
+    },
+];
+
+/// Everything one preset sets. Held as data rather than as code so the table
+/// below reads as a description of eight landscapes instead of eight
+/// near-identical functions.
+struct Recipe {
+    noise: NoiseKind,
+    octaves: u32,
+    height_scale: f32,
+    material: &'static str,
+    sky: &'static str,
+    strata: Option<Strata>,
+    erosion: Option<ErosionFilter>,
+    vegetation: Option<Vegetation>,
+    thermal: u32,
+    hydraulic: u32,
+    /// Water level in normalized height units, if this scene has any.
+    water: Option<f32>,
+}
+
+fn recipe(id: &str) -> Recipe {
+    let base = ErosionFilter::default();
+    match id {
+        "foothills" => Recipe {
+            noise: NoiseKind::Fbm,
+            octaves: 4,
+            height_scale: 0.34,
+            material: "verdant",
+            sky: "clear-day",
+            strata: None,
+            erosion: Some(ErosionFilter {
+                strength: 0.45,
+                scale: 0.16,
+                ..base
+            }),
+            vegetation: Some(Vegetation {
+                density: 1.0,
+                scale: 1.15,
+            }),
+            thermal: 0,
+            hydraulic: 0,
+            water: None,
+        },
+        "canyon" => Recipe {
+            noise: NoiseKind::Fbm,
+            octaves: 4,
+            height_scale: 0.52,
+            material: "desert",
+            sky: "clear-day",
+            strata: Some(Strata {
+                amount: 0.88,
+                steps: 15.0,
+                tilt: 0.45,
+            }),
+            erosion: Some(ErosionFilter {
+                strength: 0.85,
+                altitude_bias: -0.85,
+                ..base
+            }),
+            vegetation: None,
+            thermal: 0,
+            hydraulic: 0,
+            water: None,
+        },
+        "monument" => Recipe {
+            noise: NoiseKind::Fbm,
+            octaves: 4,
+            height_scale: 0.48,
+            material: "desert",
+            sky: "dusk",
+            strata: Some(Strata {
+                amount: 0.92,
+                steps: 7.0,
+                tilt: 0.30,
+            }),
+            erosion: Some(ErosionFilter {
+                strength: 0.6,
+                altitude_bias: -0.6,
+                ..base
+            }),
+            vegetation: Some(Vegetation {
+                density: 0.35,
+                scale: 0.9,
+            }),
+            thermal: 0,
+            hydraulic: 0,
+            water: None,
+        },
+        "island" => Recipe {
+            noise: NoiseKind::Fbm,
+            octaves: 5,
+            height_scale: 0.5,
+            material: "verdant",
+            sky: "clear-day",
+            strata: None,
+            erosion: Some(base),
+            vegetation: Some(Vegetation::default()),
+            thermal: 0,
+            hydraulic: 0,
+            // Above the low ground and well below the ridges: an island, not a
+            // flooded plain.
+            water: Some(0.40),
+        },
+        "fjord" => Recipe {
+            noise: NoiseKind::Ridged,
+            octaves: 4,
+            height_scale: 0.68,
+            material: "arctic",
+            sky: "overcast",
+            strata: None,
+            erosion: Some(ErosionFilter {
+                strength: 1.0,
+                scale: 0.09,
+                altitude_bias: 0.5,
+                ..base
+            }),
+            vegetation: Some(Vegetation {
+                density: 0.4,
+                scale: 0.8,
+            }),
+            thermal: 0,
+            hydraulic: 0,
+            water: Some(0.32),
+        },
+        "ashfields" => Recipe {
+            noise: NoiseKind::Ridged,
+            octaves: 5,
+            height_scale: 0.55,
+            material: "volcanic",
+            sky: "overcast",
+            strata: None,
+            erosion: Some(ErosionFilter {
+                strength: 0.55,
+                sediment: 0.75,
+                ..base
+            }),
+            vegetation: None,
+            // Loose ash does not hold a slope; thermal relaxation is what says
+            // so, and it is the whole look of the place.
+            thermal: 45,
+            hydraulic: 0,
+            water: None,
+        },
+        "moonscape" => Recipe {
+            noise: NoiseKind::DiamondSquare,
+            octaves: 8,
+            height_scale: 0.45,
+            material: "volcanic",
+            sky: "night",
+            strata: None,
+            erosion: None,
+            vegetation: None,
+            thermal: 0,
+            hydraulic: 0,
+            water: None,
+        },
+        // "alpine" and anything unknown.
+        _ => Recipe {
+            noise: NoiseKind::Ridged,
+            octaves: 4,
+            height_scale: DEFAULT_TERRAIN_HEIGHT_SCALE,
+            material: "verdant",
+            sky: "clear-day",
+            strata: None,
+            erosion: Some(ErosionFilter {
+                altitude_bias: 0.55,
+                ..base
+            }),
+            vegetation: Some(Vegetation {
+                density: 0.75,
+                scale: 1.0,
+            }),
+            thermal: 0,
+            hydraulic: 0,
+            water: None,
+        },
+    }
+}
+
+/// Lower a preset to commands against `scene`.
+///
+/// The terrain is rebuilt rather than edited in place — a preset is a
+/// deliberate "start here", unlike a `terrain <style>` line, which preserves
+/// the weathering someone tuned. Its seed is kept, though: clicking the same
+/// preset twice should give the same landscape, and clicking a *different* one
+/// should be recognisably the same land under different conditions.
+pub fn scene_preset(id: &str, scene: &Scene) -> Vec<Command> {
+    let r = recipe(id);
+    let existing = scene.objects.iter().find_map(|o| match &o.kind {
+        ObjectKind::Terrain { source, size, .. } => Some((
+            o.id,
+            *size,
+            match source {
+                TerrainSource::Procedural(p) => p.seed,
+                TerrainSource::ImportedPng { .. } => 0,
+            },
+        )),
+        _ => None,
+    });
+    let (id_of, size, seed) = match existing {
+        Some((i, s, seed)) => (Some(i), s, seed),
+        None => (None, 256, 0),
+    };
+
+    let kind = ObjectKind::Terrain {
+        source: TerrainSource::Procedural(NoiseParams {
+            kind: r.noise,
+            seed,
+            octaves: r.octaves,
+            ..NoiseParams::default()
+        }),
+        size,
+        height_scale: r.height_scale,
+        material: r.material.into(),
+        strata: r.strata,
+        erosion: r.erosion,
+        vegetation: r.vegetation,
+        thermal_passes: r.thermal,
+        hydraulic_passes: r.hydraulic,
+    };
+
+    let mut out = Vec::new();
+    match id_of {
+        Some(id) => out.push(Command::SetKind { id, kind }),
+        None => out.push(Command::AddObject {
+            name: "terrain".into(),
+            kind,
+            transform: Transform::default(),
+        }),
+    }
+
+    // Water is an object, so a preset that wants none has to take away the one
+    // the previous preset left — otherwise every scene after "Island" is
+    // underwater and nothing in the UI explains why.
+    let water = scene.objects.iter().find_map(|o| match o.kind {
+        ObjectKind::WaterPlane { .. } => Some(o.id),
+        _ => None,
+    });
+    match (r.water, water) {
+        (Some(level), Some(id)) => out.push(Command::SetKind {
+            id,
+            kind: ObjectKind::WaterPlane { level },
+        }),
+        (Some(level), None) => out.push(Command::AddObject {
+            name: "water".into(),
+            kind: ObjectKind::WaterPlane { level },
+            transform: Transform::default(),
+        }),
+        (None, Some(id)) => out.push(Command::RemoveObject { id }),
+        (None, None) => {}
+    }
+
+    out.push(Command::SetSky {
+        sky: Sky {
+            preset: r.sky.into(),
+            // Explicitly detached from any custom params: a preset is a
+            // complete look, and half of someone else's sky in it is not one.
+            params: None,
+            ..scene.sky.clone()
+        },
+    });
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::Document;
+
+    fn doc_with_terrain() -> Document {
+        let mut doc = Document::default();
+        doc.dispatch(Command::AddObject {
+            name: "terrain".into(),
+            kind: ObjectKind::Terrain {
+                source: TerrainSource::Procedural(NoiseParams {
+                    seed: 42,
+                    ..NoiseParams::default()
+                }),
+                size: 256,
+                height_scale: 0.55,
+                material: "verdant".into(),
+                strata: None,
+                erosion: None,
+                vegetation: None,
+                thermal_passes: 0,
+                hydraulic_passes: 0,
+            },
+            transform: Transform::default(),
+        })
+        .unwrap();
+        doc.scene
+            .objects
+            .iter()
+            .find(|o| matches!(o.kind, ObjectKind::Terrain { .. }))
+            .unwrap();
+        doc
+    }
+
+    fn apply(doc: &mut Document, id: &str) {
+        for c in scene_preset(id, &doc.scene) {
+            doc.dispatch(c).unwrap();
+        }
+    }
+
+    /// Every preset has to compile against a real scene and leave it valid.
+    #[test]
+    fn every_preset_applies() {
+        for p in SCENE_PRESETS {
+            let mut doc = doc_with_terrain();
+            apply(&mut doc, p.id);
+            let terrain = doc
+                .scene
+                .objects
+                .iter()
+                .find(|o| matches!(o.kind, ObjectKind::Terrain { .. }))
+                .unwrap_or_else(|| panic!("{} left no terrain", p.id));
+            match &terrain.kind {
+                ObjectKind::Terrain {
+                    height_scale,
+                    strata,
+                    erosion,
+                    vegetation,
+                    ..
+                } => {
+                    assert!(*height_scale > 0.0, "{}", p.id);
+                    if let Some(s) = strata {
+                        assert_eq!(*s, s.sanitized(), "{} has out-of-range bedding", p.id);
+                    }
+                    if let Some(e) = erosion {
+                        assert_eq!(*e, e.sanitized(), "{} has out-of-range erosion", p.id);
+                    }
+                    if let Some(v) = vegetation {
+                        assert_eq!(*v, v.sanitized(), "{} has out-of-range plants", p.id);
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    /// A preset that wants no water must remove the water the last one left,
+    /// or every scene after Island is quietly drowned.
+    #[test]
+    fn a_dry_preset_drains_the_previous_one() {
+        let mut doc = doc_with_terrain();
+        apply(&mut doc, "island");
+        assert!(doc
+            .scene
+            .objects
+            .iter()
+            .any(|o| matches!(o.kind, ObjectKind::WaterPlane { .. })));
+        apply(&mut doc, "canyon");
+        assert!(
+            !doc.scene
+                .objects
+                .iter()
+                .any(|o| matches!(o.kind, ObjectKind::WaterPlane { .. })),
+            "the canyon is underwater"
+        );
+    }
+
+    /// Presets keep the seed, so switching between them shows the same land
+    /// under different conditions rather than rerolling the world each click.
+    #[test]
+    fn presets_keep_the_seed() {
+        let mut doc = doc_with_terrain();
+        for p in SCENE_PRESETS {
+            apply(&mut doc, p.id);
+            let seed = doc.scene.objects.iter().find_map(|o| match &o.kind {
+                ObjectKind::Terrain {
+                    source: TerrainSource::Procedural(np),
+                    ..
+                } => Some(np.seed),
+                _ => None,
+            });
+            assert_eq!(seed, Some(42), "{} rerolled the seed", p.id);
+        }
+    }
+
+    /// They differ. A table of eight entries that lower to the same thing is
+    /// easy to write and impossible to notice.
+    #[test]
+    fn no_two_presets_are_the_same_scene() {
+        let base = doc_with_terrain();
+        let mut seen: Vec<(&str, String)> = Vec::new();
+        for p in SCENE_PRESETS {
+            let mut doc = Document::new(base.scene.clone());
+            apply(&mut doc, p.id);
+            let json = serde_json::to_string(&doc.scene).unwrap();
+            if let Some((other, _)) = seen.iter().find(|(_, j)| *j == json) {
+                panic!("{} and {} are the same scene", p.id, other);
+            }
+            seen.push((p.id, json));
+        }
+    }
+}

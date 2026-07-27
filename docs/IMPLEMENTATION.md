@@ -231,7 +231,8 @@ the `burysu-core/src/erosion.rs` header.
 ### M6 — Hardening & 1.0
 - Device-tier defaults, GPU-loss recovery, OOM guards, PWA/offline, high-contrast
   theme, reduced-motion, ARIA pass.
-- Preset content pass: 24 materials, 12 skies, starter terrains.
+- Preset content pass: 24 materials, 12 skies. (Starter *scenes* landed with
+  M4.7 — eight of them, in `burysu-core/src/presets.rs`.)
 - Pi 5 release checklist run (full NFR table), perf fixes, docs, tagged v1.0.
 
 ## 4. Post-1.0 Wishlist (explicitly deferred)

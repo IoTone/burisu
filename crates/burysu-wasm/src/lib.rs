@@ -646,6 +646,37 @@ pub fn burysu_strata_defaults() -> String {
     serde_json::to_string(&burysu_core::Strata::default()).unwrap_or_default()
 }
 
+/// The starter scenes the Create rail offers: id, label and a one-line note.
+#[wasm_bindgen]
+pub fn burysu_scene_presets() -> String {
+    let list: Vec<_> = burysu_core::SCENE_PRESETS
+        .iter()
+        .map(|p| serde_json::json!({ "id": p.id, "label": p.label, "note": p.note }))
+        .collect();
+    serde_json::Value::Array(list).to_string()
+}
+
+/// Apply a starter scene. It is several commands — the terrain, sometimes the
+/// water, always the sky — and one undo step, because to the user it was one
+/// click.
+#[wasm_bindgen]
+pub fn burysu_apply_scene_preset(id: &str) {
+    with_app(|app| {
+        let commands = burysu_core::scene_preset(id, &app.doc.scene);
+        app.doc.begin_group();
+        let mut applied = 0usize;
+        for c in commands {
+            if app.commit(c).is_ok() {
+                applied += 1;
+            }
+        }
+        app.doc.end_group();
+        if applied > 0 {
+            app.after_change();
+        }
+    });
+}
+
 /// Defaults for the plant scatter, same contract as the other two.
 #[wasm_bindgen]
 pub fn burysu_vegetation_defaults() -> String {

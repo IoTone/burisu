@@ -1,14 +1,19 @@
 <script>
-  import { snapshot, editTerrain, setSky } from '../engine.js';
+  import { snapshot, editTerrain, setSky, scenePresets, applyScenePreset } from '../engine.js';
 
   let { mode } = $props();
 
-  const TERRAIN_STYLES = [
-    ['ridged', 'Ridged peaks'],
-    ['fbm', 'Rolling hills'],
-    ['billow', 'Billow mounds'],
-    ['diamond_square', 'Midpoint relief'],
-  ];
+  // Whole landscapes, not generator names. "Ridged multifractal" is an
+  // implementation detail; the settings that make a canyon a canyon are spread
+  // across four panels, and this is the one click that finds them.
+  //
+  // Fetched after the first snapshot, not at module scope: this component is
+  // mounted before `init()` has run, and calling into the engine that early
+  // throws inside wasm-bindgen before any of our code sees it.
+  let scenes = $state([]);
+  $effect(() => {
+    if ($snapshot && scenes.length === 0) scenes = scenePresets();
+  });
   const MATERIALS = ['verdant', 'desert', 'volcanic', 'arctic'];
   const SKIES = ['clear-day', 'dusk', 'night', 'overcast'];
 
@@ -16,7 +21,6 @@
     $snapshot?.scene.objects.find((o) => typeof o.kind === 'object' && 'Terrain' in o.kind)?.kind
       ?.Terrain
   );
-  let currentStyle = $derived(terrain?.source?.Procedural?.kind ?? null);
   let currentMaterial = $derived(terrain?.material || 'verdant');
 </script>
 
@@ -39,18 +43,9 @@
       </button>
     {/each}
   {:else}
-    {#each TERRAIN_STYLES as [id, label]}
-      <button
-        class="preset {currentStyle === id ? 'active' : ''}"
-        onclick={() =>
-          editTerrain($snapshot, (k) => {
-            const p = k.source?.Procedural ?? {
-              kind: id, seed: 0, octaves: 8, frequency: 2, lacunarity: 2, gain: 0.5,
-            };
-            p.kind = id;
-            k.source = { Procedural: p };
-          })}>
-        <span class="swatch terr-{id}"></span>{label}
+    {#each scenes as s}
+      <button class="preset" title={s.note} onclick={() => applyScenePreset(s.id)}>
+        <span class="swatch scene-{s.id}"></span>{s.label}
       </button>
     {/each}
   {/if}
@@ -94,10 +89,14 @@
     border: 1px solid var(--line);
     flex: none;
   }
-  .terr-ridged { background: linear-gradient(160deg, #eef1f4 15%, #6f6a62 50%, #3a4632 90%); }
-  .terr-fbm { background: linear-gradient(160deg, #9fb37e 20%, #55693f 80%); }
-  .terr-billow { background: linear-gradient(160deg, #c9c2b4 25%, #7c7466 80%); }
-  .terr-diamond_square { background: linear-gradient(160deg, #b8b2a6 10%, #5d6652 60%, #47523c 95%); }
+  .scene-alpine { background: linear-gradient(160deg, #eef1f4 18%, #6f6a62 52%, #3a4632 92%); }
+  .scene-foothills { background: linear-gradient(160deg, #9fb37e 20%, #45602f 82%); }
+  .scene-canyon { background: linear-gradient(160deg, #e8a76a 12%, #a4472a 52%, #4d2a23 95%); }
+  .scene-monument { background: linear-gradient(160deg, #d9b483 18%, #ab6238 62%, #6b4632 95%); }
+  .scene-island { background: linear-gradient(160deg, #6f8f52 22%, #2f7f86 62%, #0d2b45 95%); }
+  .scene-fjord { background: linear-gradient(160deg, #dfe6ee 15%, #6f8496 50%, #16344c 95%); }
+  .scene-ashfields { background: linear-gradient(160deg, #7d7a76 15%, #4a4340 55%, #241f1e 95%); }
+  .scene-moonscape { background: linear-gradient(160deg, #7d7d80 12%, #3a3a3e 58%, #101014 95%); }
   .mat-verdant { background: linear-gradient(160deg, #eceff2 10%, #6b6157 45%, #3b5228 90%); }
   .mat-desert { background: linear-gradient(160deg, #c2a36b 15%, #9e6140 60%, #614637 95%); }
   .mat-volcanic { background: linear-gradient(160deg, #6b6b6b 15%, #8c2e14 55%, #292424 95%); }

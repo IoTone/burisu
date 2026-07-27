@@ -37,6 +37,25 @@ fn main() -> Result<(), String> {
     })
     .map_err(|e| e.to_string())?;
 
+    // A starter-scene name renders that scene as the rail would build it.
+    if burysu_core::SCENE_PRESETS
+        .iter()
+        .any(|p| p.id == scene_name)
+    {
+        for c in burysu_core::scene_preset(&scene_name, &doc.scene) {
+            doc.dispatch(c).map_err(|e| e.to_string())?;
+        }
+        renderer.sync_scene(&doc.scene)?;
+        let camera = OrbitCamera {
+            pitch: env_f32("SHOT_PITCH", 0.32),
+            dist: env_f32("SHOT_DIST", 2.1),
+            ..OrbitCamera::default()
+        };
+        let _ = pollster::block_on(renderer.render_offscreen(&camera, 1.0, false))?;
+        let pixels = pollster::block_on(renderer.render_offscreen(&camera, 1.0, false))?;
+        return write_png(&path, &pixels);
+    }
+
     doc.dispatch(Command::AddObject {
         name: "terrain".into(),
         kind: ObjectKind::Terrain {
@@ -115,12 +134,23 @@ fn main() -> Result<(), String> {
     let _ = pollster::block_on(renderer.render_offscreen(&camera, 1.0, false))?;
     let pixels = pollster::block_on(renderer.render_offscreen(&camera, 1.0, false))?;
 
-    let file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+    write_png(&path, &pixels)
+}
+
+fn env_f32(name: &str, fallback: f32) -> f32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(fallback)
+}
+
+fn write_png(path: &str, pixels: &[u8]) -> Result<(), String> {
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
     let mut enc = png::Encoder::new(std::io::BufWriter::new(file), W, H);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     enc.write_header()
-        .and_then(|mut w| w.write_image_data(&pixels))
+        .and_then(|mut w| w.write_image_data(pixels))
         .map_err(|e| e.to_string())?;
     println!("{path}");
     Ok(())

@@ -126,6 +126,13 @@ context-sensitive preset rail, live viewport, status bar.*
   commands (depth 256).
 - **Analytic click picking** (ray vs. exact shapes + heightfield march),
   selection highlighting, arrow-key nudging.
+- **Starter scenes** in the Create rail — Alpine, Foothills, Red Canyon,
+  Monument, Island, Fjord, Ashfields, Moonscape. The rail used to list the four
+  generators, which is a menu of implementation details: "ridged multifractal"
+  is not a place, and the settings that make a canyon a canyon are spread over
+  four panels. Each preset is ordinary commands, so it lands as one undo step
+  and every part of it is reachable by hand afterwards; the seed survives, so
+  switching between them shows the same land under different conditions.
 - Bryce-style workspace: three mode palettes, preset rail, full-screen
   **Labs** (live preview + Apply/Cancel via the undo stack), objects
   drawer, toasts, `?` shortcut overlay.
