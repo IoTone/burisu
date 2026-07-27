@@ -132,19 +132,29 @@ fn recipe(id: &str) -> Recipe {
         // draw. The rift cuts it; the bedding gives the walls their benches.
         "canyon" => Recipe {
             noise: NoiseKind::Fbm,
-            landform: land(LandShape::Rift, 0.95, 0.26, 0.45),
-            octaves: 4,
-            height_scale: 0.52,
+            // Narrow and deep, and warped enough to meander. A canyon is a
+            // river's work, and rivers do not run straight.
+            landform: land(LandShape::Rift, 1.0, 0.18, 0.62),
+            // Three octaves, not four: the beds are the subject, and fine
+            // fractal detail on a cliff face is what stops them reading as
+            // rock strata at all.
+            octaves: 3,
+            height_scale: 0.58,
             material: "desert",
             sky: "clear-day",
             strata: Some(Strata {
-                amount: 0.88,
-                steps: 15.0,
-                tilt: 0.45,
+                amount: 0.94,
+                steps: 13.0,
+                tilt: 0.30,
             }),
             erosion: Some(ErosionFilter {
-                strength: 0.85,
-                altitude_bias: -0.85,
+                // Gentler, and kept off the tablelands entirely. The old
+                // settings chewed the benches back into a fractal hillside —
+                // the erosion was undoing the bedding that makes it a canyon.
+                strength: 0.55,
+                scale: 0.09,
+                altitude_bias: -0.9,
+                flat_guard: 1.1,
                 ..base
             }),
             vegetation: None,
@@ -170,6 +180,7 @@ fn recipe(id: &str) -> Recipe {
                 strength: 0.40,
                 scale: 0.16,
                 altitude_bias: -0.7,
+                flat_guard: 1.0,
                 ..base
             }),
             vegetation: Some(Vegetation {
@@ -192,7 +203,12 @@ fn recipe(id: &str) -> Recipe {
             material: "verdant",
             sky: "clear-day",
             strata: None,
-            erosion: Some(base),
+            // A seabed is flat ground, and without the guard the filter cuts
+            // gullies into it and paints alluvium streaks across the sea floor.
+            erosion: Some(ErosionFilter {
+                flat_guard: 0.8,
+                ..base
+            }),
             vegetation: Some(Vegetation::default()),
             thermal: 0,
             hydraulic: 0,
@@ -212,6 +228,7 @@ fn recipe(id: &str) -> Recipe {
                 strength: 1.0,
                 scale: 0.09,
                 altitude_bias: 0.5,
+                flat_guard: 0.8,
                 ..base
             }),
             vegetation: Some(Vegetation {

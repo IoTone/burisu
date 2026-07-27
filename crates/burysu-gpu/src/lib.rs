@@ -472,7 +472,9 @@ impl Renderer {
         // --- Pipelines
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("terrain"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("terrain.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("lattice.wgsl"), include_str!("terrain.wgsl")).into(),
+            ),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("terrain layout"),
@@ -1558,7 +1560,7 @@ impl Renderer {
         let s = srgb_to_linear(burysu_core::material_sediment(preset));
         texels[8] = [s[0], s[1], s[2], 0.0];
         let b = srgb_to_linear(burysu_core::material_beach(preset));
-        texels[9] = [b[0], b[1], b[2], 0.0];
+        texels[9] = [b[0], b[1], b[2], burysu_core::material_rock_detail(preset)];
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.material_tex,

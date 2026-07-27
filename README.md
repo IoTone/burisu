@@ -60,6 +60,13 @@ context-sensitive preset rail, live viewport, status bar.*
   cliffs), and dip. Dip is the one that decides whether it reads as geology:
   level beds trace the terrain's own contours and look like a topographic map,
   and a few degrees of tilt turns the same bands into rock.
+- **Protect flats**: the slope below which nothing is carved at all — gullies
+  and sediment both. `slope_onset` sets where erosion reaches *full* strength
+  and is anchored at the origin, so it only reaches zero at zero: three-degree
+  ground still carried a tenth of the gully amplitude and twice that of the
+  alluvium, which on a plain or a seabed reads as erosion where no water ever
+  ran. This shifts the foot of the same ramp rather than scaling it, which is
+  what stops it terracing.
 - **Erosion concentration**: which end of the hill the water works on. Alpine
   relief is cut from the top, where the ice and the runoff are; badlands and
   canyon country are cut from the bottom, where the base level is falling and
@@ -141,6 +148,14 @@ context-sensitive preset rail, live viewport, status bar.*
 ### Materials
 - Four-layer procedural materials blended by altitude and slope windows;
   presets: verdant, desert, volcanic, arctic.
+- **Rock, up close.** Four flat colours blended by altitude and slope is a
+  *map*: at any distance the bands read as contour lines, and the giveaway that
+  sedimentary rock has been painted rather than deposited is that its bedding is
+  perfectly horizontal and perfectly smooth. So the palettes that want it get
+  warped bedding tint, grain, and the dark manganese-and-iron varnish that
+  collects on faces old enough to have stopped moving. Two octaves of warp, not
+  one — a third of a band is not enough, and the bands go back to tracing
+  contours.
 - **Ambient light comes from the sky, not from a fraction of the sun.** The old
   flat `0.25 × sun_colour` was the single worst thing in the picture and it is
   invisible until you look for it: at dusk the sun is orange, so every shadow

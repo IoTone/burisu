@@ -109,6 +109,24 @@ pub fn material_vegetation(name: &str) -> [f32; 3] {
     }
 }
 
+/// How much procedural rock detail this palette wants: strata banding, grain,
+/// and the dark varnish that collects on stable faces.
+///
+/// Sedimentary rock is the case that needs it. Flat colour bands read as a
+/// contour map, and what makes red rock look like rock rather than like paint
+/// is that the bedding is *disrupted* — warped out of the horizontal, cut by
+/// grain, and streaked with the manganese-and-iron coating that darkens any
+/// face old enough to have stopped moving. Grass and snow want none of it;
+/// snow especially, where banding would read as a rendering error.
+pub fn material_rock_detail(name: &str) -> f32 {
+    match name {
+        "desert" => 1.0,
+        "volcanic" => 0.55,
+        "arctic" => 0.0,
+        _ => 0.22,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

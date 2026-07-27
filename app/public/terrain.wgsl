@@ -1,3 +1,24 @@
+// The lattice hash, shared by every terrain kernel. Prepended to the noise
+// and erosion shader sources at module-creation time (see noise.rs) so there
+// is exactly one copy of it, matching burysu-core/src/terrain.rs::lattice
+// op-for-op — integer mixing only, so CPU and GPU agree bit for bit.
+//
+// NB: WGSL requires parentheses when mixing '*' with '^'. naga (native)
+// accepts the unparenthesized form but Dawn (every browser) rejects it —
+// keep this strict-parseable.
+fn lattice(x: i32, y: i32, seed: u32) -> f32 {
+  var h: u32 = (bitcast<u32>(x) * 0x8da6b343u)
+             ^ (bitcast<u32>(y) * 0xd8163841u)
+             ^ (seed * 0xcb1ab31fu);
+  h ^= h >> 13u;
+  h *= 0x7feb352du;
+  h ^= h >> 15u;
+  h *= 0x846ca68bu;
+  h ^= h >> 16u;
+  // Reciprocal multiply, not division: 2^-24 is exactly representable, and
+  // WGSL only guarantees division to 2.5 ULP. See the Rust twin.
+  return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
+}
 // Terrain preview: grid displaced by a heightmap texture in the vertex
 // shader (no CPU remeshing — FSD §6.1), sun lambert + height/slope color
 // ramp. The heightmap holds raw generator output; normalization to [0,1]
@@ -266,9 +287,26 @@ fn shadow_factor(sc: vec3<f32>) -> f32 {
     return sum / 4.0;
 }
 
+// Value noise at a 2D point, from the shared integer lattice. The vertex stage
+// has no use for it; the fragment stage uses it for surface detail that would
+// otherwise need a texture we do not ship.
+fn value_noise(p: vec2<f32>, seed: u32) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let ix = i32(i.x);
+    let iy = i32(i.y);
+    let a = lattice(ix, iy, seed);
+    let b = lattice(ix + 1, iy, seed);
+    let c = lattice(ix, iy + 1, seed);
+    let d = lattice(ix + 1, iy + 1, seed);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let sun = textureLoad(env, vec2<i32>(0, 0), 0);
+    let eye = textureLoad(env, vec2<i32>(11, 0), 0);
     let fog = textureLoad(env, vec2<i32>(1, 0), 0);
     let sun_color = textureLoad(env, vec2<i32>(4, 0), 0).rgb;
     let normal = normalize(in.normal);
@@ -329,6 +367,50 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let settles = 1.0 - 0.65 * smoothstep(0.35, 0.80, slope);
         let sediment = textureLoad(material_tex, vec2<i32>(8, 0), 0).rgb;
         albedo = mix(albedo, sediment, in_crease * settles * sediment_opacity);
+    }
+
+    // ---- rock, up close --------------------------------------------------
+    //
+    // Four flat colours blended by altitude and slope is a *map*, not a
+    // material: at any distance the bands read as contour lines, and the
+    // giveaway that sedimentary rock has been painted rather than deposited is
+    // that its bedding is perfectly horizontal and perfectly smooth. So three
+    // cheap disruptions, weighted by how much the palette wants them (material
+    // texel 9's alpha — snow wants none, red rock wants all of it).
+    let detail = textureLoad(material_tex, vec2<i32>(9, 0), 0).a;
+    if (detail > 0.0) {
+        // `in.view` is eye − world and the eye is in the environment table, so
+        // the world position comes back without another interstage slot.
+        let world = eye.xyz - in.view;
+
+        // Bedding, warped out of the horizontal. Level bands trace the
+        // terrain's own contours; a warp of about a third of a band is enough
+        // to stop that and not enough to look like noise.
+        // Two octaves of warp, and a lot of it: one warp of a third of a band
+        // is not enough, and the failure is unmistakable — the bands trace the
+        // terrain's contours and the whole thing reads as a topographic map.
+        // The bands have to cut *across* the slope.
+        let warp = value_noise(world.xz * 2.1 + vec2<f32>(11.0, 4.0), 0x51ed270bu) * 0.72
+            + value_noise(world.xz * 7.3, 0x9e3779b9u) * 0.28;
+        let band = fract(in.height * 15.0 + (warp - 0.5) * 4.4);
+        // A soft sawtooth: one harder edge per band, the way a resistant bed
+        // sits on a soft one. Gently — this is a tint on the rock, not a
+        // second palette.
+        let bedding = smoothstep(0.0, 0.35, band) * (1.0 - smoothstep(0.62, 0.98, band));
+        albedo = albedo * mix(0.90, 1.07, mix(0.5, bedding, detail));
+
+        // Grain. High frequency, low amplitude — it exists to break the
+        // flatness the eye reads as plastic, not to be seen.
+        let grain = value_noise(world.xz * 140.0, 0x27d4eb2du);
+        albedo = albedo * (1.0 + (grain - 0.5) * 0.16 * detail);
+
+        // Desert varnish: manganese and iron oxides, which collect on faces
+        // old enough to have stopped moving — so, steep and stable ones — and
+        // run downhill in streaks. Dark, and darker than any of the palette's
+        // own colours, which is what gives a canyon wall its depth.
+        let streak = value_noise(vec2<f32>(world.x * 46.0, world.y * 7.0), 0x165667b1u);
+        let varnish = smoothstep(0.58, 0.92, streak) * smoothstep(0.40, 0.74, slope);
+        albedo = mix(albedo, albedo * 0.62, varnish * detail);
     }
 
     // ---- the shore -------------------------------------------------------
