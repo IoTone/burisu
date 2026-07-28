@@ -154,20 +154,24 @@
 </div>
 
 <style>
+  /* Docked, not floating: the assistant is a place you work, not a thing
+     that appears over the picture. Column-reverse so the newest card sits
+     against the input and the history grows upward, which is what every
+     conversation surface does and what makes the scrollback readable. */
   .muse {
-    position: absolute;
-    left: 50%;
-    bottom: 14px;
-    transform: translateX(-50%);
-    width: min(560px, 90%);
     display: flex;
     flex-direction: column;
+    justify-content: flex-end;
     gap: 8px;
-    z-index: 13;
+    height: 100%;
+    min-height: 0;
+    padding: 12px;
+    overflow-y: auto;
   }
   .bar {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
     background: color-mix(in srgb, var(--bg-deep) 94%, transparent);
     border: 1px solid var(--line);
@@ -178,6 +182,7 @@
   .glyph { color: var(--accent); }
   input {
     flex: 1;
+    min-width: 0;
     background: none;
     border: none;
     color: var(--ink);

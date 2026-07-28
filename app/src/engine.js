@@ -344,6 +344,20 @@ export const transcript = () => burysu_transcript();
 /** Start a fresh recording. */
 export const clearTranscript = () => burysu_clear_transcript();
 
+/** Download the transcript as `scene.muse`. Shared by the header and the
+ * console's `save .muse`, so the two cannot drift on the file name. */
+export function saveTranscript() {
+  const body = transcript();
+  if (!body.trim()) return;
+  const blob = new Blob([body + '\n'], { type: 'text/plain' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'scene.muse';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 /** Live external-control connection status, for a UI indicator. */
 export const replBridge = writable({ url: null, state: 'closed' });
 

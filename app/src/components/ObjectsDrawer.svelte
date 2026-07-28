@@ -26,28 +26,16 @@
 </div>
 
 <style>
+  /* In the settings column now, not floating over the picture — so no
+     chrome of its own: the section heading above it already says what it is. */
   .drawer {
-    position: absolute;
-    top: 16px;
-    right: 16px;
-    width: 250px;
-    max-height: calc(100% - 32px);
+    max-height: 40vh;
     overflow-y: auto;
-    background: color-mix(in srgb, var(--bg-deep) 92%, transparent);
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 10px;
     display: flex;
     flex-direction: column;
     gap: 4px;
   }
-  h3 {
-    margin: 0 0 4px;
-    font-size: 11px;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-    color: var(--muted);
-  }
+  h3 { display: none; }
   .row {
     display: flex;
     justify-content: space-between;
