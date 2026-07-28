@@ -14,7 +14,7 @@
       ['t / h', 'thermal / hydraulic erosion'],
       ['b', 'arm / stow the brush'],
       ['[ ]  (brush armed)', 'smaller / larger brush — otherwise they swing the sun'],
-      ['drag (brush armed)', 'paint the ground or a band mask'],
+      ['drag (brush armed)', 'paint height or relief'],
       ['any other button', 'orbit, even while the brush is armed'],
     ]],
     ['Sky', [

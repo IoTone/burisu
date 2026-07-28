@@ -225,7 +225,7 @@
 </script>
 
 {#if !terrain}
-  <p class="muted">No terrain in the scene — add one from Create.</p>
+  <p class="muted">No terrain in the scene.</p>
 {:else}
   <section>
     <h3>Generator</h3>
@@ -561,7 +561,7 @@
       Talus relaxation then transport, in passes — an amount, not a tally: both
       re-run over a fresh base, so dialling back down restores the terrain.
     </p>
-    <p class="muted small">Sculpting and band masks are in Paint, below.</p>
+    <p class="muted small">Sculpting is in Paint, above.</p>
   </section>
 
   <section>

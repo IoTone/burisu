@@ -43,15 +43,15 @@ Each action is an object with an "op" field:
 {"op":"material","material":"verdant"|"desert"|"volcanic"|"arctic"}
 {"op":"erode","kind":"thermal"|"hydraulic","amount":"light"|"medium"|"heavy",
    "passes":<int|null>}   "passes" is an exact count and wins over "amount"
-{"op":"paint","target":"ground"|"smooth"|"lowland"|"montane"|"alpine",
+{"op":"paint","target":"ground"|"smooth",
    "radius":<0.01-0.5>,"hardness":<0-1>,"flow":<-1..1>,"path":[[u,v],...]}
 {"op":"paint","clear":true,"target":<one of the above|null>}
-   Paint puts a brush stroke on the map. "ground" raises where flow is
-   positive and carves where it is negative; "smooth" softens and ignores the
-   sign; the three band names say *where that erosion band applies*, positive
-   claiming the ground for it and negative giving it up. u and v run 0-1 across
-   the map. Prefer a slider over a stroke unless the request is about a
-   *place* — "no gullies on the plateau" is paint, "deeper gullies" is not.
+   Paint puts a brush stroke on the map. Two brushes, both signed: "ground"
+   raises where flow is positive and carves where it is negative, "smooth"
+   softens where it is positive and sharpens where it is negative. u and v run
+   0-1 across the map. Prefer a slider over a stroke unless the request is
+   about a *place* — "flatten the ridge by the lake" is paint, "gentler hills"
+   is not.
 {"op":"object","shape":"sphere"|"cube"|"cylinder"|"cone"|"torus","count":<1-32>}
 {"op":"flyby","kind":"orbit"|"flyover"|"through_valley","duration_s":<float>}
 {"op":"move","id":<int>,"to":[x,y,z]}   {"op":"move","id":<int>,"by":[x,y,z]}

@@ -69,15 +69,15 @@
   <div class="workspace">
     <Header onshortcuts={() => (shortcutsOpen = true)} />
     <div class="main">
-      <aside class="chat" aria-label="Assistant">
-        {#if $snapshot}<MusePrompt bind:this={museEl} />{/if}
-      </aside>
       <div class="viewport-wrap">
         <canvas id="viewport" width="1280" height="720" bind:this={canvasEl}></canvas>
         {#if $snapshot}
           <Gizmo />
           <TransformHud />
           <BrushCursor canvas={canvasEl} />
+          <!-- Over the viewport, not beside it. The console takes the same
+               space, so only one of the two is ever up. -->
+          {#if !consoleOpen}<MusePrompt bind:this={museEl} />{/if}
         {/if}
         {#if consoleOpen && $snapshot}
           <Console bind:this={consoleEl} onclose={() => (consoleOpen = false)} />
@@ -140,17 +140,12 @@
      the rest, because the canvas has a fixed backing store that CSS
      letterboxes — nothing here reconfigures a swapchain, so a narrower
      viewport costs one layout and no GPU work at all. */
+  /* Two columns: the landscape, and the settings that shape it. The prompt
+     bar floats over the first rather than owning a third. */
   .main {
     display: grid;
-    grid-template-columns: 300px minmax(0, 1fr) 340px;
+    grid-template-columns: minmax(0, 1fr) 340px;
     min-height: 0;
-  }
-  .chat {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    background: var(--bg-deep);
-    border-right: 1px solid var(--line);
   }
   .viewport-wrap {
     position: relative;
@@ -183,6 +178,5 @@
        The settings are what you came for; the console (`) still reaches
        everything the assistant does. */
     .main { grid-template-columns: minmax(0, 1fr) 320px; }
-    .chat { display: none; }
   }
 </style>

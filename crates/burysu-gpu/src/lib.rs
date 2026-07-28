@@ -1174,7 +1174,7 @@ impl Renderer {
                 // One pass carries both the bedding and the gullies, and
                 // either one alone is reason to run it: the strata operator
                 // shapes the input the filter then cuts into.
-                if erosion.is_some() || strata.is_some() || self.paint_masks.has_zones() {
+                if erosion.is_some() || strata.is_some() {
                     self.apply_erosion_filter(
                         &erosion.unwrap_or(ErosionFilter::off()),
                         &strata.unwrap_or(Strata {

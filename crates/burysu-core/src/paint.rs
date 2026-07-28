@@ -31,15 +31,19 @@
 //! but a single stroke lays down its brush once no matter how slowly it was
 //! drawn.
 //!
-//! **What the masks are for.** Two of the five channels move the ground
-//! itself; three of them say where an erosion band applies, overriding the
-//! altitude window it would otherwise be confined to. See
-//! [`crate::erosion::zone_weights_painted`] for how the override stays a
-//! partition of unity, which the whole banding scheme depends on.
+//! **The brush moves the ground and nothing else.** Two channels, both signed:
+//! height displaces, relief changes how sharp the displacement is. That is the
+//! whole tool, and the limit is deliberate (ADR 0003).
+//!
+//! A brush is a *direct* instrument: you push the ground, the ground moves, and
+//! the result is under the cursor while you draw it. A target that changed
+//! which *rule* governed a region would be an indirect one — what you got would
+//! depend on parameters in another panel — so the feedback loop would run
+//! through something you cannot see while drawing. Those belong to the operator
+//! that owns them, as a mask edited where that operator is edited. Nothing else
+//! in the renderer reads these masks.
 
 use serde::{Deserialize, Serialize};
-
-use crate::erosion::ZONE_NAMES;
 
 /// Resolution of every painted mask, independent of the terrain's own.
 ///
@@ -55,8 +59,8 @@ pub const PAINT_RES: u32 = 512;
 /// Texels in one channel.
 pub const CHANNEL_LEN: usize = (PAINT_RES * PAINT_RES) as usize;
 
-/// Ground, smooth, and one per erosion band.
-pub const CHANNELS: usize = 5;
+/// Height and relief. Both signed, so two channels carry four verbs.
+pub const CHANNELS: usize = 2;
 
 /// Ceiling on strokes per terrain. The document holds a list a user built by
 /// hand, but it is also a file that can be edited or generated, and the
@@ -82,35 +86,40 @@ pub const MAX_RADIUS: f32 = 0.5;
 
 /// Which channel a stroke writes into.
 ///
-/// The first two move the ground. The last three are the erosion bands, and
-/// painting one of those does not carve anything — it says *this band's
-/// settings apply here*, which is a different and much more useful thing than
-/// a brush that deposits gullies: the band's own parameters still decide what
-/// the gullies look like, so a painted region reads as part of the same
-/// landscape rather than as something dropped on it.
+/// Two, both signed. **Height** moves the ground up or down; **relief** makes
+/// what is already there sharper or softer. Between them they are the two
+/// independent things a hand can do to a surface — where it is, and how
+/// crisply it is cut — and there is no third that is not a rule in disguise.
+///
+/// The sign is not a second control. A brush that could only add would need a
+/// separate erase brush, an eraser that behaves differently from the thing it
+/// erases, and twice the panel; one signed number and a ± toggle is the same
+/// four verbs with half the vocabulary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(into = "String", try_from = "String")]
 pub enum PaintTarget {
     /// Raise where the flow is positive, carve where it is negative.
     Ground,
-    /// Soften. Signless — there is no such thing as un-smoothing, and a
-    /// control whose other half does nothing is worse than half a control.
+    /// Soften where the flow is positive, sharpen where it is negative — the
+    /// same nine-tap kernel run forwards or backwards, so one number and one
+    /// pass cover both. Sharpening is the exact inverse operation, not a
+    /// different filter chosen to look opposite.
     Smooth,
-    /// One erosion band's mask, indexed as [`crate::erosion::LOWLAND`] and
-    /// friends. Positive claims the ground for this band; negative gives it up,
-    /// and giving up all three is how you say "no erosion here at all".
+    /// **Not a target.** Three band words are still accepted when reading a
+    /// document, so an older file opens rather than failing; the strokes are
+    /// dropped by [`sanitize_strokes`], nothing downstream ever sees one, and
+    /// the next save has them gone.
     Zone(u8),
 }
 
+/// Band words accepted when reading a document, so a file written against an
+/// older stroke list opens. Not `erosion::ZONE_NAMES`: that is the erosion
+/// filter's own vocabulary and the two are not connected.
+const LEGACY_ZONE_WORDS: [&str; 3] = ["lowland", "montane", "alpine"];
+
 impl PaintTarget {
     /// Every target, in the order the panel lists them.
-    pub const ALL: [PaintTarget; CHANNELS] = [
-        PaintTarget::Ground,
-        PaintTarget::Smooth,
-        PaintTarget::Zone(0),
-        PaintTarget::Zone(1),
-        PaintTarget::Zone(2),
-    ];
+    pub const ALL: [PaintTarget; CHANNELS] = [PaintTarget::Ground, PaintTarget::Smooth];
 
     /// The one word that names this target everywhere — the panel, the
     /// assistant's vocabulary, the transcript, and the document.
@@ -118,40 +127,44 @@ impl PaintTarget {
         match self {
             PaintTarget::Ground => "ground",
             PaintTarget::Smooth => "smooth",
-            PaintTarget::Zone(b) => ZONE_NAMES[(*b as usize).min(ZONE_NAMES.len() - 1)],
+            PaintTarget::Zone(b) => {
+                LEGACY_ZONE_WORDS[(*b as usize).min(LEGACY_ZONE_WORDS.len() - 1)]
+            }
         }
     }
 
     pub fn from_word(word: &str) -> Option<PaintTarget> {
         match word {
-            "ground" => Some(PaintTarget::Ground),
-            "smooth" => Some(PaintTarget::Smooth),
-            other => ZONE_NAMES
+            // The panel labels these `height` and `relief`; the stored
+            // words did not change with it, because renaming them would have
+            // cost every saved scene its painting to buy nothing. Both
+            // spellings parse, so a hand-written line can use either.
+            "ground" | "height" | "displace" => Some(PaintTarget::Ground),
+            "smooth" | "relief" | "sharpen" | "soften" => Some(PaintTarget::Smooth),
+            other => LEGACY_ZONE_WORDS
                 .iter()
                 .position(|n| *n == other)
                 .map(|b| PaintTarget::Zone(b as u8)),
         }
     }
 
-    /// Index into a [`Masks`] channel.
-    pub fn channel(&self) -> usize {
+    /// Index into a [`Masks`] channel, or `None` for a target that no longer
+    /// has one. Only [`PaintTarget::Zone`] answers `None`, and only long enough
+    /// to be dropped by [`sanitize_strokes`].
+    pub fn channel(&self) -> Option<usize> {
         match self {
-            PaintTarget::Ground => 0,
-            PaintTarget::Smooth => 1,
-            PaintTarget::Zone(b) => 2 + (*b as usize).min(ZONE_NAMES.len() - 1),
+            PaintTarget::Ground => Some(0),
+            PaintTarget::Smooth => Some(1),
+            PaintTarget::Zone(_) => None,
         }
     }
 
-    /// Whether the sign of the flow means anything for this target.
+    /// Whether the sign of the flow means anything for this target. Both live
+    /// targets are signed; the method stays because the panel asks, and
+    /// because a third target that was not would be a real answer rather than
+    /// an impossible one.
     pub fn is_signed(&self) -> bool {
-        !matches!(self, PaintTarget::Smooth)
-    }
-
-    fn sanitized(self) -> Self {
-        match self {
-            PaintTarget::Zone(b) if b as usize >= ZONE_NAMES.len() => PaintTarget::Zone(0),
-            other => other,
-        }
+        self.channel().is_some()
     }
 }
 
@@ -265,7 +278,7 @@ impl Stroke {
     }
 
     pub fn sanitized(&self) -> Stroke {
-        let target = self.target.sanitized();
+        let target = self.target;
         Stroke {
             target,
             brush: self.brush.sanitized(target),
@@ -286,16 +299,20 @@ impl Stroke {
 /// [0, 1]) so that a stroke drawn off the edge still leans onto it — cutting
 /// the path at the border instead would put a straight brush-wide seam along
 /// the map's edge, which is the artefact people paint off the edge to avoid.
+/// A stroke aimed at something that is not a channel is dropped here rather
+/// than anywhere later, so nothing downstream has to know such a thing can
+/// exist.
 pub fn sanitize_strokes(strokes: &[Stroke]) -> Vec<Stroke> {
     strokes
         .iter()
+        .filter(|s| s.target.channel().is_some())
         .take(MAX_STROKES)
         .map(Stroke::sanitized)
         .filter(|s| !s.points.is_empty() && s.brush.flow != 0.0)
         .collect()
 }
 
-/// The rasterized painting: five channels at [`PAINT_RES`]², laid out
+/// The rasterized painting: two channels at [`PAINT_RES`]², laid out
 /// channel-major so any run of channels can be handed to the GPU as one
 /// contiguous slice.
 #[derive(Clone, Debug, PartialEq)]
@@ -331,12 +348,6 @@ impl Masks {
     pub fn has(&self, channel: usize) -> bool {
         self.live.get(channel).copied().unwrap_or(false)
     }
-
-    /// Whether any of the three band masks was painted.
-    pub fn has_zones(&self) -> bool {
-        (2..CHANNELS).any(|c| self.has(c))
-    }
-
     /// A contiguous run of channels, for upload. Empty when nothing is
     /// painted.
     pub fn slice(&self, from: usize, to: usize) -> &[f32] {
@@ -379,11 +390,6 @@ impl Masks {
     pub fn smooth(&self, uv: [f32; 2]) -> f32 {
         self.sample(1, uv)
     }
-
-    /// The three band masks at a point, in band order.
-    pub fn zones(&self, uv: [f32; 2]) -> [f32; 3] {
-        [self.sample(2, uv), self.sample(3, uv), self.sample(4, uv)]
-    }
 }
 
 /// Draw a stroke list into masks. Deterministic, and a pure function of the
@@ -403,7 +409,11 @@ pub fn rasterize(strokes: &[Stroke]) -> Masks {
     // against everything before it — the two rules need two buffers.
     let mut cover = vec![0.0f32; CHANNEL_LEN];
     for stroke in &strokes {
-        let channel = stroke.target.channel();
+        // `sanitize_strokes` above has already dropped every target without a
+        // channel, so this cannot skip anything a caller expected to be drawn.
+        let Some(channel) = stroke.target.channel() else {
+            continue;
+        };
         masks.live[channel] = true;
         draw(&mut cover, stroke);
         let base = channel * CHANNEL_LEN;
@@ -519,8 +529,14 @@ pub fn apply_smooth(data: &mut [f32], size: u32, masks: &Masks) {
     for y in 0..n {
         for x in 0..n {
             let uv = [x as f32 * inv, y as f32 * inv];
+            // Signed. Positive walks the texel toward the local mean, which is
+            // a blur; negative walks it away, which is the same kernel run
+            // backwards — an unsharp mask, and the exact inverse rather than a
+            // second filter chosen to look opposite. `SMOOTH_RATE` bounds the
+            // step at well under one, so running it backwards amplifies the
+            // local deviation instead of diverging.
             let w = masks.smooth(uv) * SMOOTH_RATE;
-            if w <= 0.0 {
+            if w == 0.0 {
                 continue;
             }
             let mut sum = 0.0;
@@ -552,7 +568,7 @@ mod tests {
         let m = rasterize(&[]);
         assert!(m.is_blank());
         assert_eq!(m.ground([0.5, 0.5]), 0.0);
-        assert_eq!(m.zones([0.5, 0.5]), [0.0; 3]);
+        assert_eq!(m.smooth([0.5, 0.5]), 0.0);
         let mut heights = vec![0.3f32; 64 * 64];
         let before = heights.clone();
         apply_ground(&mut heights, 64, &m, 1.0);
@@ -642,12 +658,67 @@ mod tests {
         assert!(heights[32 * 64 + 32] < 0.5);
     }
 
+    /// Relief is one kernel with a sign, so sharpening has to be the exact
+    /// inverse of softening rather than a second filter chosen to look
+    /// opposite. One pass each way over the same rough ground, measured as the
+    /// mean departure from the local average inside the painted disc: softening
+    /// takes it down, sharpening takes it up, and the unpainted rest of the map
+    /// does not move either way.
     #[test]
-    fn smooth_has_no_negative_half() {
-        let mut s = stroke(PaintTarget::Smooth, &[[0.5, 0.5]]);
-        s.brush.flow = -0.8;
-        let m = rasterize(&[s]);
-        assert!(m.smooth([0.5, 0.5]) > 0.0);
+    fn sharpening_is_softening_run_backwards() {
+        let size = 64u32;
+        let n = size as usize;
+        let rough: Vec<f32> = (0..size * size)
+            .map(|i| if i % 2 == 0 { 0.45 } else { 0.55 })
+            .collect();
+        // How far each texel sits from the mean of its four neighbours,
+        // averaged over a window. That is what "rough" means here, and it is
+        // exactly the quantity the kernel moves.
+        let relief = |h: &[f32], cx: usize, cy: usize| {
+            let mut acc = 0.0f32;
+            let mut count = 0.0f32;
+            for y in cy - 4..=cy + 4 {
+                for x in cx - 4..=cx + 4 {
+                    let i = y * n + x;
+                    let avg = (h[i - 1] + h[i + 1] + h[i - n] + h[i + n]) * 0.25;
+                    acc += (h[i] - avg).abs();
+                    count += 1.0;
+                }
+            }
+            acc / count
+        };
+
+        let run = |flow: f32| {
+            let mut s = stroke(PaintTarget::Smooth, &[[0.5, 0.5]]);
+            s.brush.radius = 0.2;
+            s.brush.flow = flow;
+            let m = rasterize(&[s]);
+            let mut h = rough.clone();
+            apply_smooth(&mut h, size, &m);
+            h
+        };
+        let softened = run(1.0);
+        let sharpened = run(-1.0);
+
+        let (cx, cy) = (n / 2, n / 2);
+        let was = relief(&rough, cx, cy);
+        assert!(
+            relief(&softened, cx, cy) < was * 0.9,
+            "softening left the ground as rough as it found it: {} vs {was}",
+            relief(&softened, cx, cy)
+        );
+        assert!(
+            relief(&sharpened, cx, cy) > was * 1.1,
+            "sharpening did not add relief: {} vs {was}",
+            relief(&sharpened, cx, cy)
+        );
+        // Well outside the brush, neither pass touched anything.
+        for (name, h) in [("softened", &softened), ("sharpened", &sharpened)] {
+            assert!(
+                (relief(h, 8, 8) - relief(&rough, 8, 8)).abs() < 1e-6,
+                "{name} reached a corner the brush never covered"
+            );
+        }
     }
 
     #[test]
@@ -692,7 +763,12 @@ mod tests {
         for t in PaintTarget::ALL {
             let m = rasterize(&[stroke(t, &[[0.5, 0.5]])]);
             for c in 0..CHANNELS {
-                assert_eq!(m.has(c), c == t.channel(), "{} wrote channel {c}", t.word());
+                assert_eq!(
+                    m.has(c),
+                    Some(c) == t.channel(),
+                    "{} wrote channel {c}",
+                    t.word()
+                );
             }
         }
     }
@@ -701,7 +777,7 @@ mod tests {
     fn sanitize_tames_a_hostile_document() {
         let hostile = vec![
             Stroke {
-                target: PaintTarget::Zone(200),
+                target: PaintTarget::Ground,
                 brush: Brush {
                     radius: f32::NAN,
                     hardness: 12.0,
@@ -710,16 +786,40 @@ mod tests {
                 points: vec![[f32::INFINITY, 0.0], [0.5, 0.5]],
             },
             stroke(PaintTarget::Ground, &[]),
+            // A band stroke from a document written before the brush was cut
+            // back to height and relief.
+            stroke(PaintTarget::Zone(1), &[[0.25, 0.25]]),
         ];
         let clean = sanitize_strokes(&hostile);
-        assert_eq!(clean.len(), 1, "the empty stroke should have been dropped");
+        assert_eq!(
+            clean.len(),
+            1,
+            "the empty stroke and the legacy band stroke should both be gone"
+        );
         let s = &clean[0];
-        assert_eq!(s.target, PaintTarget::Zone(0));
+        assert_eq!(s.target, PaintTarget::Ground);
         assert!(s.brush.radius >= MIN_RADIUS && s.brush.hardness <= 1.0);
         assert_eq!(s.brush.flow, -1.0);
         assert_eq!(s.points, vec![[0.5, 0.5]]);
         // And it still rasterizes to something finite.
-        assert!(rasterize(&hostile).zones([0.5, 0.5])[0].is_finite());
+        assert!(rasterize(&hostile).ground([0.5, 0.5]).is_finite());
+    }
+
+    /// A document written when the brush had five channels still opens, and
+    /// the three that no longer exist leave with it rather than becoming
+    /// strokes on a channel they were never meant for.
+    #[test]
+    fn a_document_from_the_five_channel_brush_still_loads() {
+        let json = r#"[
+            {"target":"ground","brush":{"radius":0.1,"hardness":0.4,"flow":0.7},"points":[[0.5,0.5]]},
+            {"target":"alpine","brush":{"radius":0.1,"hardness":0.4,"flow":1.0},"points":[[0.2,0.2]]},
+            {"target":"lowland","brush":{"radius":0.1,"hardness":0.4,"flow":-1.0},"points":[[0.8,0.8]]}
+        ]"#;
+        let strokes: Vec<Stroke> = serde_json::from_str(json).expect("old documents must load");
+        assert_eq!(strokes.len(), 3, "all three parsed");
+        let clean = sanitize_strokes(&strokes);
+        assert_eq!(clean.len(), 1, "only the height stroke survives");
+        assert_eq!(clean[0].target, PaintTarget::Ground);
     }
 
     #[test]

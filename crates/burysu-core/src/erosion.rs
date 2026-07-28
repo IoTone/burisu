@@ -42,7 +42,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::paint::Masks;
 use crate::strata::Strata;
 use crate::terrain::lattice;
 
@@ -463,58 +462,6 @@ pub fn zone_weights(height: f32, p: &ErosionFilter) -> [f32; 3] {
     let tree = ramp(p.treeline);
     let snow = ramp(p.snowline);
     [1.0 - tree, tree - snow, snow]
-}
-
-/// The band weights with a painted override folded in, and how much of this
-/// texel is claimed at all.
-///
-/// A band's mask has two halves that a user has no reason to think of as
-/// separate — where the altitude puts it, and where they painted it — so this
-/// resolves them into the single number the band actually reads. The altitude
-/// window is the default; paint is the correction.
-///
-/// **Positive paint is an override, not an addition.** Adding a painted weight
-/// to the altitude weights would say "alpine *as well as* lowland here", and
-/// the result is the average of two bands, which is not what anyone means when
-/// they paint one of them. Instead the positive paint is read as a *target
-/// distribution* — normalized, so painting one band asks for that band and
-/// painting two asks for the mixture — and the altitude weights are
-/// interpolated toward it. Mixing two distributions gives a distribution, so
-/// the sum is still exactly one and the partition survives, which the crossfade
-/// depends on: a sum that dipped to 0.9 would leave a terrace along the painted
-/// edge, and a painted edge is precisely where one would be noticed.
-///
-/// **Negative paint is a removal.** It takes weight away without giving it to
-/// anyone, so the total drops below one — and that is already the filter's
-/// vocabulary for "less erosion here", the same thing switching a band off
-/// does across its own altitudes. Painting all three away is how you protect
-/// a lakebed or a plateau outright.
-///
-/// Returns the weights and their sum; [`banded`] uses the sum to fade the
-/// *amount* while leaving the character alone.
-pub fn zone_weights_painted(height: f32, paint: [f32; 3], p: &ErosionFilter) -> [f32; 3] {
-    let base = zone_weights(height, p);
-    let mut pos = [0.0f32; 3];
-    let mut sum_pos = 0.0;
-    for b in 0..3 {
-        pos[b] = paint[b].max(0.0);
-        sum_pos += pos[b];
-    }
-    let mut w = base;
-    if sum_pos > 0.0 {
-        let t = sum_pos.min(1.0);
-        let inv = 1.0 / sum_pos;
-        for b in 0..3 {
-            w[b] = lerp(base[b], pos[b] * inv, t);
-        }
-    }
-    for b in 0..3 {
-        // `1 - neg`, so a full negative stroke removes the band entirely and a
-        // half one halves it. Weights are non-negative going in and the factor
-        // is in [0,1], so nothing here can go below zero.
-        w[b] *= 1.0 - (-paint[b]).clamp(0.0, 1.0);
-    }
-    w
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -951,34 +898,19 @@ fn normalized(data: &[f32]) -> Vec<f32> {
 /// input, so the gradient the filter steers off is the *terraced* surface —
 /// laying the two on top of each other in the other order gives benches with
 /// gullies painted across them rather than cut through them.
-pub fn apply(
-    data: &mut [f32],
-    size: u32,
-    strata: &Strata,
-    params: &ErosionFilter,
-    masks: &Masks,
-    seed: u32,
-) {
+pub fn apply(data: &mut [f32], size: u32, strata: &Strata, params: &ErosionFilter, seed: u32) {
     let p = params.sanitized();
     let mut src = normalized(data);
     crate::strata::apply(&mut src, size, strata);
     let shared = Shared::of(&p, size);
     let r = stencil_radius(size, p.scale);
     let inv = 1.0 / size as f32;
-    // The mask is sampled in texel-centre space (see `Masks::sample`) while
-    // the filter's own `uv` runs over cell corners, so the two need different
-    // divisors. They are different questions: the filter's uv only has to be a
-    // consistent position to hash, the mask's has to land where the pointer
-    // was.
-    let mask_inv = 1.0 / (size.max(2) - 1) as f32;
     for y in 0..size {
         for x in 0..size {
             let i = (y * size + x) as usize;
             let uv = [x as f32 * inv, y as f32 * inv];
-            let paint = masks.zones([x as f32 * mask_inv, y as f32 * mask_inv]);
             let grad = gradient_at(&src, size, x, y, r);
-            let s = banded(src[i], paint, &p)
-                .map(|shape| sample(uv, src[i], grad, &shape, shared, seed));
+            let s = banded(src[i], &p).map(|shape| sample(uv, src[i], grad, &shape, shared, seed));
             data[i] = src[i] + s.map_or(0.0, |s| s.height);
         }
     }
@@ -996,8 +928,8 @@ pub fn apply(
 /// crossfade instead of ending on a contour. All three on gives `live == 1`
 /// and the plain weighted average, which is the case every existing scene is
 /// in.
-fn banded(height: f32, paint: [f32; 3], p: &ErosionFilter) -> Option<ErosionShape> {
-    let w = zone_weights_painted(height, paint, p);
+fn banded(height: f32, p: &ErosionFilter) -> Option<ErosionShape> {
+    let w = zone_weights(height, p);
     let mut shape = ErosionShape::ZERO;
     let mut live = 0.0;
     for (b, zone) in p.zones.iter().enumerate() {
@@ -1024,7 +956,6 @@ pub fn ridge_map(
     size: u32,
     strata: &Strata,
     params: &ErosionFilter,
-    masks: &Masks,
     seed: u32,
 ) -> Vec<f32> {
     let p = params.sanitized();
@@ -1033,15 +964,13 @@ pub fn ridge_map(
     let shared = Shared::of(&p, size);
     let r = stencil_radius(size, p.scale);
     let inv = 1.0 / size as f32;
-    let mask_inv = 1.0 / (size.max(2) - 1) as f32;
     let mut out = vec![0.0; (size * size) as usize];
     for y in 0..size {
         for x in 0..size {
             let i = (y * size + x) as usize;
             let uv = [x as f32 * inv, y as f32 * inv];
-            let paint = masks.zones([x as f32 * mask_inv, y as f32 * mask_inv]);
             let grad = gradient_at(&src, size, x, y, r);
-            out[i] = banded(src[i], paint, &p).map_or(0.0, |shape| {
+            out[i] = banded(src[i], &p).map_or(0.0, |shape| {
                 sample(uv, src[i], grad, &shape, shared, seed).ridge
             });
         }
@@ -1062,26 +991,6 @@ mod tests {
         }
     }
 
-    // Unpainted forms of the three entry points, shadowing the glob import
-    // above. Almost every test here predates painting and is about something
-    // else; threading an empty mask through each one would add a wrong-looking
-    // argument to fifty call sites and hide the handful of tests that are
-    // actually about paint. Those call `super::` directly.
-    fn apply(data: &mut [f32], size: u32, strata: &Strata, params: &ErosionFilter, seed: u32) {
-        super::apply(data, size, strata, params, &Masks::blank(), seed)
-    }
-    fn ridge_map(
-        data: &[f32],
-        size: u32,
-        strata: &Strata,
-        params: &ErosionFilter,
-        seed: u32,
-    ) -> Vec<f32> {
-        super::ridge_map(data, size, strata, params, &Masks::blank(), seed)
-    }
-    fn banded(height: f32, p: &ErosionFilter) -> Option<ErosionShape> {
-        super::banded(height, [0.0; 3], p)
-    }
     use crate::terrain::{generate_raw, NoiseParams};
 
     /// A smooth base — the filter's job is to *supply* the fine relief, so
@@ -1403,147 +1312,6 @@ mod tests {
             }
         }
         assert!(peaks > 1e-3 && lowlands > 1e-3, "{peaks} / {lowlands}");
-    }
-
-    /// The one property the whole banding scheme rests on, now that paint can
-    /// move the weights: they still sum to one. A sum that sagged anywhere
-    /// would put a terrace along that contour — and with paint the contour is
-    /// wherever the user's hand went, which is the worst possible place for
-    /// one to appear.
-    #[test]
-    fn paint_never_breaks_the_partition() {
-        let p = ErosionFilter::default().sanitized();
-        let cases = [
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [1.0, 1.0, 1.0],
-            [0.4, 0.9, 0.2],
-            [0.6, -0.3, 0.0],
-        ];
-        for paint in cases {
-            for step in 0..=40 {
-                let h = step as f32 / 40.0;
-                let w = zone_weights_painted(h, paint, &p);
-                assert!(w.iter().all(|v| *v >= 0.0), "negative weight at {h}");
-                // Removal is the only thing allowed to take the sum below one.
-                let removed: f32 = paint.iter().map(|v| (-v).clamp(0.0, 1.0)).sum();
-                let sum: f32 = w.iter().sum();
-                assert!(
-                    sum <= 1.0 + 1e-5 && (removed > 0.0 || (sum - 1.0).abs() < 1e-5),
-                    "weights sum to {sum} at height {h} for paint {paint:?}"
-                );
-            }
-        }
-    }
-
-    /// Painting a band claims the ground for *that* band, rather than adding
-    /// it alongside whatever the altitude already chose. Painting alpine down
-    /// at sea level has to give alpine's character, not the average of alpine
-    /// and lowland.
-    #[test]
-    fn painting_a_band_overrides_the_altitude_rather_than_joining_it() {
-        let p = ErosionFilter::default().sanitized();
-        let low = 0.05;
-        assert!(
-            zone_weights(low, &p)[LOWLAND] > 0.99,
-            "test needs a lowland"
-        );
-        let mut paint = [0.0; 3];
-        paint[ALPINE] = 1.0;
-        let w = zone_weights_painted(low, paint, &p);
-        assert!(w[ALPINE] > 0.99, "alpine did not take the ground: {w:?}");
-        assert!(w[LOWLAND] < 0.01, "lowland kept a share: {w:?}");
-    }
-
-    /// Half a stroke is half an override — the correction is continuous, so
-    /// there is no edge at the brush's rim beyond the brush's own falloff.
-    #[test]
-    fn a_partial_stroke_is_a_partial_override() {
-        let p = ErosionFilter::default().sanitized();
-        let mut paint = [0.0; 3];
-        paint[ALPINE] = 0.5;
-        let w = zone_weights_painted(0.05, paint, &p);
-        assert!((w[ALPINE] - 0.5).abs() < 1e-5, "{w:?}");
-        assert!((w[LOWLAND] - 0.5).abs() < 1e-5, "{w:?}");
-    }
-
-    /// Painting a band *away* removes weight without handing it to anyone, so
-    /// the total drops — which the filter already reads as "less erosion
-    /// here". Painting all three away is an off switch you can draw.
-    #[test]
-    fn painting_every_band_away_stops_the_filter() {
-        let p = ErosionFilter::default().sanitized();
-        for step in 0..=10 {
-            let h = step as f32 / 10.0;
-            assert!(
-                super::banded(h, [-1.0; 3], &p).is_none(),
-                "erosion survived being painted out at height {h}"
-            );
-        }
-        // And a shape that is still live carves less than the same shape was.
-        let full = super::banded(0.5, [0.0; 3], &p).expect("live");
-        let half = super::banded(0.5, [-0.5; 3], &p).expect("still live");
-        assert!(half.strength < full.strength * 0.75);
-        assert!(
-            (half.gully_weight - full.gully_weight).abs() < 1e-5,
-            "removal should fade the amount, not change the character"
-        );
-    }
-
-    /// And the whole thing has to reduce to what it was. An unpainted document
-    /// must take the exact same path it took before this feature existed.
-    #[test]
-    fn an_unpainted_map_is_bit_identical_to_the_unpainted_filter() {
-        let size = 96;
-        let mut painted = base(size);
-        let mut plain = painted.clone();
-        let p = ErosionFilter::default();
-        super::apply(&mut painted, size, &no_beds(), &p, &Masks::blank(), 4);
-        apply(&mut plain, size, &no_beds(), &p, 4);
-        assert_eq!(painted, plain);
-    }
-
-    /// End to end: a stroke on one band changes the ground under it and
-    /// leaves the rest of the map alone.
-    #[test]
-    fn a_stroke_reaches_the_terrain_under_it_and_no_further() {
-        use crate::paint::{Brush, PaintTarget, Stroke};
-        let size = 128;
-        let plain_p = ErosionFilter::default();
-        let mut plain = base(size);
-        apply(&mut plain, size, &no_beds(), &plain_p, 6);
-
-        // A band that carves very differently from the others, painted over
-        // one corner.
-        let mut p = plain_p;
-        p.zones[ALPINE].shape.strength = 2.4;
-        p.zones[ALPINE].shape.gully_weight = 1.0;
-        let masks = crate::paint::rasterize(&[Stroke {
-            target: PaintTarget::Zone(ALPINE as u8),
-            brush: Brush {
-                radius: 0.12,
-                hardness: 0.5,
-                flow: 1.0,
-            },
-            points: vec![[0.2, 0.2]],
-        }]);
-        let mut painted = base(size);
-        super::apply(&mut painted, size, &no_beds(), &p, &masks, 6);
-
-        let at = |d: &[f32], u: f32, v: f32| {
-            let x = (u * (size - 1) as f32) as usize;
-            let y = (v * (size - 1) as f32) as usize;
-            d[y * size as usize + x]
-        };
-        assert!(
-            (at(&painted, 0.2, 0.2) - at(&plain, 0.2, 0.2)).abs() > 1e-4,
-            "the painted corner did not change"
-        );
-        assert!(
-            (at(&painted, 0.85, 0.85) - at(&plain, 0.85, 0.85)).abs() < 1e-6,
-            "a corner nobody painted changed"
-        );
     }
 
     #[test]

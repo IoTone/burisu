@@ -199,12 +199,19 @@ Flyby requests produce a plan card with a path overlay drawn in the viewport
 The one part of the document that is a decision rather than a rule. Everything
 else here is a generator, an operator or a threshold; this is where you point.
 
-- **Five targets, one list.** `ground` raises and carves. `smooth` softens.
-  `lowland` / `montane` / `alpine` are the three erosion bands' masks — painting
-  one says *this band's settings apply here*, which is a different and far more
-  useful thing than a brush that deposits gullies: the band's own parameters
-  still decide what the gullies look like, so a painted region reads as part of
-  the same landscape rather than as something dropped onto it.
+- **Two brushes, four verbs.** *Height* raises and carves; *relief* softens and
+  sharpens. Both are signed, so two chips carry four verbs and there is no
+  eraser that behaves differently from the thing it erases. Relief is one
+  kernel with a sign — positive walks each texel toward its local mean,
+  negative walks it away — so sharpening is softening's exact inverse rather
+  than a second filter chosen to look opposite.
+- **Nothing else is a brush.** A brush is a direct instrument: you push the
+  ground and the ground moves, under the cursor, while you draw. A target that
+  changed which *rule* governs a region would be an indirect one — the result
+  would depend on parameters in another panel — so it belongs to that operator,
+  as a mask edited where the operator is edited. The tell is the panel: a
+  direct target needs one word, an indirect one needs a sentence. See
+  [ADR 0003](adr/0003-the-brush-moves-the-ground-and-nothing-else.md).
 - **Three numbers and a polarity.** Strength, size, edge, and a ± toggle. There
   is no fourth number: size, edge and amount are the whole of a radial brush,
   and everything a paint program adds beyond them — texture, scatter, angle,

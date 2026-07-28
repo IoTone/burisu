@@ -19,7 +19,9 @@ including the costs, named — and the alternatives that were actually weighed.
 |---|---|---|---|
 | [0001](0001-erosion-as-a-filter-not-a-bake.md) | Erosion is a filter re-applied from the document, not a bake | accepted | FR-TER-3a (new), FR-TER-3 (amended) |
 | [0002](0002-controls-are-cut-by-measurement.md) | A control earns its place by measurement, or it becomes a constant | accepted | FR-TER-3a (derived octave count) |
+| [0003](0003-the-brush-moves-the-ground-and-nothing-else.md) | The brush moves the ground and nothing else | accepted | FR-TER-4 (amended) |
 
-Both were written on 2026-07-28 for decisions made on 2026-07-26, which is why
-each carries two dates — the decision's, and the record's. They are the first
-in the directory; the FSD changes they cover were made before it existed.
+Each records what the project decided and why, as of what ships — not the
+route taken to it. A path that was explored and abandoned belongs under
+*alternatives considered*, phrased as a road not taken rather than as a
+retraction.

@@ -18,7 +18,7 @@
 </script>
 
 {#if !terrain}
-  <p class="muted">No terrain in the scene — add one from Create.</p>
+  <p class="muted">No terrain in the scene.</p>
 {:else}
   <section>
     <h3>Preset</h3>
