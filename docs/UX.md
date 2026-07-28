@@ -227,6 +227,14 @@ else here is a generator, an operator or a threshold; this is where you point.
   the reach, computed from the ray and the terrain it hits rather than guessed
   from the slider — a size indicator that is wrong at every angle but straight
   down is worse than none. It turns red when the polarity is negative.
+  `[` and `]` resize it without leaving the viewport, because size is the one
+  brush setting you change *between* strokes rather than before a run of them.
+  They step geometrically: the radius spans fifty to one, so a fixed step is
+  either useless at the small end or glacial at the large, and "a bit bigger"
+  means a proportion when the thing is a circle. Stowed, the same two keys
+  still swing the sun as they always did — which is what arming a tool means,
+  the panel says which state you are in, and the sun now has two sliders of its
+  own in the Sky Lab.
 - **Strokes, not pixels.** The document stores the path and the brush, never the
   mask. Same choice the rest of the document makes, and the same four things
   bought: a scene file stays kilobytes, a whole drag is one undo step, the
@@ -279,8 +287,10 @@ user steps up tiers in Settings.
 | MMB / Space+drag | Pan |
 | Wheel / pinch | Dolly |
 | LMB click | Select; drag gizmo handles to transform |
+| B | Arm / stow the brush |
 | LMB drag (brush armed) | Paint the armed channel; a whole drag is one undo step |
 | Any other button (brush armed) | Still orbits — the brush takes one button, not the viewport |
+| [ / ] | Swing the sun — or, while the brush is armed, resize it by a quarter |
 | G / R / S | Grab (move) / rotate / scale selected, axis keys X/Y/Z |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
 | Ctrl+D, Del | Duplicate, delete |

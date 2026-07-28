@@ -1830,6 +1830,30 @@ fn attach_input(
             "3" => terrain_edit(&app, &|p, _, _| p.kind = NoiseKind::Billow),
             "4" => terrain_edit(&app, &|p, _, _| p.kind = NoiseKind::DiamondSquare),
             "r" => terrain_edit(&app, &|p, _, _| p.seed = p.seed.wrapping_add(1)),
+            // Brush size, the one control you change *during* a run of strokes
+            // rather than before one — which is why every painting tool binds
+            // it to these two keys.
+            //
+            // They already swung the sun, and they still do when the brush is
+            // stowed. Before the arm below, so the guard decides: while you
+            // are painting, the keys under your left hand belong to the brush.
+            // That is what arming a tool means, the panel says which state you
+            // are in, and the sun is now on two sliders of its own.
+            //
+            // Geometric, not linear: the radius spans fifty to one, so a fixed
+            // step is either useless at the small end or glacial at the large.
+            // A quarter each press is eighteen presses end to end, and the
+            // *proportional* change is the same wherever you are — which is
+            // what "a bit bigger" means when the thing is a circle.
+            "[" | "]" if app.paint_armed => {
+                let k: f32 = if key == "[" { 1.0 / 1.25 } else { 1.25 };
+                app.brush.radius = (app.brush.radius * k).clamp(
+                    burysu_core::paint::MIN_RADIUS,
+                    burysu_core::paint::MAX_RADIUS,
+                );
+                app.notify(None);
+                return;
+            }
             "s" | "[" | "]" | "-" | "=" => {
                 let mut sky = app.doc.scene.sky.clone();
                 match key.as_str() {

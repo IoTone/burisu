@@ -13,6 +13,7 @@
       ['m', 'cycle material preset'],
       ['t / h', 'thermal / hydraulic erosion'],
       ['b', 'arm / stow the brush'],
+      ['[ ]  (brush armed)', 'smaller / larger brush — otherwise they swing the sun'],
       ['drag (brush armed)', 'paint the ground or a band mask'],
       ['any other button', 'orbit, even while the brush is armed'],
     ]],
