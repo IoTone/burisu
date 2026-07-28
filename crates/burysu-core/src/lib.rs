@@ -19,12 +19,12 @@ pub mod terrain;
 
 pub use color::{linear_to_srgb, srgb_to_linear};
 pub use command::{Command, CommandError, Document, Event};
-pub use erosion::{ErosionFilter, ErosionShape, ErosionZone, ALPINE, LOWLAND, MONTANE};
+pub use erosion::{ErosionFilter, ErosionShape, ErosionZone, CREST, FLOOR, SLOPE_BAND};
 pub use flyby::{Keyframe, Path, PathKind};
 pub use landform::{LandShape, Landform};
 pub use material::{
-    material_beach, material_layers, material_rock_detail, material_sediment, material_vegetation,
-    MaterialLayer, GROUND_COVER, MATERIAL_PRESETS,
+    material_bands, material_beach, material_layers, material_rock_detail, material_sediment,
+    material_vegetation, MaterialLayer, GROUND_COVER, MATERIAL_PRESETS,
 };
 pub use paint::{Brush, Masks, PaintTarget, Stroke};
 pub use pick::{pick_scene, PickHit, Ray, TerrainPick};

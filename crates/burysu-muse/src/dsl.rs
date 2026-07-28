@@ -28,15 +28,17 @@ Each action is an object with an "op" field:
 {"op":"bedding","off":<bool>,"amount":<0-1>,"steps":<2-48>,"tilt":<-1.5..1.5>}
 {"op":"plants","off":<bool>,"density":<0-5>,"size":<0.2-3>,"bare_flats":<0-1>,
    "steep_limit":<0.3-1.6>}
-{"op":"filter","off":<bool>,"on":<bool>,"zone":"lowland"|"montane"|"alpine",
+{"op":"filter","off":<bool>,"on":<bool>,"zone":"floor"|"slope"|"crest",
    "strength":<0-2>,"protect_flats":<0-2>,"sediment":<0-1>,
    "gully_size":<0.01-1>,"concentration":<-1..1>,
    "treeline":<0-1>,"snowline":<0-1>,"blend":<0.005-0.4>}
-   The filter carves in three altitude bands. strength, protect_flats and
-   sediment are per band: with no "zone" they apply to all three and "off"
-   removes the filter, with one they apply to that band and "off"/"on"
-   switch it. gully_size, concentration and the two lines are always shared
-   and ignore "zone".
+   The filter carves in three altitude regions, named for where on a hillside
+   they sit: valley floors, hillside slopes, and the crests above. strength,
+   protect_flats and sediment are per region: with no "zone" they apply to all
+   three and "off" removes the filter, with one they apply to that region and
+   "off"/"on" switch it. gully_size, concentration and the two lines
+   ("treeline", "snowline" — where floor gives way to slope and slope to
+   crest) are always shared and ignore "zone".
 {"op":"water","level":"valley_floor"|"shallow"|"deep"|{"absolute":<0-1>}}
 {"op":"set_water","level":<same as water>}   moves the water instead of adding
 {"op":"sky","preset":"clear-day"|"dusk"|"night"|"overcast"}
@@ -383,32 +385,35 @@ impl Material {
     }
 }
 
-/// One of the erosion filter's three altitude bands. Named for what the band
-/// *is* rather than for the colour it usually wears, because the colour comes
-/// from the material palette and an arctic palette has no green lowland.
+/// One of the erosion filter's three altitude regions, named for where on a
+/// hillside it sits rather than for what grows there. Trees and snow are
+/// climate; rock is not, and neither is where its debris ends up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Zone {
-    Lowland,
-    Montane,
-    Alpine,
+    #[serde(alias = "lowland")]
+    Floor,
+    #[serde(alias = "montane")]
+    Slope,
+    #[serde(alias = "alpine")]
+    Crest,
 }
 
 impl Zone {
     pub fn word(self) -> &'static str {
         match self {
-            Zone::Lowland => "lowland",
-            Zone::Montane => "montane",
-            Zone::Alpine => "alpine",
+            Zone::Floor => "floor",
+            Zone::Slope => "slope",
+            Zone::Crest => "crest",
         }
     }
 
     /// Index into `ErosionFilter::zones`.
     pub fn index(self) -> usize {
         match self {
-            Zone::Lowland => burysu_core::LOWLAND,
-            Zone::Montane => burysu_core::MONTANE,
-            Zone::Alpine => burysu_core::ALPINE,
+            Zone::Floor => burysu_core::FLOOR,
+            Zone::Slope => burysu_core::SLOPE_BAND,
+            Zone::Crest => burysu_core::CREST,
         }
     }
 
@@ -416,13 +421,14 @@ impl Zone {
     /// that name it by where it sits rather than by what it is.
     pub fn from_word(w: &str) -> Option<Self> {
         Some(match w {
-            "lowland" | "lowlands" | "low" | "valley" | "valleys" | "green" | "below" => {
-                Zone::Lowland
-            }
-            "montane" | "mid" | "middle" | "slopes" | "brown" | "rock" => Zone::Montane,
-            "alpine" | "high" | "peaks" | "summit" | "summits" | "snow" | "white" | "above" => {
-                Zone::Alpine
-            }
+            // The three regions, plus the words people reach for. The old
+            // biome spellings still parse: they named the same regions.
+            "floor" | "floors" | "bottom" | "bottoms" | "valley" | "valleys" | "low"
+            | "lowland" | "lowlands" | "below" => Zone::Floor,
+            "slope" | "slopes" | "side" | "sides" | "flank" | "flanks" | "mid" | "middle"
+            | "montane" => Zone::Slope,
+            "crest" | "crests" | "ridge" | "ridges" | "top" | "tops" | "peak" | "peaks"
+            | "summit" | "summits" | "high" | "above" | "alpine" => Zone::Crest,
             _ => return None,
         })
     }

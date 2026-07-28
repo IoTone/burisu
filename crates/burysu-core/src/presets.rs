@@ -505,6 +505,18 @@ pub fn scene_preset(id: &str, scene: &Scene) -> Vec<Command> {
     };
     let paint = Vec::new();
 
+    // The erosion regions sit where the palette changes colour, so a preset
+    // that picks a palette picks the lines with it. Left at the defaults, a
+    // desert scene banded its erosion at verdant's treeline and snowline —
+    // 0.55 and 0.74 against sand that stops at 0.52 and caprock that starts at
+    // 0.45 — so the region you were tuning was not the region you could see.
+    let erosion = r.erosion.map(|mut e| {
+        let [lo, hi] = crate::material_bands(r.material);
+        e.treeline = lo;
+        e.snowline = hi;
+        e
+    });
+
     let kind = ObjectKind::Terrain {
         source: TerrainSource::Procedural(NoiseParams {
             kind: r.noise,
@@ -517,7 +529,7 @@ pub fn scene_preset(id: &str, scene: &Scene) -> Vec<Command> {
         height_scale: r.height_scale,
         material: r.material.into(),
         strata: r.strata,
-        erosion: r.erosion,
+        erosion,
         vegetation: r.vegetation,
         thermal_passes: r.thermal,
         hydraulic_passes: r.hydraulic,
@@ -649,6 +661,33 @@ mod tests {
             unreachable!()
         };
         assert_eq!(paint.len(), 1, "undo did not bring the painting back");
+    }
+
+    /// A preset's erosion regions have to sit where its own palette changes
+    /// colour. Left at the shared defaults they sat at verdant's two lines
+    /// whatever palette the preset chose, so on a desert or arctic scene the
+    /// region you were tuning was not the region you could see.
+    #[test]
+    fn every_preset_bands_where_its_palette_changes() {
+        for preset in SCENE_PRESETS {
+            let name = preset.id;
+            let mut doc = doc_with_terrain();
+            apply(&mut doc, name);
+            let ObjectKind::Terrain {
+                material, erosion, ..
+            } = &doc.scene.objects[0].kind
+            else {
+                unreachable!()
+            };
+            let Some(e) = erosion else { continue };
+            let [lo, hi] = crate::material_bands(material);
+            assert!(
+                (e.treeline - lo).abs() < 1e-6 && (e.snowline - hi).abs() < 1e-6,
+                "{name} paints {material} but bands at ({}, {}) instead of ({lo}, {hi})",
+                e.treeline,
+                e.snowline
+            );
+        }
     }
 
     /// Every preset has to compile against a real scene and leave it valid.

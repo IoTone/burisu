@@ -434,8 +434,10 @@ fn parse_filter(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
                         err(*at, format!("`{v}` is not lowland, montane or alpine"))
                     })?)
                 }
-                "treeline" | "trees" => treeline = Some(num(k, v, *at)?),
-                "snowline" | "snow" => snowline = Some(num(k, v, *at)?),
+                // The two lines between the three regions. `treeline` and
+                // `snowline` still parse: they named the same two numbers.
+                "lower" | "treeline" | "trees" => treeline = Some(num(k, v, *at)?),
+                "upper" | "snowline" | "snow" => snowline = Some(num(k, v, *at)?),
                 "blend" | "fade" => blend = Some(num(k, v, *at)?),
                 _ => return Err(err(*at, format!("unknown option `{k}`"))),
             }
@@ -445,9 +447,9 @@ fn parse_filter(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
             on = true;
         } else if t == "peaks" {
             // Bare `peaks`/`lowlands` keep meaning what they meant before the
-            // bands existed — which end of the hill the carving concentrates
+            // regions existed — which end of the hill the carving concentrates
             // on — because that is the phrasing every saved transcript uses.
-            // Naming a band takes `zone=`.
+            // Naming a region takes `zone=`.
             concentration = Some(0.7);
         } else if t == "lowlands" || t == "base" {
             concentration = Some(-0.7);

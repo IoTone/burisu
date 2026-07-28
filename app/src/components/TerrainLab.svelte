@@ -101,7 +101,11 @@
   // Which band the seven shape sliders are pointed at. A view state, not a
   // document field — reload and you are back on the middle band, which is the
   // one that behaves like the filter always did.
-  const BANDS = ['lowland', 'montane', 'alpine'];
+  // Where a grain of rock is removed, carried, and dropped. Named for the
+  // sediment budget rather than for climate: an arctic palette has no green
+  // lowland and a desert has no treeline, and neither changes where debris
+  // ends up.
+  const BANDS = ['floor', 'slope', 'crest'];
   let band = $state(1);
   let shape = $derived(erosion?.zones?.[band]?.shape ?? null);
   const editShape = (mutate) => editErosion((e) => mutate(e.zones[band].shape));
@@ -432,11 +436,11 @@
         <input type="range" min="0" max="0.6" step="0.01" value={erosion.rounding}
           oninput={(e) => editErosion((q) => (q.rounding = +e.target.value))} />
       </label>
-      <label>treeline <b>{(erosion.treeline * 100).toFixed(0)}%</b>
+      <label>floor · slope <b>{(erosion.treeline * 100).toFixed(0)}%</b>
         <input type="range" min="0" max="1" step="0.01" value={erosion.treeline}
           oninput={(e) => editErosion((q) => (q.treeline = +e.target.value))} />
       </label>
-      <label>snowline <b>{(erosion.snowline * 100).toFixed(0)}%</b>
+      <label>slope · crest <b>{(erosion.snowline * 100).toFixed(0)}%</b>
         <input type="range" min="0" max="1" step="0.01" value={erosion.snowline}
           oninput={(e) => editErosion((q) => (q.snowline = +e.target.value))} />
       </label>
@@ -445,24 +449,12 @@
           oninput={(e) => editErosion((q) => (q.altitude_bias = +e.target.value))} />
       </label>
       <p class="muted small">
-        A hillside does not weather the same way at every height. Below the
-        treeline soil and roots spread the water and round everything off;
-        between the lines bare rock takes branching gullies; above the snowline
-        frost and avalanche cut only where the ground is steep enough to shed.
-        The settings are interpolated across the two lines, so there is one
-        gully system on the map and the bands change its character rather than
-        its existence. Switching one off fades the carving out across that
-        change rather than ending it on a contour.
-      </p>
-      <p class="muted small">
-        <em>Gully size</em> is the one setting that <em>cannot</em> be per
-        band: the octave count and the slope stencil are both derived from it
-        as whole numbers, and interpolating it steps them — a terrace
-        following the treeline, which is the artefact the bands exist to
-        avoid. <em>Detail spread</em> and <em>rounding</em> sit with it because
-        they describe the same thing, what the gullies look like, and because
-        sweeping either in one band alone measured under a fifth of what
-        strength does.
+        Follow a grain of rock downhill and it is stripped from the
+        <em>crest</em>, carried down the <em>slope</em>, and dropped on the
+        <em>floor</em>. The three want different settings for that reason, and
+        the lines sit where the material changes colour, so the region you are
+        tuning is the one you can see. Settings interpolate across the lines:
+        one gully system, three characters, never a contour to end on.
       </p>
       <p class="muted small">
         <em>Sediment</em> is per band because deposition does not follow the
@@ -478,7 +470,7 @@
       </p>
       <p class="muted small">
         Concentration decides which end of the hill the water works on: toward
-        <em>peaks</em> for alpine relief, toward <em>lowlands</em> for badlands
+        <em>peaks</em> for crest-led relief, toward <em>lowlands</em> for badlands
         and retreating cliffs. Mid-slope keeps the strength either way.
       </p>
       <p class="muted small">

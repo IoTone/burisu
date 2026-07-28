@@ -199,7 +199,7 @@ fn gpu_filter_matches_cpu_reference() {
             no_beds(),
             {
                 let mut p = spread();
-                p.zones[burysu_core::MONTANE].on = false;
+                p.zones[burysu_core::SLOPE_BAND].on = false;
                 p
             },
             vec![],
