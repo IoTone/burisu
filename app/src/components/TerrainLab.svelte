@@ -483,8 +483,9 @@
       </p>
       <p class="muted small">
         Gullies read best over a smooth base — try 3–4 generator octaves.
-        Gully octaves follow the map size, so 512² carries finer branches than
-        256². Sediment paints the material's own alluvium down the floors.
+        Gully octaves follow the map size, and so does the mesh they are drawn
+        on, so 512² really does carry finer branches. Sediment paints the
+        material's own alluvium down the floors.
       </p>
       <p class="muted small">
         Technique: <a

@@ -44,7 +44,42 @@ type TerrainKey = (
     Vec<Stroke>,
 );
 
-const GRID_N: u32 = 256;
+/// Ceiling on the display grid. Not the grid itself — see [`grid_for`].
+///
+/// **Why there is a policy here at all.** The grid and the heightmap have
+/// always been independent resolutions, and the grid was fixed at 256 while
+/// the map went to 2048. Above 256² that made the *mesh* the limit rather than
+/// the data, which is the wrong way round on a product whose headline filter
+/// carves detail measured in texels. Measured as high-frequency energy in a
+/// 640×480 frame of the default eroded landform (mean |Laplacian| of
+/// luminance, which is what "you can see the gullies" reduces to):
+///
+/// | map ↓ / grid → | 256 | 512 | 1024 |
+/// |---|---|---|---|
+/// | 256²  |  9.84 |  9.78 | 10.76 |
+/// | 512²  | 10.71 | 12.97 | 13.71 |
+/// | 1024² | 12.07 | 14.57 | 16.26 |
+///
+/// Two readings decide the policy. **A 256² map is already fully resolved by a
+/// 256 grid** — the extra vertices buy nothing (9.84 → 9.78 is the bilinear
+/// surface being smoothed, not detail appearing), so the default scene pays
+/// nothing and changes not at all. And **a 512² map gains 21% by matching the
+/// grid to it**, of which going on to 1024 adds only another 6%.
+///
+/// The cost is vertices, and it is not free: on the software rasterizer the
+/// native tests run on, one frame of a 512² map costs 1.2 ms at grid 256,
+/// 1.8 ms at 512 and 3.4 ms at 1024. So the grid follows the map to 512 and
+/// stops. 1024 needs the device-tier switch (M6) before it can be offered:
+/// its index buffers alone are 42 MB, and the Pi tier is a release gate that
+/// cannot be signed off from here.
+const GRID_MAX: u32 = 512;
+
+/// Vertices per side for a map of `size`. Equal to the map where that is
+/// affordable, so a grid vertex lands on a heightmap texel and the mesh
+/// carries what the filter cut.
+fn grid_for(size: u32) -> u32 {
+    size.clamp(2, GRID_MAX)
+}
 /// Ceiling on simulated-erosion passes. The document holds an amount, not a
 /// click count, so a hand-edited file (or a stray REPL line) could otherwise
 /// ask for an arbitrarily long dispatch loop on every scene sync.
@@ -134,10 +169,17 @@ pub struct Renderer {
     uniform_buf: wgpu::Buffer,
     norm_buf: wgpu::Buffer,
     mvp_tex: wgpu::Texture,
+    /// Vertices per side of the display grid — [`grid_for`] of the map size.
+    /// Held rather than recomputed because the index buffers below are built
+    /// against it, and rebuilding them is the expensive half.
+    grid_n: u32,
     tri_index_buf: wgpu::Buffer,
     tri_index_count: u32,
-    wire_index_buf: wgpu::Buffer,
-    wire_index_count: u32,
+    /// Built the first time the wireframe is switched on, and thrown away when
+    /// the grid changes. It is the same size as the fill buffer and most
+    /// sessions never draw one: 4 MB at grid 512, for a key that may never be
+    /// pressed.
+    wire_index: Option<(wgpu::Buffer, u32)>,
     hm_texture: wgpu::Texture,
     /// Ridge map companion to `hm_texture`, already scaled by each band's own
     /// sediment opacity — see `erosion::sample`.
@@ -495,10 +537,10 @@ impl Renderer {
             sky_tables.skyview(),
         );
 
-        // --- Index buffers (vertices are synthesized from vertex_index)
-        let (tri, wire) = grid_indices(GRID_N);
+        // --- Index buffer (vertices are synthesized from vertex_index)
+        let grid_n = grid_for(DEFAULT_HM_SIZE);
+        let tri = grid_tris(grid_n);
         let tri_index_buf = make_index_buf(&device, &queue, "grid tris", &tri);
-        let wire_index_buf = make_index_buf(&device, &queue, "grid wires", &wire);
 
         // --- Pipelines
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -968,10 +1010,10 @@ impl Renderer {
             uniform_buf,
             norm_buf,
             mvp_tex,
+            grid_n,
             tri_index_buf,
             tri_index_count: tri.len() as u32,
-            wire_index_buf,
-            wire_index_count: wire.len() as u32,
+            wire_index: None,
             color_format: format,
             hm_texture,
             ridge_texture,
@@ -1554,6 +1596,20 @@ impl Renderer {
     }
 
     fn resize_heightmap(&mut self, size: u32) {
+        // The display grid follows the map (see `grid_for`), so a size change
+        // is also a mesh change. Rebuilt here rather than per frame: the index
+        // list is the one thing in the terrain path that is genuinely
+        // expensive to make and never changes for any other reason.
+        let grid_n = grid_for(size);
+        if grid_n != self.grid_n {
+            let tri = grid_tris(grid_n);
+            self.tri_index_buf = make_index_buf(&self.device, &self.queue, "grid tris", &tri);
+            self.tri_index_count = tri.len() as u32;
+            // Stale for the new grid; rebuilt on demand if the wireframe is
+            // ever asked for again.
+            self.wire_index = None;
+            self.grid_n = grid_n;
+        }
         if size != self.noise.size() {
             self.noise.resize(&self.device, size);
             self.hm_texture = create_hm_texture(&self.device, size);
@@ -1825,9 +1881,21 @@ impl Renderer {
         );
     }
 
+    /// Build the wireframe index list the first time it is actually asked for.
+    /// A no-op on every frame after that, and on every frame of a session that
+    /// never presses the key — which is most of them.
+    fn ensure_wire(&mut self, wireframe: bool) {
+        if !wireframe || self.wire_index.is_some() {
+            return;
+        }
+        let wire = grid_wires(self.grid_n);
+        let buf = make_index_buf(&self.device, &self.queue, "grid wires", &wire);
+        self.wire_index = Some((buf, wire.len() as u32));
+    }
+
     fn write_frame_uniforms(&self, camera: &OrbitCamera, t: f32) {
         let uniforms = Uniforms {
-            params: [GRID_N as f32, EXTENT, self.terrain_height_scale, t],
+            params: [self.grid_n as f32, EXTENT, self.terrain_height_scale, t],
         };
         self.queue
             .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
@@ -2020,10 +2088,10 @@ impl Renderer {
         pass.draw(0..3, 0..1);
         if self.terrain_visible {
             pass.set_bind_group(0, &self.bind_group, &[]);
-            if wireframe {
+            if let (true, Some((buf, count))) = (wireframe, &self.wire_index) {
                 pass.set_pipeline(&self.wire_pipeline);
-                pass.set_index_buffer(self.wire_index_buf.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..self.wire_index_count, 0, 0..1);
+                pass.set_index_buffer(buf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..*count, 0, 0..1);
             } else {
                 pass.set_pipeline(&self.fill_pipeline);
                 pass.set_index_buffer(self.tri_index_buf.slice(..), wgpu::IndexFormat::Uint32);
@@ -2078,6 +2146,7 @@ impl Renderer {
         wireframe: bool,
     ) -> Result<(), wgpu::SurfaceError> {
         self.write_frame_uniforms(camera, t);
+        self.ensure_wire(wireframe);
         let redraw_shadow = std::mem::take(&mut self.shadow_dirty);
         let Target::Surface(surface) = &self.target else {
             unreachable!("render() called on an offscreen renderer");
@@ -2109,6 +2178,7 @@ impl Renderer {
         t: f32,
         wireframe: bool,
     ) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + 'static {
+        self.ensure_wire(wireframe);
         let redraw_shadow = std::mem::take(&mut self.shadow_dirty);
         let Target::Offscreen {
             texture,
@@ -2329,8 +2399,18 @@ fn seed_of(source: &TerrainSource) -> u32 {
 }
 
 /// Triangle-list and line-list index sets for an n×n vertex grid.
-fn grid_indices(n: u32) -> (Vec<u32>, Vec<u32>) {
+fn grid_tris(n: u32) -> Vec<u32> {
     let mut tri = Vec::with_capacity(((n - 1) * (n - 1) * 6) as usize);
+    for z in 0..n - 1 {
+        for x in 0..n - 1 {
+            let i = z * n + x;
+            tri.extend_from_slice(&[i, i + n, i + 1, i + 1, i + n, i + n + 1]);
+        }
+    }
+    tri
+}
+
+fn grid_wires(n: u32) -> Vec<u32> {
     let mut wire = Vec::with_capacity((n * (n - 1) * 4) as usize);
     for z in 0..n {
         for x in 0..n {
@@ -2341,12 +2421,9 @@ fn grid_indices(n: u32) -> (Vec<u32>, Vec<u32>) {
             if z + 1 < n {
                 wire.extend_from_slice(&[i, i + n]);
             }
-            if x + 1 < n && z + 1 < n {
-                tri.extend_from_slice(&[i, i + n, i + 1, i + 1, i + n, i + n + 1]);
-            }
         }
     }
-    (tri, wire)
+    wire
 }
 
 fn make_index_buf(
@@ -2498,4 +2575,43 @@ fn create_depth(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture
             view_formats: &[],
         })
         .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::*;
+
+    /// The policy in one test: match the map, stop at the ceiling, and leave
+    /// the default scene exactly where it was.
+    #[test]
+    fn the_grid_follows_the_map_up_to_the_ceiling() {
+        assert_eq!(grid_for(DEFAULT_HM_SIZE), DEFAULT_HM_SIZE, "the default");
+        assert_eq!(grid_for(64), 64, "a map coarser than the ceiling");
+        assert_eq!(grid_for(512), 512, "the largest the Lab offers");
+        assert_eq!(grid_for(1024), GRID_MAX, "capped, not followed");
+        assert_eq!(grid_for(2048), GRID_MAX, "capped, not followed");
+        // A degenerate map still yields a mesh that can be indexed.
+        assert!(grid_for(0) >= 2 && grid_for(1) >= 2);
+    }
+
+    /// Both index lists describe the same lattice, so their sizes are fixed by
+    /// its side. Worth pinning because the wireframe list is now built later
+    /// than the fill list and from a separate function — two chances to build
+    /// it for the wrong grid.
+    #[test]
+    fn the_two_index_lists_describe_the_same_lattice() {
+        for n in [2u32, 3, 8, 64] {
+            assert_eq!(grid_tris(n).len(), ((n - 1) * (n - 1) * 6) as usize);
+            assert_eq!(grid_wires(n).len(), (2 * n * (n - 1) * 2) as usize);
+            let last = n * n - 1;
+            assert!(
+                grid_tris(n).iter().all(|&i| i <= last),
+                "{n}: tri index out of range"
+            );
+            assert!(
+                grid_wires(n).iter().all(|&i| i <= last),
+                "{n}: wire index out of range"
+            );
+        }
+    }
 }

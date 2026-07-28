@@ -57,7 +57,7 @@ struct VsOut {
     @location(2) shadow: vec3<f32>,
     // Erosion ridge map at this vertex (-1 crease … +1 crest).
     @location(3) ridge: f32,
-    // Slope of the *landform* rather than of the surface — see MACRO_STEP.
+    // Slope of the *landform* rather than of the surface — see MACRO_SPAN.
     @location(4) macro_slope: f32,
     /// Fragment → camera, unnormalized. Only the wet-strand highlight needs
     /// it, but a specular term without a view direction is not a specular
@@ -77,7 +77,19 @@ struct VsOut {
 // it — it measures the hillside's average tilt, in which opposing gully walls
 // cancel — and the layer windows are calibrated against real steepness.
 // Averaging the magnitudes keeps the scale and only drops the variance.
-const MACRO_STEP: f32 = 3.0;
+//
+// It is stated as a *fraction of the map* rather than as a count of vertices,
+// because the grid is no longer one size. Three vertices of a 256 grid is
+// 3/255 of the terrain, and that is the quantity that was tuned: the gully
+// wavelength is itself a fraction of the map (`ErosionFilter::scale`), so the
+// span that steadies the slope has to be one too. Left as a vertex count it
+// would have narrowed with every step up in resolution, and the material
+// would have gone back to scattering exactly where the extra detail is.
+const MACRO_SPAN: f32 = 3.0 / 255.0;
+
+fn macro_step(n: f32) -> f32 {
+    return max(1.0, MACRO_SPAN * (n - 1.0));
+}
 
 // Shore bands, in normalized height units. Sand runs further *below* the
 // waterline than above it, because the bed is the same sorted material and it
@@ -206,7 +218,7 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
     out.normal = normalize(vec3<f32>(-g.x, 1.0, -g.y));
     out.height = h;
 
-    let m = MACRO_STEP;
+    let m = macro_step(f32(n));
     out.macro_slope = (slope_of(g)
         + slope_of(world_grad(surface_at(x + m, z).grad, hs))
         + slope_of(world_grad(surface_at(x - m, z).grad, hs))

@@ -1039,3 +1039,85 @@ fn water_planes_the_beach_flat() {
          not a beach, it is a slope"
     );
 }
+
+/// A finer map has to reach the frame as finer *detail*, not just as different
+/// noise. This is the property the display grid used to break.
+///
+/// The grid was fixed at 256 while the map went to 2048, so above 256² the
+/// mesh — not the data — was the limit, on a product whose headline filter
+/// carves gullies a few texels across. The Terrain Lab's own caption promises
+/// that "512² carries finer branches than 256²"; it did not, much.
+///
+/// Measured as mean |Laplacian| of frame luminance, which is what "you can see
+/// the gullies" reduces to. With the grid following the map, 512² reads about
+/// a third busier than 256²; with the grid pinned at 256 it was a ninth. The
+/// threshold sits between the two, so re-pinning the grid fails here rather
+/// than passing quietly and looking slightly worse.
+#[test]
+fn a_finer_map_reaches_the_frame_as_finer_detail() {
+    use burysu_core::{
+        Command, Document, ErosionFilter, NoiseParams, ObjectKind, TerrainSource, Transform,
+    };
+
+    let _gpu = burysu_gpu::gpu_test_lock();
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    const W: usize = 640;
+    const H: usize = 480;
+    let Some(mut renderer) = pollster::block_on(async {
+        Renderer::new_offscreen(&instance, W as u32, H as u32)
+            .await
+            .ok()
+    }) else {
+        burysu_gpu::no_adapter("render_offscreen");
+        return;
+    };
+    let camera = OrbitCamera::default();
+
+    let frame_at = |renderer: &mut Renderer, size: u32| {
+        let mut doc = Document::default();
+        doc.dispatch(Command::AddObject {
+            name: "terrain".into(),
+            kind: ObjectKind::Terrain {
+                source: TerrainSource::Procedural(NoiseParams::default()),
+                size,
+                height_scale: 0.55,
+                material: String::new(),
+                strata: None,
+                // The filter is the point: it is what puts detail at the map's
+                // own resolution instead of at the generator's.
+                erosion: Some(ErosionFilter::default()),
+                vegetation: None,
+                thermal_passes: 0,
+                hydraulic_passes: 0,
+                paint: Vec::new(),
+            },
+            transform: Transform::default(),
+        })
+        .unwrap();
+        renderer.sync_scene(&doc.scene).unwrap();
+        pollster::block_on(renderer.render_offscreen(&camera, 0.0, false)).unwrap()
+    };
+
+    let detail = |px: &[u8]| {
+        let lum = |i: usize| {
+            let p = &px[i * 4..];
+            0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
+        };
+        let mut acc = 0.0f32;
+        for y in 1..H - 1 {
+            for x in 1..W - 1 {
+                let i = y * W + x;
+                acc += (4.0 * lum(i) - lum(i - 1) - lum(i + 1) - lum(i - W) - lum(i + W)).abs();
+            }
+        }
+        acc / ((W - 2) * (H - 2)) as f32
+    };
+
+    let coarse = detail(&frame_at(&mut renderer, 256));
+    let fine = detail(&frame_at(&mut renderer, 512));
+    assert!(
+        fine > coarse * 1.20,
+        "a 512² map draws {fine:.2} of detail against {coarse:.2} at 256² — the \
+         display grid is throwing away what the finer map bought"
+    );
+}

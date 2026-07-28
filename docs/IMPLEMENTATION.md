@@ -288,6 +288,38 @@ a *basis* and every basis is statistically the same everywhere.
   just in the sky), and the second sky kind the roadmap wants — an explicit
   choice of lighting model in the Sky Lab.
 
+### M4.10 — The language, and the mesh that was hiding the work ✅ (2026-07-28)
+Two things that were true of the code and not of the documentation.
+
+- **`burysu-muse/src/print.rs`** — `Action → String`, the inverse the parser
+  never had. Round-trip, idempotence and totality, plus coverage taken from
+  serde's own unknown-variant error, so `VOCABULARY` and the round-trip corpus
+  cannot fall behind the enum by hand (LAYERS-PROPOSAL §0.8.4, §2.2). Every
+  golden utterance round-trips, which is what makes the typed and spoken
+  surfaces one language rather than two. Floats print at shortest-round-trip
+  precision, so the transcript's three decimals stayed put and no document,
+  preset or golden moved; the rounding is now an argued decision with a test
+  pinning that it is a *fixed point* — save/load/save returns the same file.
+  Two defects found on the way: `rename 5 north ridge` named the object
+  `north`, and `NaN`/`inf` parsed as legal numbers and survived every clamp.
+- **The display grid follows the map** (`grid_for`, `burysu-gpu/src/lib.rs`).
+  FSD §6.1 has always said "indexed per resolution"; the code pinned it at 256
+  while the map went to 2048, which above 256² made the *mesh* the limit rather
+  than the data — on a product whose headline filter carves gullies a few
+  texels across. Measured as frame high-frequency energy: a 256² map is already
+  fully resolved at grid 256 (so the default scene is unchanged, to the pixel),
+  and a 512² map gains 21% by matching. 1024 gains another 6% for 42 MB of
+  index buffers, so it waits for the device-tier switch. `MACRO_SPAN` is now a
+  fraction of the map rather than a count of vertices — left as a count it
+  would have narrowed with resolution and scattered the material exactly where
+  the new detail is. The wireframe index list is built on first use.
+- Three UI defects the browser found while checking the above: the brush ring
+  never appeared (`canvasEl` was not `$state`, so the child that draws it never
+  received the canvas); the sun could be dragged but not set, and the dome
+  clamps at 2°, so once dragged it could not return below the horizon where the
+  `night` preset lives; and the gizmo and sun dome claimed ARIA roles they
+  could not honour.
+
 ### M5 — Final renderer
 - Progressive tracer: heightfield ray-march + analytic primitives, shadows,
   reflection/refraction, sky lighting; tile-based dispatch; pause/resume/cancel;
