@@ -14,23 +14,21 @@
 // uniform — V3D misreads uniform-struct members past the first 16-byte slot
 // in compute stages (pi5-findings.md, diag t25).
 
-// One altitude band. Padded to 48 bytes — twelve scalars — so the array
-// stride below is a multiple of 16 whichever alignment rule the driver
-// applies. WGSL and `#[repr(C)]` agree on a stride of 48 for an all-scalar
-// struct of this size, and this is not the place to find out that V3D does
-// not (pi5-findings.md).
+// One altitude band. Eight scalars, so the array stride below is a multiple
+// of 16 whichever alignment rule the driver applies — this is not the place
+// to find out that V3D disagrees (pi5-findings.md).
 struct Zone {
-  octaves: u32,      // derived from this band's scale, not dialled
-  stencil: u32,      // gradient half-stencil, in texels; likewise derived
   on: u32,
-  _pad0: u32,
   strength: f32,
-  scale: f32,
-  detail: f32,
   gully_weight: f32,
-  rounding: f32,
   slope_onset: f32,
   flat_guard: f32,
+  sediment: f32,
+  // Plain scalars, never a vec: a `vec2f` here would give the struct 8-byte
+  // alignment and push the array's offset somewhere `#[repr(C)]` does not
+  // put it. Two f32 of slack instead, so the stride is 32 and 16-aligned
+  // under every rule either side applies.
+  _pad0: f32,
   _pad1: f32,
 };
 
@@ -45,6 +43,17 @@ struct FilterParams {
   // struct to disagree with.
   range_lo: f32,
   range_hi: f32,
+  // Derived from `scale` on the host, not dialled — see
+  // `erosion::effective_octaves` and `erosion::stencil_radius`. Shared by the
+  // whole map because the scale is: interpolating it would step them.
+  octaves: u32,
+  stencil: u32,
+  scale: f32,
+  // Shared with the scale, and measured into that group — see the Rust
+  // reference. All three describe what the gullies look like; the band
+  // settings describe where and how much.
+  detail: f32,
+  rounding: f32,
   // Where the bands meet, in normalized input height, and the half-width of
   // the crossfade at both lines. Mirrors burysu-core/src/erosion.rs.
   treeline: f32,
@@ -56,7 +65,9 @@ struct FilterParams {
   strata_amount: f32,
   strata_steps: f32,
   strata_tilt: f32,
-  _pad: f32,
+  // Sixteen scalars above, so `zones` starts at a 16-byte boundary with no
+  // padding member at all — the one that was here cost four bytes on the GPU
+  // and none on the host, and the dispatch refused the buffer.
   zones: array<Zone, 3>,
 };
 
@@ -154,9 +165,9 @@ fn stripes(p: vec2f, dir: vec2f, seed: u32) -> vec4f {
   return vec4f(interpolated / len, across);
 }
 
-/// Height offset (x) and ridge map (y) for one band at one point. `height` is
-/// the input normalized to [0,1] and `grad` its gradient at *this band's*
-/// gully scale.
+/// Height offset (x) and ridge map (y) at one point, for an already-blended
+/// shape. `height` is the input normalized to [0,1] and `grad` its gradient at
+/// the gully scale.
 fn erosion_at(Z: Zone, uv: vec2f, height: f32, grad: vec2f) -> vec2f {
   let altitude = clamp(height * 2.0 - 1.0, -1.0, 1.0);
 
@@ -164,8 +175,8 @@ fn erosion_at(Z: Zone, uv: vec2f, height: f32, grad: vec2f) -> vec2f {
   // to 0 and 2 at the ends. Shared across the bands — see the Rust reference.
   let bias = max(1.0 + F.altitude_bias * altitude, 0.0);
 
-  var strength = Z.strength * Z.scale * bias;
-  var freq = 1.0 / (Z.scale * CELL_PITCH);
+  var strength = Z.strength * F.scale * bias;
+  var freq = 1.0 / (F.scale * CELL_PITCH);
   var fade = altitude;
   var carved = 0.0;
   var rounding_scale = 1.0;
@@ -173,7 +184,7 @@ fn erosion_at(Z: Zone, uv: vec2f, height: f32, grad: vec2f) -> vec2f {
   let slope = max(length(grad), EPS);
   // The foot of the ramp — see the Rust reference.
   let open = max(slope - Z.flat_guard, 0.0);
-  let input_rounding = Z.rounding * INPUT_ROUNDING * Z.slope_onset;
+  let input_rounding = F.rounding * INPUT_ROUNDING * Z.slope_onset;
   var mask = ease_out(round_toe(open * Z.slope_onset, input_rounding));
 
   // The ridge map runs the same recursion without the rounding or the gully
@@ -185,7 +196,7 @@ fn erosion_at(Z: Zone, uv: vec2f, height: f32, grad: vec2f) -> vec2f {
   let assumed = ASSUMED_SLOPE * Z.strength * TAU;
   var flow = grad / slope * assumed;
 
-  for (var octave = 0u; octave < Z.octaves; octave++) {
+  for (var octave = 0u; octave < F.octaves; octave++) {
     var dir = vec2f(0.0, 1.0);
     let flow_len = length(flow);
     if (flow_len >= EPS) {
@@ -203,9 +214,9 @@ fn erosion_at(Z: Zone, uv: vec2f, height: f32, grad: vec2f) -> vec2f {
     carved += faded * strength;
     fade = faded;
 
-    let octave_rounding = Z.rounding * rounding_scale * OCTAVE_ONSET;
+    let octave_rounding = F.rounding * rounding_scale * OCTAVE_ONSET;
     let opens = ease_out(round_toe(steepness * OCTAVE_ONSET, octave_rounding));
-    mask = pow_inv(mask, Z.detail) * opens;
+    mask = pow_inv(mask, F.detail) * opens;
 
     ridge = mix(ridge, w.x, ridge_mask);
     ridge_mask *= ease_out(steepness * RIDGE_OCTAVE_ONSET);
@@ -215,7 +226,8 @@ fn erosion_at(Z: Zone, uv: vec2f, height: f32, grad: vec2f) -> vec2f {
     rounding_scale *= LACUNARITY;
   }
 
-  return vec2f(carved, ridge * (1.0 - ridge_mask));
+  // Sediment opacity is folded into the ridge map — see the Rust reference.
+  return vec2f(carved, ridge * (1.0 - ridge_mask) * Z.sediment);
 }
 
 fn f_at(x: i32, y: i32) -> f32 {
@@ -267,6 +279,41 @@ fn zone_weights(height: f32) -> vec3f {
   return vec3f(1.0 - tree, tree - snow, snow);
 }
 
+// The shape to carve this texel with: the three bands interpolated at this
+// altitude, or `on == 0` where no band is live. Mirrors `banded` in the Rust
+// reference, which carries the reasoning for the live/character split.
+fn blended(height: f32) -> Zone {
+  let w = zone_weights(height);
+  var out = Zone(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+  var live = 0.0;
+  for (var b = 0u; b < 3u; b++) {
+    let z = F.zones[b];
+    // Zero, not an epsilon: `smoothstep` saturates exactly, so outside the
+    // crossfade a band's weight is 0.0 and this skips it.
+    if (z.on == 0u || w[b] <= 0.0) { continue; }
+    let k = w[b];
+    out.strength += z.strength * k;
+    out.gully_weight += z.gully_weight * k;
+    out.slope_onset += z.slope_onset * k;
+    out.flat_guard += z.flat_guard * k;
+    out.sediment += z.sediment * k;
+    live += k;
+  }
+  if (live <= 0.0) { return out; }
+  // The character is the average of the *live* bands, so switching one off
+  // does not drag the others' numbers toward zero and change what their
+  // gullies look like. The strength is deliberately left un-normalised — it
+  // is the amount, and it has to fade out across the crossfade rather than
+  // end on a contour.
+  let inv = 1.0 / live;
+  out.gully_weight *= inv;
+  out.slope_onset *= inv;
+  out.flat_guard *= inv;
+  out.sediment *= inv;
+  out.on = 1u;
+  return out;
+}
+
 @compute @workgroup_size(8, 8)
 fn erosion_main(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.x >= F.size || gid.y >= F.size) { return; }
@@ -279,20 +326,15 @@ fn erosion_main(@builtin(global_invocation_id) gid: vec3u) {
   let h = h_at(x, y, inv_range);
   let uv = vec2f(f32(gid.x), f32(gid.y)) / f32(F.size);
 
-  // Each band's offset, weighted by its share of this altitude. Height is an
-  // offset, so the bands simply add: a band that is off contributes nothing
-  // and its ground keeps the shape it came in with, faded by the same ramp.
-  //
-  // Zero strength stays a real off switch, ridges included — leaving the ridge
-  // map populated would keep the material painting alluvium down gullies that
-  // are not there. The weight test skips against exactly zero because
-  // `smoothstep` saturates exactly; see the Rust reference.
-  let w = zone_weights(h);
+  // One evaluation, of a shape interpolated across the bands — so there is
+  // one gully system on the map and the bands change its character rather
+  // than its existence. Zero strength stays a real off switch, ridges
+  // included: leaving the ridge map populated would keep the material
+  // painting alluvium down gullies that are not there.
+  let Z = blended(h);
   var e = vec2f(0.0);
-  for (var b = 0u; b < 3u; b++) {
-    let Z = F.zones[b];
-    if (Z.on == 0u || w[b] <= 0.0 || Z.strength <= 0.0) { continue; }
-    e += erosion_at(Z, uv, h, grad_at(x, y, i32(Z.stencil), inv_range)) * w[b];
+  if (Z.on != 0u && Z.strength > 0.0) {
+    e = erosion_at(Z, uv, h, grad_at(x, y, i32(F.stencil), inv_range));
   }
 
   let i = gid.y * F.size + gid.x;

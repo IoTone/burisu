@@ -45,8 +45,12 @@ use serde::{Deserialize, Serialize};
 use crate::strata::Strata;
 use crate::terrain::lattice;
 
-/// How one altitude band is carved — and *only* that. Seven controls, all
-/// visible in the Terrain Lab, no collapsed "advanced" drawer.
+/// How one altitude band is carved — and *only* that. Every field here is
+/// blended per texel across the band boundaries (see [`ErosionFilter`]), so
+/// each one has to be a quantity it is meaningful to be *halfway between*.
+/// That is the entry rule for this struct, and it is why the gully scale is
+/// not in it: two integers are derived from the scale, and interpolating it
+/// steps them.
 ///
 /// The filter has a dozen more numbers in it. They live below as constants,
 /// because measuring each one over its whole slider range (mean per-channel
@@ -66,20 +70,9 @@ pub struct ErosionShape {
     /// Depth of the carving, in gully-wavelength units — the height offset is
     /// `strength * scale`, so gully *steepness* holds still when `scale` moves.
     pub strength: f32,
-    /// Wavelength of the coarsest gullies, as a fraction of the map width.
-    /// Also sets how many octaves resolve, so this is the size *and* the
-    /// count control.
-    pub scale: f32,
-    /// How far fine gullies spread off the steep faces. Lower keeps fine
-    /// detail on steep ground only; higher lets it creep everywhere.
-    pub detail: f32,
     /// Share of each octave that is gully rather than inherited ridge shape.
     /// Below 1 the peaks stay pointed — the article's "gully weight" trade.
     pub gully_weight: f32,
-    /// Softens crests and gully floors alike (0 = razor sharp). The technique
-    /// allows separate values for the two; measured over their ranges they
-    /// were the two weakest controls in the filter, so they share one slider.
-    pub rounding: f32,
     /// Input steepness at which erosion reaches full strength — how much of
     /// the terrain gets gullies at all. Higher reaches onto flatter ground.
     pub slope_onset: f32,
@@ -101,17 +94,26 @@ pub struct ErosionShape {
     /// it was, and protected ground reaches *exactly* zero rather than nearly.
     /// The knee moves with the foot, which is the honest two-parameter ramp.
     pub flat_guard: f32,
+    /// Opacity of the sediment the material deposits along this band's gully
+    /// floors — the alluvium that makes a hillside read as eroded even where
+    /// the geometry is subtle.
+    ///
+    /// Per band rather than global because deposition is the half of erosion
+    /// that does not follow the carving: the debris leaves the summits and
+    /// arrives in the valleys, so a mountain with heavy alluvium on its peaks
+    /// and none in its bottoms is the picture drawn backwards. The *tone* of
+    /// the deposit is also regional, and comes from the palette rather than
+    /// from here — see `material::material_sediment`.
+    pub sediment: f32,
 }
 
 impl Default for ErosionShape {
     fn default() -> Self {
         Self {
             strength: 0.7,
-            scale: 0.11,
-            detail: 1.5,
             gully_weight: 0.6,
-            rounding: 0.2,
             slope_onset: 0.25,
+            sediment: 0.55,
             // Zero is exactly the identity — `max(slope - 0, 0) == slope` — so
             // every document and every parity case written before this field
             // existed is bit-identical.
@@ -128,14 +130,43 @@ impl ErosionShape {
         let f = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { lo };
         Self {
             strength: f(self.strength, 0.0, 2.0),
-            scale: f(self.scale, 0.01, 1.0),
-            detail: f(self.detail, 0.2, 6.0),
             gully_weight: f(self.gully_weight, 0.0, 1.0),
-            rounding: f(self.rounding, 0.0, 1.0),
             slope_onset: f(self.slope_onset, 0.05, 8.0),
             flat_guard: f(self.flat_guard, 0.0, 4.0),
+            sediment: f(self.sediment, 0.0, 1.0),
         }
     }
+}
+
+impl ErosionShape {
+    /// Weighted accumulation, for the per-texel blend. Not `Add`/`Mul` impls:
+    /// a partly-summed shape is not a valid shape, and giving it arithmetic
+    /// operators invites it to escape this file.
+    fn accumulate(&mut self, other: &Self, w: f32) {
+        self.strength += other.strength * w;
+        self.gully_weight += other.gully_weight * w;
+        self.slope_onset += other.slope_onset * w;
+        self.flat_guard += other.flat_guard * w;
+        self.sediment += other.sediment * w;
+    }
+
+    fn scaled(&self, k: f32) -> Self {
+        Self {
+            strength: self.strength * k,
+            gully_weight: self.gully_weight * k,
+            slope_onset: self.slope_onset * k,
+            flat_guard: self.flat_guard * k,
+            sediment: self.sediment * k,
+        }
+    }
+
+    const ZERO: Self = Self {
+        strength: 0.0,
+        gully_weight: 0.0,
+        slope_onset: 0.0,
+        flat_guard: 0.0,
+        sediment: 0.0,
+    };
 }
 
 /// One altitude band: a shape, and whether that band erodes at all.
@@ -221,6 +252,35 @@ pub const ZONE_NAMES: [&str; 3] = ["lowland", "montane", "alpine"];
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, from = "Wire")]
 pub struct ErosionFilter {
+    /// Wavelength of the coarsest gullies, as a fraction of the map width —
+    /// the size *and* count control, since it also sets how many octaves
+    /// resolve.
+    ///
+    /// **Global on purpose, and it is the one setting that could not be per
+    /// band.** Two integers are derived from it: the octave count
+    /// ([`effective_octaves`]) and the gradient stencil radius in texels
+    /// ([`stencil_radius`]). Interpolating the scale across a band boundary
+    /// steps both. Measured over the range the alpine preset's own bands
+    /// spanned (0.075 to 0.20 at 256²) that is one octave-count step worth up
+    /// to 0.026 of the height range — nearly seven texels of relief — plus
+    /// forty-eight stencil steps worth up to 0.013 each, every one of them
+    /// falling on an altitude isoline. A contour-following terrace is the one
+    /// artefact the whole band design exists to avoid, so the scale stays
+    /// shared and everything else blends.
+    pub scale: f32,
+    /// How far fine gullies spread off the steep faces. Lower keeps fine
+    /// detail on steep ground only; higher lets it creep everywhere.
+    pub detail: f32,
+    /// Softens crests and gully floors alike (0 = razor sharp). The technique
+    /// allows separate values for the two; measured over their ranges they
+    /// were the two weakest controls in the filter, so they share one slider.
+    ///
+    /// Shared with `detail` and `scale` rather than per band, and measured
+    /// into that group: sweeping either one in a single band moved a rendered
+    /// frame by under 3.2 mean levels end to end, against 16.4 for strength
+    /// and 11.3 for gully weight. All three describe what the gullies *look
+    /// like*; the band settings describe where and how much.
+    pub rounding: f32,
     /// Lowland, montane, alpine — see [`LOWLAND`], [`MONTANE`], [`ALPINE`].
     pub zones: [ErosionZone; 3],
     /// Normalized altitude where the lowland band gives way to the montane —
@@ -246,11 +306,6 @@ pub struct ErosionFilter {
     /// mid-altitude keeps exactly the strength the slider says — the bias
     /// redistributes the carving rather than adding or removing it.
     pub altitude_bias: f32,
-    /// Opacity of the sediment the material deposits along the gully floors
-    /// — the pale alluvium that makes a mountainside read as eroded even
-    /// where the geometry is subtle. 0 turns it off; the ridge map that
-    /// places it is computed either way, since the height path needs it.
-    pub sediment: f32,
 }
 
 impl Default for ErosionFilter {
@@ -264,7 +319,9 @@ impl Default for ErosionFilter {
             snowline: 0.74,
             blend: 0.08,
             altitude_bias: 0.0,
-            sediment: 0.55,
+            scale: 0.11,
+            detail: 1.5,
+            rounding: 0.2,
         }
     }
 }
@@ -319,7 +376,9 @@ impl ErosionFilter {
             snowline: f(self.snowline, 0.0, 1.0).max(treeline),
             blend: f(self.blend, 0.005, 0.4),
             altitude_bias: f(self.altitude_bias, -1.0, 1.0),
-            sediment: f(self.sediment, 0.0, 1.0),
+            scale: f(self.scale, 0.01, 1.0),
+            detail: f(self.detail, 0.2, 6.0),
+            rounding: f(self.rounding, 0.0, 1.0),
         }
     }
 }
@@ -359,12 +418,10 @@ impl From<Wire> for ErosionFilter {
         let s = ErosionShape::default();
         let flat = ErosionShape {
             strength: w.strength.unwrap_or(s.strength),
-            scale: w.scale.unwrap_or(s.scale),
-            detail: w.detail.unwrap_or(s.detail),
             gully_weight: w.gully_weight.unwrap_or(s.gully_weight),
-            rounding: w.rounding.unwrap_or(s.rounding),
             slope_onset: w.slope_onset.unwrap_or(s.slope_onset),
             flat_guard: w.flat_guard.unwrap_or(s.flat_guard),
+            sediment: w.sediment.unwrap_or(s.sediment),
         };
         Self {
             // With no flat fields present this is `[default; 3]` — the same
@@ -380,7 +437,9 @@ impl From<Wire> for ErosionFilter {
             snowline: w.snowline.unwrap_or(d.snowline),
             blend: w.blend.unwrap_or(d.blend),
             altitude_bias: w.altitude_bias.unwrap_or(d.altitude_bias),
-            sediment: w.sediment.unwrap_or(d.sediment),
+            scale: w.scale.unwrap_or(d.scale),
+            detail: w.detail.unwrap_or(d.detail),
+            rounding: w.rounding.unwrap_or(d.rounding),
         }
     }
 }
@@ -474,6 +533,32 @@ const MIN_TEXELS_PER_GULLY: f32 = 4.0;
 
 const EPS: f32 = 1e-6;
 
+/// What every band shares: the gully size, the octave count derived from it,
+/// and the concentration bias. Grouped rather than passed loose because they
+/// travel together everywhere and the alternative was an eight-argument
+/// [`sample`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shared {
+    pub scale: f32,
+    pub detail: f32,
+    pub rounding: f32,
+    pub altitude_bias: f32,
+    pub octaves: u32,
+}
+
+impl Shared {
+    /// The shared half of a sanitized filter, at a given map size.
+    pub fn of(p: &ErosionFilter, size: u32) -> Self {
+        Self {
+            scale: p.scale,
+            detail: p.detail,
+            rounding: p.rounding,
+            altitude_bias: p.altitude_bias,
+            octaves: effective_octaves(size, p.scale),
+        }
+    }
+}
+
 /// One filter sample: the height offset to add, and the ridge map (−1 in
 /// creases, +1 on ridges) that the material's sediment layer reads.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -486,24 +571,31 @@ pub struct FilterSample {
 ///
 /// * `uv` — position in [0,1]² map space.
 /// * `height` — input height, normalized to [0,1].
-/// * `grad` — input gradient (∂h/∂u, ∂h/∂v), measured at that band's gully
-///   scale — each band reads the slope over its own stencil, so a band with
-///   coarse gullies is not steered by a finer band's bumps.
-/// * `altitude_bias` — shared across the bands; see [`ErosionFilter`].
-/// * `seed` — the terrain seed; same seed, same gullies. Deliberately *not*
-///   varied per band: with one seed, two bands running at the same scale draw
-///   the same gullies and the crossfade between them is a change of depth
-///   rather than a dissolve between two unrelated patterns.
+/// * `grad` — input gradient (∂h/∂u, ∂h/∂v), measured at the gully scale.
+/// * `scale` and `altitude_bias` — shared by the whole filter, not per band;
+///   see [`ErosionFilter`].
+/// * `seed` — the terrain seed; same seed, same gullies.
 /// * `octaves` — how many to run; callers pass [`effective_octaves`].
+///
+/// `p` is a *blended* shape when it comes from [`apply`] — the three bands'
+/// settings interpolated at this texel's altitude. There is exactly one
+/// evaluation per texel, so there is exactly one gully system on the map, and
+/// what the bands change is its character rather than its existence.
 pub fn sample(
     uv: [f32; 2],
     height: f32,
     grad: [f32; 2],
     p: &ErosionShape,
-    altitude_bias: f32,
-    octaves: u32,
+    shared: Shared,
     seed: u32,
 ) -> FilterSample {
+    let Shared {
+        scale,
+        detail,
+        rounding,
+        altitude_bias,
+        octaves,
+    } = shared;
     // The fade target: −1 in the valleys, +1 on the peaks. Wherever the mask
     // has closed, an octave fades to this instead of carving — which is what
     // keeps peaks pointed and stops valley floors from bulging.
@@ -524,8 +616,8 @@ pub fn sample(
     // zero because a negative strength would carve upward.
     let bias = (1.0 + altitude_bias * altitude).max(0.0);
 
-    let mut strength = p.strength * p.scale * bias;
-    let mut freq = 1.0 / (p.scale * CELL_PITCH);
+    let mut strength = p.strength * scale * bias;
+    let mut freq = 1.0 / (scale * CELL_PITCH);
     let mut fade = altitude;
     let mut carved = 0.0;
     let mut rounding_scale = 1.0;
@@ -537,7 +629,7 @@ pub fn sample(
     let open = (slope - p.flat_guard).max(0.0);
 
     // Mask: 1 = this octave carves, 0 = it fades to the target instead.
-    let input_rounding = p.rounding * INPUT_ROUNDING * p.slope_onset;
+    let input_rounding = rounding * INPUT_ROUNDING * p.slope_onset;
     let mut mask = ease_out(round_toe(open * p.slope_onset, input_rounding));
 
     // The ridge map runs the same recursion without the rounding or the gully
@@ -587,9 +679,9 @@ pub fn sample(
 
         // This octave's own crests and floors now join the mask, so the next
         // (smaller) octave cannot carve across them.
-        let octave_rounding = p.rounding * rounding_scale * OCTAVE_ONSET;
+        let octave_rounding = rounding * rounding_scale * OCTAVE_ONSET;
         let opens = ease_out(round_toe(steepness * OCTAVE_ONSET, octave_rounding));
-        mask = pow_inv(mask, p.detail) * opens;
+        mask = pow_inv(mask, detail) * opens;
 
         ridge = lerp(ridge, w.cosine, ridge_mask);
         ridge_mask *= ease_out(steepness * RIDGE_OCTAVE_ONSET);
@@ -607,7 +699,11 @@ pub fn sample(
         // what makes eroded peaks read as pointed. The pipeline renormalizes
         // afterwards, so all it costs is a little extra contrast.
         height: carved,
-        ridge: ridge * (1.0 - ridge_mask),
+        // Sediment opacity is folded in here rather than passed down to the
+        // shader as its own field: the ridge map is already the thing that
+        // says where alluvium goes, and scaling it by the local opacity means
+        // the material needs no idea that bands exist.
+        ridge: ridge * (1.0 - ridge_mask) * p.sediment,
     }
 }
 
@@ -739,12 +835,12 @@ fn normalize_or(v: [f32; 2], fallback: [f32; 2]) -> [f32; 2] {
 /// is read over: `flow_reach` gully wavelengths across, clamped so tiny maps
 /// and tiny scales stay sane. Shared with the GPU kernel so both sample the
 /// same slope.
-pub fn stencil_radius(size: u32, params: &ErosionShape) -> u32 {
+pub fn stencil_radius(size: u32, scale: f32) -> u32 {
     // The ceiling is size/2 rather than size/4 so that it only guards against
     // a stencil wider than the map. At size/4 it bound at `scale` 0.167 —
     // a third of the way along the gully-size slider — after which the flow
     // stencil silently stopped widening with the gullies it was measuring for.
-    ((params.scale * FLOW_REACH * 0.5 * size as f32).round() as u32).clamp(1, (size / 2).max(1))
+    ((scale * FLOW_REACH * 0.5 * size as f32).round() as u32).clamp(1, (size / 2).max(1))
 }
 
 /// How many octaves this map can actually resolve — every one whose stripes
@@ -756,8 +852,8 @@ pub fn stencil_radius(size: u32, params: &ErosionShape) -> u32 {
 /// Callers pass the result to [`sample`], so a 256² preview and a 1024²
 /// export agree on everything they can both resolve, and the export simply
 /// carries further.
-pub fn effective_octaves(size: u32, params: &ErosionShape) -> u32 {
-    let mut texels = params.scale * size as f32;
+pub fn effective_octaves(size: u32, scale: f32) -> u32 {
+    let mut texels = scale * size as f32;
     let mut n = 0;
     while n < MAX_OCTAVES && texels >= MIN_TEXELS_PER_GULLY {
         texels /= LACUNARITY;
@@ -806,75 +902,51 @@ pub fn apply(data: &mut [f32], size: u32, strata: &Strata, params: &ErosionFilte
     let p = params.sanitized();
     let mut src = normalized(data);
     crate::strata::apply(&mut src, size, strata);
-    let per = per_zone(size, &p);
+    let shared = Shared::of(&p, size);
+    let r = stencil_radius(size, p.scale);
+    let inv = 1.0 / size as f32;
     for y in 0..size {
         for x in 0..size {
             let i = (y * size + x) as usize;
-            data[i] = src[i] + banded(&src, size, (x, y), &p, &per, seed).height;
+            let uv = [x as f32 * inv, y as f32 * inv];
+            let grad = gradient_at(&src, size, x, y, r);
+            let s = banded(src[i], &p).map(|shape| sample(uv, src[i], grad, &shape, shared, seed));
+            data[i] = src[i] + s.map_or(0.0, |s| s.height);
         }
     }
 }
 
-/// Per-band octave count and stencil radius, both derived from the band's own
-/// gully scale. Hoisted out of the inner loop; the kernel does the same on the
-/// host side, in `noise.rs`.
-fn per_zone(size: u32, p: &ErosionFilter) -> [(u32, u32); 3] {
-    p.zones.map(|z| {
-        (
-            effective_octaves(size, &z.shape),
-            stencil_radius(size, &z.shape),
-        )
-    })
-}
-
-/// The filter at one texel: each band's sample, weighted by that band's share
-/// of this altitude and summed.
+/// The shape to carve this texel with: the three bands' settings interpolated
+/// at this altitude. `None` where no band is live, which is a real off switch
+/// and not a shape with zero in it.
 ///
-/// The height output is an *offset*, which is why the bands can simply be
-/// added: a band that is switched off contributes nothing and that ground
-/// keeps its input shape, with the weight ramp doing the fading. The ridge map
-/// rides along on the same weights, so a band that is off deposits no sediment
-/// either — no gully, no alluvium, per band as well as overall.
-fn banded(
-    src: &[f32],
-    size: u32,
-    at: (u32, u32),
-    p: &ErosionFilter,
-    per: &[(u32, u32); 3],
-    seed: u32,
-) -> FilterSample {
-    let (x, y) = at;
-    let uv = [x as f32 / size as f32, y as f32 / size as f32];
-    let i = (y * size + x) as usize;
-    let w = zone_weights(src[i], p);
-    let mut out = FilterSample {
-        height: 0.0,
-        ridge: 0.0,
-    };
+/// The decomposition is deliberate. `live` is how much of this altitude is
+/// claimed by a band that is switched on; the *character* is the average of
+/// those bands alone, so switching the alpine band off does not drag the
+/// montane band's numbers toward zero and change what its gullies look like.
+/// The *amount* is then scaled by `live`, so the carving fades out across the
+/// crossfade instead of ending on a contour. All three on gives `live == 1`
+/// and the plain weighted average, which is the case every existing scene is
+/// in.
+fn banded(height: f32, p: &ErosionFilter) -> Option<ErosionShape> {
+    let w = zone_weights(height, p);
+    let mut shape = ErosionShape::ZERO;
+    let mut live = 0.0;
     for (b, zone) in p.zones.iter().enumerate() {
         // Zero, not an epsilon: `smoothstep` saturates *exactly*, so outside
-        // the crossfade a band's weight is 0.0 and this skips it. A threshold
-        // would skip no more texels than that — the only weights between it
-        // and zero are inside the blend, where the band is wanted — and would
-        // cost the partition its exactness at the tails.
+        // the crossfade a band's weight is 0.0 and this skips it.
         if !zone.on || w[b] <= 0.0 {
             continue;
         }
-        let (octaves, r) = per[b];
-        let grad = gradient_at(src, size, x, y, r);
-        let s = sample(
-            uv,
-            src[i],
-            grad,
-            &zone.shape,
-            p.altitude_bias,
-            octaves,
-            seed,
-        );
-        out.height += s.height * w[b];
-        out.ridge += s.ridge * w[b];
+        shape.accumulate(&zone.shape, w[b]);
+        live += w[b];
     }
-    out
+    if live <= 0.0 {
+        return None;
+    }
+    let mut out = shape.scaled(1.0 / live);
+    out.strength *= live;
+    Some(out)
 }
 
 /// Ridge map for the whole grid: −1 in creases, +1 on ridges. Kept separate so
@@ -889,12 +961,18 @@ pub fn ridge_map(
     let p = params.sanitized();
     let mut src = normalized(data);
     crate::strata::apply(&mut src, size, strata);
-    let per = per_zone(size, &p);
+    let shared = Shared::of(&p, size);
+    let r = stencil_radius(size, p.scale);
+    let inv = 1.0 / size as f32;
     let mut out = vec![0.0; (size * size) as usize];
     for y in 0..size {
         for x in 0..size {
             let i = (y * size + x) as usize;
-            out[i] = banded(&src, size, (x, y), &p, &per, seed).ridge;
+            let uv = [x as f32 * inv, y as f32 * inv];
+            let grad = gradient_at(&src, size, x, y, r);
+            out[i] = banded(src[i], &p).map_or(0.0, |shape| {
+                sample(uv, src[i], grad, &shape, shared, seed).ridge
+            });
         }
     }
     out
@@ -990,13 +1068,13 @@ mod tests {
         // Every point moves by at most Σ strengthᵢ — the bound the UI's
         // strength slider implicitly promises. With every band at the same
         // shape the weights sum to one, so the bound is the single-band one.
-        let p = ErosionShape::default();
+        let p = ErosionFilter::default();
         let before = base(128);
         let mut after = before.clone();
-        apply(&mut after, 128, &no_beds(), &ErosionFilter::uniform(p), 11);
+        apply(&mut after, 128, &no_beds(), &p, 11);
         let mut budget = 0.0;
-        let mut s = p.strength * p.scale;
-        for _ in 0..effective_octaves(128, &p) {
+        let mut s = p.zones[MONTANE].shape.strength * p.scale;
+        for _ in 0..effective_octaves(128, p.scale) {
             budget += s;
             s *= GAIN;
         }
@@ -1010,12 +1088,12 @@ mod tests {
 
     #[test]
     fn octaves_follow_what_the_map_can_resolve() {
-        let p = ErosionShape::default();
+        let p = ErosionFilter::default().scale;
         // Never over the loop bound, never fewer than one, and monotonic in
         // resolution — doubling the map can only ever add detail.
         let counts: Vec<u32> = [16u32, 64, 256, 512, 1024, 4096]
             .iter()
-            .map(|s| effective_octaves(*s, &p))
+            .map(|s| effective_octaves(*s, p))
             .collect();
         assert!(
             counts.iter().all(|n| (1..=MAX_OCTAVES).contains(n)),
@@ -1027,11 +1105,9 @@ mod tests {
             "resolution never mattered"
         );
         // And a map coarse and large enough saturates at the loop bound.
-        let huge = ErosionShape { scale: 0.5, ..p };
-        assert_eq!(effective_octaves(4096, &huge), MAX_OCTAVES);
+        assert_eq!(effective_octaves(4096, 0.5), MAX_OCTAVES);
         // Coarser gullies resolve for longer: scale is the count control now.
-        let coarse = ErosionShape { scale: 0.4, ..p };
-        assert!(effective_octaves(256, &coarse) > effective_octaves(256, &p));
+        assert!(effective_octaves(256, 0.4) > effective_octaves(256, p));
     }
 
     /// The whole point of pruning: a document that predates the current field
@@ -1045,14 +1121,16 @@ mod tests {
                        "lacunarity":2.0,"ridge_rounding":0.3,"crease_rounding":0.1,
                        "flow_reach":2.0,"assumed_slope":1.0}"#;
         let p: ErosionFilter = serde_json::from_str(json).unwrap();
+        // The gully size was a shape field then and is a filter field now,
+        // so the migration has to move it as well as fan it out.
+        assert_eq!(p.scale, 0.2);
         for (b, z) in p.zones.iter().enumerate() {
             assert!(z.on, "band {b} arrived switched off");
             assert_eq!(z.shape.strength, 0.9, "band {b}");
-            assert_eq!(z.shape.scale, 0.2, "band {b}");
             // Dropped fields are gone; what they don't name comes from Default.
-            assert_eq!(z.shape.rounding, ErosionShape::default().rounding);
+            assert_eq!(z.shape.gully_weight, ErosionShape::default().gully_weight);
+            assert_eq!(z.shape.sediment, ErosionShape::default().sediment);
         }
-        assert_eq!(p.sediment, ErosionFilter::default().sediment);
         assert_eq!(p.treeline, ErosionFilter::default().treeline);
         // …and it re-serializes in the current shape, so loading and saving
         // migrates the file rather than leaving it on the old wire format.
@@ -1142,38 +1220,60 @@ mod tests {
     }
 
     /// Three identical bands are the filter as it was before it had any, so
-    /// the band machinery must be invisible at that setting — not merely
-    /// close, but within the float noise of summing three weights that add to
-    /// one instead of multiplying by one.
+    /// the band machinery must be invisible at that setting. Under the
+    /// per-texel parameter blend that is nearly exact rather than exact: the
+    /// weights sum to one but are summed in floating point, so the blended
+    /// shape can miss by an ulp.
     #[test]
     fn identical_bands_are_the_unbanded_filter() {
-        let size = 128;
-        let shape = ErosionShape::default();
-        let per = per_zone(size, &ErosionFilter::uniform(shape));
-        let mut src = base(size);
-        crate::strata::apply(&mut src, size, &no_beds());
-        let p = ErosionFilter::uniform(shape).sanitized();
-        let inv = 1.0 / size as f32;
-        let mut worst = 0.0f32;
-        for y in 0..size {
-            for x in 0..size {
-                let i = (y * size + x) as usize;
-                let uv = [x as f32 * inv, y as f32 * inv];
-                let one = sample(
-                    uv,
-                    src[i],
-                    gradient_at(&src, size, x, y, per[0].1),
-                    &shape,
-                    p.altitude_bias,
-                    per[0].0,
-                    3,
-                );
-                let three = banded(&src, size, (x, y), &p, &per, 3);
-                worst = worst.max((one.height - three.height).abs());
-                worst = worst.max((one.ridge - three.ridge).abs());
+        let p = ErosionFilter::default().sanitized();
+        for i in -20..=120 {
+            let h = i as f32 / 100.0;
+            let got = banded(h, &p).expect("every altitude is live");
+            let want = p.zones[MONTANE].shape;
+            for (name, a, b) in [
+                ("strength", got.strength, want.strength),
+                ("gully_weight", got.gully_weight, want.gully_weight),
+                ("slope_onset", got.slope_onset, want.slope_onset),
+                ("flat_guard", got.flat_guard, want.flat_guard),
+                ("sediment", got.sediment, want.sediment),
+            ] {
+                assert!((a - b).abs() < 1e-6, "{name} at {h}: {a} != {b}");
             }
         }
-        assert!(worst < 1e-6, "bands changed a uniform filter by {worst}");
+    }
+
+    /// Switching a band off must fade the *amount* to nothing over that band
+    /// without dragging the other bands' character toward zero on the way —
+    /// which is the failure mode a naive weighted average would have.
+    #[test]
+    fn an_off_band_fades_the_amount_not_the_character() {
+        let mut p = ErosionFilter::default();
+        p.zones[ALPINE].shape.slope_onset = 1.9;
+        p.zones[ALPINE].on = false;
+        let p = p.sanitized();
+
+        // Deep in the montane band, nothing has changed at all.
+        let mid = banded((p.treeline + p.snowline) * 0.5, &p).expect("montane is live");
+        assert!((mid.strength - p.zones[MONTANE].shape.strength).abs() < 1e-6);
+        assert!((mid.slope_onset - p.zones[MONTANE].shape.slope_onset).abs() < 1e-6);
+
+        // Deep in the alpine band, nothing is carved at all.
+        assert!(banded(1.0, &p).is_none(), "the off band still carved");
+
+        // And in the crossfade the strength falls away while the character
+        // stays exactly the live band's — not a blend toward the dead one.
+        let edge = banded(p.snowline, &p).expect("half the crossfade is live");
+        assert!(
+            (edge.slope_onset - p.zones[MONTANE].shape.slope_onset).abs() < 1e-6,
+            "the dead band bled its coverage in: {}",
+            edge.slope_onset
+        );
+        assert!(
+            edge.strength < p.zones[MONTANE].shape.strength * 0.75,
+            "the amount did not fade: {}",
+            edge.strength
+        );
     }
 
     /// Bands are worth having only if they actually carve differently.
@@ -1184,16 +1284,14 @@ mod tests {
         let mut split = ErosionFilter::default();
         split.zones[LOWLAND].shape = ErosionShape {
             strength: 0.15,
-            scale: 0.3,
-            rounding: 0.8,
             flat_guard: 1.2,
+            gully_weight: 0.1,
             ..ErosionShape::default()
         };
         split.zones[ALPINE].shape = ErosionShape {
             strength: 1.4,
-            scale: 0.06,
-            rounding: 0.0,
             slope_onset: 0.8,
+            gully_weight: 1.0,
             ..ErosionShape::default()
         };
         let (mut flat, mut banded_out) = (src.clone(), src.clone());
@@ -1250,25 +1348,25 @@ mod tests {
                 on: true,
                 shape: ErosionShape {
                     strength: f32::INFINITY,
-                    scale: 0.0,
-                    detail: 0.0,
                     gully_weight: 12.0,
-                    rounding: -1.0,
                     slope_onset: 0.0,
                     flat_guard: -1.0,
+                    sediment: -3.0,
                 },
             }; 3],
             treeline: f32::NAN,
             snowline: -4.0,
             blend: 0.0,
             altitude_bias: f32::NAN,
-            sediment: -3.0,
+            scale: 0.0,
+            detail: 0.0,
+            rounding: -1.0,
         }
         .sanitized();
         let s = p.zones[MONTANE].shape;
-        assert!(s.scale > 0.0 && s.strength.is_finite());
+        assert!(p.scale > 0.0 && s.strength.is_finite());
         assert!(p.snowline >= p.treeline && p.blend > 0.0);
-        assert!(effective_octaves(64, &s) <= MAX_OCTAVES);
+        assert!(effective_octaves(64, p.scale) <= MAX_OCTAVES);
         let mut d = base(64);
         apply(&mut d, 64, &no_beds(), &p, 0);
         assert!(d.iter().all(|h| h.is_finite()));

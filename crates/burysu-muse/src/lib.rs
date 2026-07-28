@@ -158,10 +158,9 @@ compose:  terrain <style> [scale=..] [seed=..] · water [level=..] · sky <prese
           material <name> · <shape> [xN] · clear
 shape:    structure island|coast|rift|dome|crater|plain [amount=] [size=] [warp=]
           bedding [off] [amount=] [beds=] [dip=]
-          filter [off] [strength=] [gully=] [protect=] [concentration=]
-                 [sediment=] [treeline=] [snowline=] [blend=]
-          filter zone=lowland|montane|alpine [on|off] [strength=] [gully=]
-                 (three altitude bands; no zone means all three at once)
+          filter [off] [gully=] [concentration=] [treeline=] [snowline=]
+          filter zone=lowland|montane|alpine [on|off] [strength=] [protect=]
+                 [sediment=]   (gully size is one setting for the whole map)
           plants [off] [density=] [size=] [bare=] [steep=]
                  (bare: leave the flats bare · steep: where they give up a slope)
           erode [thermal|hydraulic] [light|medium|heavy]
@@ -418,14 +417,20 @@ mod tests {
             erosion.expect("filter lost")
         };
 
-        apply(&mut scene, "filter zone=alpine strength=1.4 gully=0.05");
+        apply(
+            &mut scene,
+            "filter zone=alpine strength=1.4 sediment=0.1 gully=0.05",
+        );
         let e = filter(&scene);
         let d = burysu_core::ErosionShape::default();
         assert_eq!(e.zones[burysu_core::ALPINE].shape.strength, 1.4);
-        assert_eq!(e.zones[burysu_core::ALPINE].shape.scale, 0.05);
+        assert_eq!(e.zones[burysu_core::ALPINE].shape.sediment, 0.1);
+        // …and the gully size, which is not a band setting, landed on the
+        // filter regardless of the zone the line named.
+        assert_eq!(e.scale, 0.05);
         for b in [burysu_core::LOWLAND, burysu_core::MONTANE] {
             assert_eq!(e.zones[b].shape.strength, d.strength, "band {b} moved");
-            assert_eq!(e.zones[b].shape.scale, d.scale, "band {b} moved");
+            assert_eq!(e.zones[b].shape.sediment, d.sediment, "band {b} moved");
         }
 
         apply(&mut scene, "filter zone=lowland off");

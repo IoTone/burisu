@@ -85,12 +85,27 @@ pub fn material_beach(name: &str) -> [f32; 3] {
 /// sorted, dry, fine-grained rock flour against vegetated or shadowed ground.
 /// On volcanic terrain it inverts: the slope is already pale ash, and the
 /// drainage lines are where the ash has been scoured back to wet basalt.
-pub fn material_sediment(name: &str) -> [f32; 3] {
+///
+/// **Three tones, not one**, indexed by the erosion filter's own altitude
+/// bands (`erosion::LOWLAND`, `MONTANE`, `ALPINE`). A deposit is sorted by
+/// how far it has travelled: what lies in a summit couloir is angular frost
+/// debris off the face above it, what lies on a mid-slope is coarse washed
+/// grit, and what reaches a valley floor has been ground fine and mixed with
+/// whatever grows there. Painting all three the same tone is the tell that
+/// the sediment is a texture rather than a deposit.
+///
+/// This costs no control: the palette owns colour, the Lab owns amounts, and
+/// the *amount* per band is already an erosion setting.
+pub fn material_sediment(name: &str) -> [[f32; 3]; 3] {
     match name {
-        "desert" => [0.80, 0.70, 0.53],   // pale wash silt
-        "volcanic" => [0.29, 0.27, 0.26], // ash scoured back to dark basalt
-        "arctic" => [0.63, 0.67, 0.71],   // moraine / rock flour
-        _ => [0.56, 0.52, 0.45],          // alluvium over the verdant palette
+        // Wadi silt, then washed grit, then the pale caprock dust above.
+        "desert" => [[0.74, 0.63, 0.46], [0.80, 0.70, 0.53], [0.86, 0.79, 0.64]],
+        // Ash scoured back to wet basalt; darker and wetter lower down.
+        "volcanic" => [[0.23, 0.22, 0.22], [0.29, 0.27, 0.26], [0.38, 0.36, 0.35]],
+        // Outwash, then till, then rock flour straight off the ice.
+        "arctic" => [[0.55, 0.58, 0.60], [0.63, 0.67, 0.71], [0.74, 0.79, 0.84]],
+        // Dark organic alluvium in the bottoms, scree dust on the tops.
+        _ => [[0.44, 0.41, 0.34], [0.56, 0.52, 0.45], [0.68, 0.66, 0.62]],
     }
 }
 

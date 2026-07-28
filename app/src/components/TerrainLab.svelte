@@ -381,10 +381,6 @@
         <input type="range" min="0" max="1.6" step="0.01" value={shape.strength}
           oninput={(e) => editShape((q) => (q.strength = +e.target.value))} />
       </label>
-      <label>gully size <b>{shape.scale.toFixed(3)}</b>
-        <input type="range" min="0.03" max="0.5" step="0.005" value={shape.scale}
-          oninput={(e) => editShape((q) => (q.scale = +e.target.value))} />
-      </label>
       <label>coverage <b>{shape.slope_onset.toFixed(2)}</b>
         <input type="range" min="0.05" max="2" step="0.01" value={shape.slope_onset}
           oninput={(e) => editShape((q) => (q.slope_onset = +e.target.value))} />
@@ -393,22 +389,30 @@
         <input type="range" min="0" max="2" step="0.01" value={shape.flat_guard}
           oninput={(e) => editShape((q) => (q.flat_guard = +e.target.value))} />
       </label>
-      <label>detail spread <b>{shape.detail.toFixed(2)}</b>
-        <input type="range" min="0.2" max="4" step="0.05" value={shape.detail}
-          oninput={(e) => editShape((q) => (q.detail = +e.target.value))} />
-      </label>
       <label>gully weight <b>{shape.gully_weight.toFixed(2)}</b>
         <input type="range" min="0" max="1" step="0.01" value={shape.gully_weight}
           oninput={(e) => editShape((q) => (q.gully_weight = +e.target.value))} />
       </label>
-      <label>rounding <b>{shape.rounding.toFixed(2)}</b>
-        <input type="range" min="0" max="0.6" step="0.01" value={shape.rounding}
-          oninput={(e) => editShape((q) => (q.rounding = +e.target.value))} />
+      <label>sediment <b>{shape.sediment.toFixed(2)}</b>
+        <input type="range" min="0" max="1" step="0.01" value={shape.sediment}
+          oninput={(e) => editShape((q) => (q.sediment = +e.target.value))} />
       </label>
       <p class="muted small">
-        The seven above belong to the <em>{BANDS[band]}</em> band alone. The
-        five below are shared by all three.
+        The five above belong to the <em>{BANDS[band]}</em> band alone. The
+        rest are shared by all three.
       </p>
+      <label>gully size <b>{erosion.scale.toFixed(3)}</b>
+        <input type="range" min="0.03" max="0.5" step="0.005" value={erosion.scale}
+          oninput={(e) => editErosion((q) => (q.scale = +e.target.value))} />
+      </label>
+      <label>detail spread <b>{erosion.detail.toFixed(2)}</b>
+        <input type="range" min="0.2" max="4" step="0.05" value={erosion.detail}
+          oninput={(e) => editErosion((q) => (q.detail = +e.target.value))} />
+      </label>
+      <label>rounding <b>{erosion.rounding.toFixed(2)}</b>
+        <input type="range" min="0" max="0.6" step="0.01" value={erosion.rounding}
+          oninput={(e) => editErosion((q) => (q.rounding = +e.target.value))} />
+      </label>
       <label>treeline <b>{(erosion.treeline * 100).toFixed(0)}%</b>
         <input type="range" min="0" max="1" step="0.01" value={erosion.treeline}
           oninput={(e) => editErosion((q) => (q.treeline = +e.target.value))} />
@@ -417,27 +421,35 @@
         <input type="range" min="0" max="1" step="0.01" value={erosion.snowline}
           oninput={(e) => editErosion((q) => (q.snowline = +e.target.value))} />
       </label>
-      <label>band blend <b>{(erosion.blend * 100).toFixed(0)}%</b>
-        <input type="range" min="0.005" max="0.4" step="0.005" value={erosion.blend}
-          oninput={(e) => editErosion((q) => (q.blend = +e.target.value))} />
-      </label>
       <label>concentration <b>{biasWord(erosion.altitude_bias)}</b>
         <input type="range" min="-1" max="1" step="0.02" value={erosion.altitude_bias}
           oninput={(e) => editErosion((q) => (q.altitude_bias = +e.target.value))} />
-      </label>
-      <label>sediment <b>{erosion.sediment.toFixed(2)}</b>
-        <input type="range" min="0" max="1" step="0.01" value={erosion.sediment}
-          oninput={(e) => editErosion((q) => (q.sediment = +e.target.value))} />
       </label>
       <p class="muted small">
         A hillside does not weather the same way at every height. Below the
         treeline soil and roots spread the water and round everything off;
         between the lines bare rock takes branching gullies; above the snowline
-        frost and avalanche cut steeper and finer, and only where the ground is
-        steep enough to shed. The two lines are read against the same relief
-        the palette paints against, so the band you are editing is the band you
-        can see. Switching one off fades the carving out across the blend
-        rather than ending it on a contour.
+        frost and avalanche cut only where the ground is steep enough to shed.
+        The settings are interpolated across the two lines, so there is one
+        gully system on the map and the bands change its character rather than
+        its existence. Switching one off fades the carving out across that
+        change rather than ending it on a contour.
+      </p>
+      <p class="muted small">
+        <em>Gully size</em> is the one setting that <em>cannot</em> be per
+        band: the octave count and the slope stencil are both derived from it
+        as whole numbers, and interpolating it steps them — a terrace
+        following the treeline, which is the artefact the bands exist to
+        avoid. <em>Detail spread</em> and <em>rounding</em> sit with it because
+        they describe the same thing, what the gullies look like, and because
+        sweeping either in one band alone measured under a fifth of what
+        strength does.
+      </p>
+      <p class="muted small">
+        <em>Sediment</em> is per band because deposition does not follow the
+        carving: debris leaves the summits and arrives in the valleys. Its
+        <em>tone</em> is regional too and comes from the palette — frost debris
+        in a couloir, washed grit mid-slope, fine silt on a valley floor.
       </p>
       <p class="muted small">
         <em>Protect flats</em> is the slope below which nothing is carved at

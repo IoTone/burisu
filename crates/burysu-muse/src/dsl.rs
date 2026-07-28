@@ -28,13 +28,14 @@ Each action is an object with an "op" field:
 {"op":"plants","off":<bool>,"density":<0-5>,"size":<0.2-3>,"bare_flats":<0-1>,
    "steep_limit":<0.3-1.6>}
 {"op":"filter","off":<bool>,"on":<bool>,"zone":"lowland"|"montane"|"alpine",
-   "strength":<0-2>,"gully_size":<0.01-1>,"protect_flats":<0-2>,
-   "concentration":<-1..1>,"sediment":<0-1>,
+   "strength":<0-2>,"protect_flats":<0-2>,"sediment":<0-1>,
+   "gully_size":<0.01-1>,"concentration":<-1..1>,
    "treeline":<0-1>,"snowline":<0-1>,"blend":<0.005-0.4>}
-   The filter carves in three altitude bands. With no "zone", strength,
-   gully_size and protect_flats apply to all three and "off" removes the
-   filter; with one they apply to that band and "off"/"on" switch it.
-   concentration, sediment and the two lines are always shared.
+   The filter carves in three altitude bands. strength, protect_flats and
+   sediment are per band: with no "zone" they apply to all three and "off"
+   removes the filter, with one they apply to that band and "off"/"on"
+   switch it. gully_size, concentration and the two lines are always shared
+   and ignore "zone".
 {"op":"water","level":"valley_floor"|"shallow"|"deep"|{"absolute":<0-1>}}
 {"op":"set_water","level":<same as water>}   moves the water instead of adding
 {"op":"sky","preset":"clear-day"|"dusk"|"night"|"overcast"}

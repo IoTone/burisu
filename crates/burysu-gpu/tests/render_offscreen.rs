@@ -5,6 +5,14 @@
 
 use burysu_gpu::{OrbitCamera, Renderer};
 
+/// The filter with one sediment opacity in every band — how a single global
+/// `sediment` setting behaved before deposition became regional.
+fn sedimented(sediment: f32) -> burysu_core::ErosionFilter {
+    let mut f = burysu_core::ErosionFilter::default();
+    f.set_all(|s| s.sediment = sediment);
+    f
+}
+
 #[test]
 fn offscreen_frame_contains_terrain() {
     let _gpu = burysu_gpu::gpu_test_lock();
@@ -124,9 +132,7 @@ fn scene_mirror_renders_objects() {
 /// CPU-side unit tests, so they are pinned here, in rendered pixels.
 #[test]
 fn sediment_and_erosion_amounts_reach_the_frame() {
-    use burysu_core::{
-        Command, Document, ErosionFilter, NoiseParams, ObjectKind, TerrainSource, Transform,
-    };
+    use burysu_core::{Command, Document, NoiseParams, ObjectKind, TerrainSource, Transform};
 
     let _gpu = burysu_gpu::gpu_test_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
@@ -145,10 +151,7 @@ fn sediment_and_erosion_amounts_reach_the_frame() {
         height_scale: 0.55,
         material: String::new(),
         strata: None,
-        erosion: Some(ErosionFilter {
-            sediment,
-            ..ErosionFilter::default()
-        }),
+        erosion: Some(sedimented(sediment)),
         vegetation: None,
         thermal_passes: thermal,
         hydraulic_passes: hydraulic,
@@ -252,8 +255,7 @@ fn the_erosion_bands_reach_the_frame_separately() {
     let mut split = ErosionFilter::default();
     split.zones[ALPINE].shape = ErosionShape {
         strength: 1.6,
-        scale: 0.05,
-        rounding: 0.0,
+        slope_onset: 1.2,
         ..ErosionShape::default()
     };
     doc.dispatch(Command::SetKind {
@@ -381,10 +383,7 @@ fn zero_strength_erases_the_sediment_it_drew() {
     // Draw plenty of sediment...
     doc.dispatch(Command::SetKind {
         id,
-        kind: terrain(Some(ErosionFilter {
-            sediment: 1.0,
-            ..ErosionFilter::default()
-        })),
+        kind: terrain(Some(sedimented(1.0))),
     })
     .unwrap();
     assert_ne!(render(&mut renderer, &doc), bare);
@@ -394,8 +393,17 @@ fn zero_strength_erases_the_sediment_it_drew() {
     doc.dispatch(Command::SetKind {
         id,
         kind: terrain(Some(ErosionFilter {
-            sediment: 1.0,
-            ..ErosionFilter::off()
+            // Sediment opacity is still 1 in every band: the point is that
+            // there is nothing left for it to paint.
+            zones: [burysu_core::ErosionZone {
+                on: true,
+                shape: burysu_core::ErosionShape {
+                    strength: 0.0,
+                    sediment: 1.0,
+                    ..burysu_core::ErosionShape::default()
+                },
+            }; 3],
+            ..ErosionFilter::default()
         })),
     })
     .unwrap();

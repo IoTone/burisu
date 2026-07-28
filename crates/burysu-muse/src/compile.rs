@@ -462,11 +462,11 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
                             if let Some(v) = strength {
                                 s.strength = *v;
                             }
-                            if let Some(v) = gully_size {
-                                s.scale = *v;
-                            }
                             if let Some(v) = protect_flats {
                                 s.flat_guard = *v;
+                            }
+                            if let Some(v) = sediment {
+                                s.sediment = *v;
                             }
                         };
                         match zone {
@@ -486,12 +486,14 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
                             None => e.set_all(shape),
                         }
                         // Shared across the bands, so a named band does not
-                        // narrow where these land.
+                        // narrow where these land. The gully size is here
+                        // rather than in `shape` because it *cannot* be per
+                        // band — see `ErosionFilter::scale`.
+                        if let Some(v) = gully_size {
+                            e.scale = *v;
+                        }
                         if let Some(v) = concentration {
                             e.altitude_bias = *v;
-                        }
-                        if let Some(v) = sediment {
-                            e.sediment = *v;
                         }
                         if let Some(v) = treeline {
                             e.treeline = *v;

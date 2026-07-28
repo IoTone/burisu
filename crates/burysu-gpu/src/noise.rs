@@ -22,42 +22,32 @@ struct NoiseUniforms {
     _pad: f32,
 }
 
-/// Mirrors `Zone` in erosion.wgsl. Twelve scalars, so the array stride is a
+/// Mirrors `Zone` in erosion.wgsl. Eight scalars, so the array stride is a
 /// multiple of 16 under either side's layout rules.
 #[repr(C)]
 #[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
 struct ZoneUniforms {
-    /// Both derived from this band's own gully scale, not dialled — see
-    /// `erosion::effective_octaves` and `erosion::stencil_radius`.
-    octaves: u32,
-    stencil: u32,
     on: u32,
-    _pad0: u32,
     strength: f32,
-    scale: f32,
-    detail: f32,
     gully_weight: f32,
-    rounding: f32,
     slope_onset: f32,
     flat_guard: f32,
+    sediment: f32,
+    _pad0: f32,
     _pad1: f32,
 }
 
-impl ZoneUniforms {
-    fn new(size: u32, z: &burysu_core::ErosionZone) -> Self {
+impl From<&burysu_core::ErosionZone> for ZoneUniforms {
+    fn from(z: &burysu_core::ErosionZone) -> Self {
         let s = z.shape;
         Self {
-            octaves: burysu_core::erosion::effective_octaves(size, &s),
-            stencil: burysu_core::erosion::stencil_radius(size, &s),
             on: u32::from(z.on),
-            _pad0: 0,
             strength: s.strength,
-            scale: s.scale,
-            detail: s.detail,
             gully_weight: s.gully_weight,
-            rounding: s.rounding,
             slope_onset: s.slope_onset,
             flat_guard: s.flat_guard,
+            sediment: s.sediment,
+            _pad0: 0.0,
             _pad1: 0.0,
         }
     }
@@ -74,6 +64,13 @@ struct FilterUniforms {
     /// two sides to disagree about; the copy lands at `range_lo`.
     range_lo: f32,
     range_hi: f32,
+    /// Both derived from `scale`, which is shared by the whole map — see
+    /// `ErosionFilter::scale` for why it could not be per band.
+    octaves: u32,
+    stencil: u32,
+    scale: f32,
+    detail: f32,
+    rounding: f32,
     treeline: f32,
     snowline: f32,
     blend: f32,
@@ -81,7 +78,6 @@ struct FilterUniforms {
     strata_amount: f32,
     strata_steps: f32,
     strata_tilt: f32,
-    _pad: f32,
     zones: [ZoneUniforms; 3],
 }
 
@@ -670,6 +666,11 @@ impl NoiseGen {
                 seed,
                 range_lo: 0.0,
                 range_hi: 1.0,
+                octaves: burysu_core::erosion::effective_octaves(self.size, p.scale),
+                stencil: burysu_core::erosion::stencil_radius(self.size, p.scale),
+                scale: p.scale,
+                detail: p.detail,
+                rounding: p.rounding,
                 treeline: p.treeline,
                 snowline: p.snowline,
                 blend: p.blend,
@@ -677,8 +678,7 @@ impl NoiseGen {
                 strata_amount: st.amount,
                 strata_steps: st.steps,
                 strata_tilt: st.tilt,
-                _pad: 0.0,
-                zones: std::array::from_fn(|b| ZoneUniforms::new(self.size, &p.zones[b])),
+                zones: std::array::from_fn(|b| (&p.zones[b]).into()),
             }),
         );
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {

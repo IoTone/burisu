@@ -64,29 +64,32 @@ fn no_beds() -> Strata {
     }
 }
 
-/// Three bands that share nothing: different depths, different gully sizes
-/// (so different octave counts *and* different gradient stencils), different
-/// rounding and different guards.
+/// Three bands that share nothing a band is allowed to disagree about:
+/// different depths, rounding, guards, spread, weighting and deposition. The
+/// gully size is not among them — it is one setting for the whole map.
 fn spread() -> ErosionFilter {
     let shapes = [
         ErosionShape {
             strength: 0.25,
-            scale: 0.28,
-            rounding: 0.7,
             flat_guard: 1.3,
-            ..ErosionShape::default()
+            gully_weight: 0.15,
+            slope_onset: 1.4,
+            sediment: 0.9,
         },
         ErosionShape::default(),
         ErosionShape {
             strength: 1.3,
-            scale: 0.06,
-            rounding: 0.0,
+            flat_guard: 0.0,
             slope_onset: 0.6,
-            gully_weight: 0.9,
-            ..ErosionShape::default()
+            gully_weight: 0.95,
+            sediment: 0.1,
         },
     ];
     ErosionFilter {
+        // The shared half varied too, so a host struct that put `detail` or
+        // `rounding` in the wrong slot shows up here.
+        detail: 2.6,
+        rounding: 0.35,
         zones: shapes.map(|shape| ErosionZone { on: true, shape }),
         ..ErosionFilter::default()
     }
@@ -107,27 +110,31 @@ fn gpu_filter_matches_cpu_reference() {
         (
             "sharp",
             no_beds(),
-            uniform(ErosionShape {
-                strength: 0.9,
+            ErosionFilter {
                 scale: 0.1,
                 rounding: 0.0,
                 detail: 3.0,
-                gully_weight: 1.0,
-                ..shape
-            }),
+                ..uniform(ErosionShape {
+                    strength: 0.9,
+                    gully_weight: 1.0,
+                    ..shape
+                })
+            },
         ),
         (
             "soft",
             no_beds(),
-            uniform(ErosionShape {
-                strength: 0.3,
+            ErosionFilter {
                 scale: 0.3,
                 rounding: 0.5,
                 detail: 0.7,
-                gully_weight: 0.25,
-                slope_onset: 1.5,
-                ..shape
-            }),
+                ..uniform(ErosionShape {
+                    strength: 0.3,
+                    gully_weight: 0.25,
+                    slope_onset: 1.5,
+                    ..shape
+                })
+            },
         ),
         // The two operators added after the filter: the bedding that shapes
         // the input, and the bias that decides which end of the hill it cuts.
@@ -161,9 +168,8 @@ fn gpu_filter_matches_cpu_reference() {
             },
         ),
         // Three bands that disagree about everything a band can disagree
-        // about — including the gully scale, which drives both the octave
-        // count and the gradient stencil, so this is the case that catches a
-        // host struct whose per-band derived values landed in the wrong slot.
+        // about, blended per texel — the case that catches a host struct
+        // whose per-band fields landed in the wrong slot.
         (
             "banded",
             no_beds(),
