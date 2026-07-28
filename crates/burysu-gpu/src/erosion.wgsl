@@ -89,6 +89,8 @@ const OCTAVE_ONSET: f32 = 1.25;
 const INPUT_ROUNDING: f32 = 0.1;
 const RIDGE_INPUT_ONSET: f32 = 2.24;
 const RIDGE_OCTAVE_ONSET: f32 = 1.5;
+// Half-width of the flat guard's rounded corner, as a fraction of the guard.
+const FLAT_GUARD_SOFT: f32 = 0.5;
 // Promoted out of the UI — see the Rust reference for the measurements.
 const STRATA_RISER: f32 = 0.34;
 const LACUNARITY: f32 = 2.0;
@@ -96,6 +98,16 @@ const GAIN: f32 = 0.62;
 const ASSUMED_SLOPE: f32 = 1.5;
 const EPS: f32 = 1e-6;
 const TAU: f32 = 6.2831853;
+
+// `x` floored at zero with a corner of half-width `k` rounded onto it. Mirrors
+// `soft_floor` in the Rust reference, which carries the reasoning. `k <= 0`
+// takes the same early return on both sides, so a guard of zero is bit-exact
+// against the `max` this replaced.
+fn soft_floor(x: f32, k: f32) -> f32 {
+  if (k <= 0.0) { return max(x, 0.0); }
+  let h = clamp(0.5 + 0.5 * x / k, 0.0, 1.0);
+  return x * h + k * h * (1.0 - h);
+}
 
 fn ease_out(t: f32) -> f32 {
   let v = 1.0 - clamp(t, 0.0, 1.0);
@@ -184,7 +196,9 @@ fn erosion_at(Z: Zone, uv: vec2f, height: f32, grad: vec2f) -> vec2f {
 
   let slope = max(length(grad), EPS);
   // The foot of the ramp — see the Rust reference.
-  let open = max(slope - Z.flat_guard, 0.0);
+  // Rounded, not clipped — see `soft_floor` in the Rust reference for why a
+  // plain `max` puts a crease along every protected region's edge.
+  let open = soft_floor(slope - Z.flat_guard, Z.flat_guard * FLAT_GUARD_SOFT);
   let input_rounding = F.rounding * INPUT_ROUNDING * Z.slope_onset;
   var mask = ease_out(round_toe(open * Z.slope_onset, input_rounding));
 

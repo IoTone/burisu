@@ -499,6 +499,9 @@ const INPUT_ROUNDING: f32 = 0.1;
 /// come out thin.
 const RIDGE_INPUT_ONSET: f32 = 2.24;
 const RIDGE_OCTAVE_ONSET: f32 = 1.5;
+/// Half-width of the flat guard's rounded corner, as a fraction of the guard
+/// itself — see [`soft_floor`].
+const FLAT_GUARD_SOFT: f32 = 0.5;
 // The four parameters promoted out of the UI. Each is set to the value that
 // measured best over its old slider range.
 
@@ -626,7 +629,14 @@ pub fn sample(
     // The foot of the ramp. Both masks read this rather than the raw slope, so
     // protected ground loses its sediment as well as its gullies — no gully,
     // no alluvium.
-    let open = (slope - p.flat_guard).max(0.0);
+    //
+    // Rounded, not clipped. A plain `max` is continuous in value but not in
+    // slope: the instant the guard is crossed the ramp goes from flat to
+    // rising, and the eye reads a discontinuous *derivative* as an edge. That
+    // edge follows a slope isoline all the way around every protected region,
+    // which is the contour-following crease the rest of this filter is built
+    // to avoid.
+    let open = soft_floor(slope - p.flat_guard, p.flat_guard * FLAT_GUARD_SOFT);
 
     // Mask: 1 = this octave carves, 0 = it fades to the target instead.
     let input_rounding = rounding * INPUT_ROUNDING * p.slope_onset;
@@ -813,6 +823,24 @@ fn round_toe(t: f32, width: f32) -> f32 {
     } else {
         0.5 * t * t / width
     }
+}
+
+/// `x` floored at zero with a corner of half-width `k` rounded onto it: the
+/// standard quadratic smooth-max, exact outside `±k` and continuous in slope
+/// everywhere.
+///
+/// `k` is a *fraction of the guard* rather than an absolute width, which buys
+/// two things. A guard of 1.5 gets a transition proportional to itself instead
+/// of one tuned for some other value. And a guard of zero — the default, and
+/// what every document written before the control existed carries — takes the
+/// early return and is bit-identical to the `max` it replaces, so no preset,
+/// no golden and no parity case moves.
+fn soft_floor(x: f32, k: f32) -> f32 {
+    if k <= 0.0 {
+        return x.max(0.0);
+    }
+    let h = clamp01(0.5 + 0.5 * x / k);
+    x * h + k * h * (1.0 - h)
 }
 
 /// `t` raised to a power about the far end instead of the near one.
@@ -1312,6 +1340,77 @@ mod tests {
             }
         }
         assert!(peaks > 1e-3 && lowlands > 1e-3, "{peaks} / {lowlands}");
+    }
+
+    /// A guard of zero is the clip it replaces, exactly. This is what lets the
+    /// rounding ship without re-tuning anything: every document written before
+    /// the control existed carries `flat_guard: 0.0`, takes the early return,
+    /// and comes out bit-identical.
+    #[test]
+    fn a_zero_guard_is_exactly_the_clip_it_replaces() {
+        for i in -50..=50 {
+            let x = i as f32 * 0.037;
+            assert_eq!(
+                soft_floor(x, 0.0).to_bits(),
+                x.max(0.0).to_bits(),
+                "soft_floor({x}, 0) is not max({x}, 0)"
+            );
+        }
+    }
+
+    /// The point of the rounding: the guard's edge has no *corner* in it.
+    ///
+    /// A plain `max` is continuous in value and not in slope — it goes from
+    /// flat to rising in one step — and a discontinuous derivative reads as an
+    /// edge. Since the guard is a slope threshold, that edge follows a slope
+    /// isoline all the way around every protected region, which is the
+    /// contour-following crease this filter is otherwise built to avoid.
+    ///
+    /// Measured as the largest second difference across the threshold, which is
+    /// what curvature is: the clipped form spikes to the sample spacing, the
+    /// rounded one stays near `h²/2k`. Two orders of magnitude apart, so this
+    /// cannot pass by accident.
+    #[test]
+    fn the_guard_has_no_corner_in_it() {
+        let guard = 0.8f32;
+        let k = guard * FLAT_GUARD_SOFT;
+        let h = 1e-3f32;
+        let worst = |f: &dyn Fn(f32) -> f32| {
+            let mut worst = 0.0f32;
+            // Sweep the slope right across the threshold and out both sides.
+            for i in 0..2000 {
+                let slope = guard - 1.0 + i as f32 * h;
+                let d2 = f(slope - h) - 2.0 * f(slope) + f(slope + h);
+                worst = worst.max(d2.abs());
+            }
+            worst
+        };
+        let clipped = worst(&|slope| (slope - guard).max(0.0));
+        let rounded = worst(&|slope| soft_floor(slope - guard, k));
+
+        assert!(
+            (clipped - h).abs() < h * 0.01,
+            "the clip should spike to the sample spacing; got {clipped}"
+        );
+        assert!(
+            rounded < clipped * 0.05,
+            "the rounded guard still has a corner: {rounded} against {clipped}"
+        );
+        // …and it is still the same ramp away from the corner: exact once the
+        // slope is a full half-width past the guard.
+        for i in 1..40 {
+            let slope = guard + k + i as f32 * 0.05;
+            assert_eq!(
+                soft_floor(slope - guard, k),
+                slope - guard,
+                "the ramp bent at slope {slope}, well past the corner"
+            );
+        }
+        // Below the corner, protected ground is still protected outright.
+        for i in 1..40 {
+            let slope = guard - k - i as f32 * 0.005;
+            assert_eq!(soft_floor(slope - guard, k), 0.0, "leaked at slope {slope}");
+        }
     }
 
     #[test]
