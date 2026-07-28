@@ -115,6 +115,10 @@ Requirements are numbered `FR-<area>-<n>`. "Shall" = required for v1.0.
   after Clay John's *Eroded Terrain Noise* and Felix Westin's fork —
   <https://blog.runevision.com/2026/03/fast-and-gorgeous-erosion-filter.html>. Implemented from the published description; see
   `crates/burysu-core/src/erosion.rs` for what we do differently and why.
+  Rationale for this requirement and the FR-TER-3 amendment above:
+  [ADR 0001](adr/0001-erosion-as-a-filter-not-a-bake.md). For why the octave
+  count is derived rather than dialled, and which controls were cut:
+  [ADR 0002](adr/0002-controls-are-cut-by-measurement.md).
 - **FR-TER-4** The Terrain Lab shall support brush editing of the heightmap: raise,
   lower, smooth, flatten, noise — with size/strength/falloff, applied via compute
   shader at interactive rates.
