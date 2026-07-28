@@ -300,9 +300,11 @@ fn parse_plants(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
 }
 
 fn parse_filter(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
-    let mut off = false;
+    let (mut off, mut on) = (false, false);
     let (mut strength, mut gully_size, mut concentration, mut sediment) = (None, None, None, None);
     let mut protect_flats = None;
+    let (mut treeline, mut snowline, mut blend) = (None, None, None);
+    let mut zone = None;
     for (tok, at) in rest {
         let t = tok.to_ascii_lowercase();
         if let Some((k, v)) = t.split_once('=') {
@@ -312,25 +314,47 @@ fn parse_filter(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
                 "concentration" | "bias" => concentration = Some(num(k, v, *at)?),
                 "sediment" => sediment = Some(num(k, v, *at)?),
                 "protect" | "protect_flats" | "flats" => protect_flats = Some(num(k, v, *at)?),
+                "zone" | "band" => {
+                    zone = Some(Zone::from_word(v).ok_or_else(|| {
+                        err(*at, format!("`{v}` is not lowland, montane or alpine"))
+                    })?)
+                }
+                "treeline" | "trees" => treeline = Some(num(k, v, *at)?),
+                "snowline" | "snow" => snowline = Some(num(k, v, *at)?),
+                "blend" | "fade" => blend = Some(num(k, v, *at)?),
                 _ => return Err(err(*at, format!("unknown option `{k}`"))),
             }
         } else if t == "off" || t == "none" {
             off = true;
+        } else if t == "on" {
+            on = true;
         } else if t == "peaks" {
+            // Bare `peaks`/`lowlands` keep meaning what they meant before the
+            // bands existed — which end of the hill the carving concentrates
+            // on — because that is the phrasing every saved transcript uses.
+            // Naming a band takes `zone=`.
             concentration = Some(0.7);
         } else if t == "lowlands" || t == "base" {
             concentration = Some(-0.7);
-        } else if t != "on" {
+        } else {
             return Err(err(*at, format!("unexpected `{tok}`")));
         }
     }
+    if off && on {
+        return Err(err(0, "`on` and `off` in the same line".to_string()));
+    }
     Ok(Action::Filter {
         off,
+        on,
+        zone,
         strength,
         gully_size,
         concentration,
         sediment,
         protect_flats,
+        treeline,
+        snowline,
+        blend,
     })
 }
 

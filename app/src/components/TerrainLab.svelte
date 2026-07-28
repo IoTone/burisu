@@ -74,13 +74,26 @@
     timer = setTimeout(
       () =>
         editTerrain($snapshot, (k) => {
-          const e = { ...(k.erosion ?? EROSION_DEFAULTS) };
+          // Deep enough to clear the bands: a shallow spread would leave
+          // `zones` aliasing EROSION_DEFAULTS, and the first band edit would
+          // rewrite the module constant the engine handed us.
+          const src = k.erosion ?? EROSION_DEFAULTS;
+          const e = { ...src, zones: src.zones.map((z) => ({ ...z, shape: { ...z.shape } })) };
           mutate(e);
           k.erosion = e;
         }, coalesce),
       150
     );
   }
+
+  // Which band the seven shape sliders are pointed at. A view state, not a
+  // document field — reload and you are back on the middle band, which is the
+  // one that behaves like the filter always did.
+  const BANDS = ['lowland', 'montane', 'alpine'];
+  let band = $state(1);
+  let shape = $derived(erosion?.zones?.[band]?.shape ?? null);
+  const editShape = (mutate) => editErosion((e) => mutate(e.zones[band].shape));
+  const toggleBand = (i) => editErosion((e) => (e.zones[i].on = !e.zones[i].on));
   // --- Bedding. Flat-lying rock beds: what makes a mesa a mesa. Applied
   // before the erosion filter, so gullies cut down through the benches.
   let strata = $derived(terrain?.strata ?? null);
@@ -351,34 +364,62 @@
         <button onclick={() => editErosion((e) => Object.assign(e, EROSION_DEFAULTS))}>reset</button>
       {/if}
     </div>
-    {#if erosion}
-      <label>strength <b>{erosion.strength.toFixed(2)}</b>
-        <input type="range" min="0" max="1.6" step="0.01" value={erosion.strength}
-          oninput={(e) => editErosion((q) => (q.strength = +e.target.value))} />
+    {#if erosion && shape}
+      <div class="chips bands">
+        {#each BANDS as name, i}
+          <button
+            class:active={band === i}
+            class:disabled={!erosion.zones[i].on}
+            title={erosion.zones[i].on ? `edit the ${name} band` : `the ${name} band is off`}
+            onclick={() => (band = i)}>{name}</button>
+        {/each}
+        <button class="toggle" onclick={() => toggleBand(band)}>
+          {erosion.zones[band].on ? 'on' : 'off'}
+        </button>
+      </div>
+      <label>strength <b>{shape.strength.toFixed(2)}</b>
+        <input type="range" min="0" max="1.6" step="0.01" value={shape.strength}
+          oninput={(e) => editShape((q) => (q.strength = +e.target.value))} />
       </label>
-      <label>gully size <b>{erosion.scale.toFixed(3)}</b>
-        <input type="range" min="0.03" max="0.5" step="0.005" value={erosion.scale}
-          oninput={(e) => editErosion((q) => (q.scale = +e.target.value))} />
+      <label>gully size <b>{shape.scale.toFixed(3)}</b>
+        <input type="range" min="0.03" max="0.5" step="0.005" value={shape.scale}
+          oninput={(e) => editShape((q) => (q.scale = +e.target.value))} />
       </label>
-      <label>coverage <b>{erosion.slope_onset.toFixed(2)}</b>
-        <input type="range" min="0.05" max="2" step="0.01" value={erosion.slope_onset}
-          oninput={(e) => editErosion((q) => (q.slope_onset = +e.target.value))} />
+      <label>coverage <b>{shape.slope_onset.toFixed(2)}</b>
+        <input type="range" min="0.05" max="2" step="0.01" value={shape.slope_onset}
+          oninput={(e) => editShape((q) => (q.slope_onset = +e.target.value))} />
       </label>
-      <label>protect flats <b>{(Math.atan(erosion.flat_guard * (terrain?.height_scale ?? 0.55) / 2) * 57.3).toFixed(0)}°</b>
-        <input type="range" min="0" max="2" step="0.01" value={erosion.flat_guard}
-          oninput={(e) => editErosion((q) => (q.flat_guard = +e.target.value))} />
+      <label>protect flats <b>{(Math.atan(shape.flat_guard * (terrain?.height_scale ?? 0.55) / 2) * 57.3).toFixed(0)}°</b>
+        <input type="range" min="0" max="2" step="0.01" value={shape.flat_guard}
+          oninput={(e) => editShape((q) => (q.flat_guard = +e.target.value))} />
       </label>
-      <label>detail spread <b>{erosion.detail.toFixed(2)}</b>
-        <input type="range" min="0.2" max="4" step="0.05" value={erosion.detail}
-          oninput={(e) => editErosion((q) => (q.detail = +e.target.value))} />
+      <label>detail spread <b>{shape.detail.toFixed(2)}</b>
+        <input type="range" min="0.2" max="4" step="0.05" value={shape.detail}
+          oninput={(e) => editShape((q) => (q.detail = +e.target.value))} />
       </label>
-      <label>gully weight <b>{erosion.gully_weight.toFixed(2)}</b>
-        <input type="range" min="0" max="1" step="0.01" value={erosion.gully_weight}
-          oninput={(e) => editErosion((q) => (q.gully_weight = +e.target.value))} />
+      <label>gully weight <b>{shape.gully_weight.toFixed(2)}</b>
+        <input type="range" min="0" max="1" step="0.01" value={shape.gully_weight}
+          oninput={(e) => editShape((q) => (q.gully_weight = +e.target.value))} />
       </label>
-      <label>rounding <b>{erosion.rounding.toFixed(2)}</b>
-        <input type="range" min="0" max="0.6" step="0.01" value={erosion.rounding}
-          oninput={(e) => editErosion((q) => (q.rounding = +e.target.value))} />
+      <label>rounding <b>{shape.rounding.toFixed(2)}</b>
+        <input type="range" min="0" max="0.6" step="0.01" value={shape.rounding}
+          oninput={(e) => editShape((q) => (q.rounding = +e.target.value))} />
+      </label>
+      <p class="muted small">
+        The seven above belong to the <em>{BANDS[band]}</em> band alone. The
+        five below are shared by all three.
+      </p>
+      <label>treeline <b>{(erosion.treeline * 100).toFixed(0)}%</b>
+        <input type="range" min="0" max="1" step="0.01" value={erosion.treeline}
+          oninput={(e) => editErosion((q) => (q.treeline = +e.target.value))} />
+      </label>
+      <label>snowline <b>{(erosion.snowline * 100).toFixed(0)}%</b>
+        <input type="range" min="0" max="1" step="0.01" value={erosion.snowline}
+          oninput={(e) => editErosion((q) => (q.snowline = +e.target.value))} />
+      </label>
+      <label>band blend <b>{(erosion.blend * 100).toFixed(0)}%</b>
+        <input type="range" min="0.005" max="0.4" step="0.005" value={erosion.blend}
+          oninput={(e) => editErosion((q) => (q.blend = +e.target.value))} />
       </label>
       <label>concentration <b>{biasWord(erosion.altitude_bias)}</b>
         <input type="range" min="-1" max="1" step="0.02" value={erosion.altitude_bias}
@@ -388,6 +429,16 @@
         <input type="range" min="0" max="1" step="0.01" value={erosion.sediment}
           oninput={(e) => editErosion((q) => (q.sediment = +e.target.value))} />
       </label>
+      <p class="muted small">
+        A hillside does not weather the same way at every height. Below the
+        treeline soil and roots spread the water and round everything off;
+        between the lines bare rock takes branching gullies; above the snowline
+        frost and avalanche cut steeper and finer, and only where the ground is
+        steep enough to shed. The two lines are read against the same relief
+        the palette paints against, so the band you are editing is the band you
+        can see. Switching one off fades the carving out across the blend
+        rather than ending it on a contour.
+      </p>
       <p class="muted small">
         <em>Protect flats</em> is the slope below which nothing is carved at
         all — the gullies stop, and so does the sediment. Coverage sets where
@@ -500,6 +551,10 @@
     color: var(--muted);
   }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  /* The band a switch is off shows it while still being selectable — you have
+     to be able to open a band to turn it back on. */
+  .bands button.disabled { opacity: 0.45; text-decoration: line-through; }
+  .bands .toggle { margin-left: auto; }
   label { display: block; margin-bottom: 10px; color: var(--muted); font-size: 12px; }
   label b { color: var(--ink); font-variant-numeric: tabular-nums; }
   input[type='range'] { width: 100%; accent-color: var(--accent); }

@@ -1096,10 +1096,7 @@ impl Renderer {
                 // shapes the input the filter then cuts into.
                 if erosion.is_some() || strata.is_some() {
                     self.apply_erosion_filter(
-                        &erosion.unwrap_or(ErosionFilter {
-                            strength: 0.0,
-                            ..ErosionFilter::default()
-                        }),
+                        &erosion.unwrap_or(ErosionFilter::off()),
                         &strata.unwrap_or(Strata {
                             amount: 0.0,
                             ..Strata::default()

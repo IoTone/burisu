@@ -380,14 +380,14 @@ fn nonsense_is_not_understood() {
 /// panel must not throw that tuning away, the same rule `material` follows.
 #[test]
 fn reshaping_a_terrain_keeps_its_erosion() {
-    use burysu_core::{ErosionFilter, TerrainSource};
+    use burysu_core::{ErosionFilter, ErosionShape, TerrainSource};
 
     let mut scene = boot_scene();
     let id = scene.objects[0].id;
-    let tuned = ErosionFilter {
+    let tuned = ErosionFilter::uniform(ErosionShape {
         strength: 1.2,
-        ..ErosionFilter::default()
-    };
+        ..ErosionShape::default()
+    });
     if let ObjectKind::Terrain {
         erosion,
         thermal_passes,

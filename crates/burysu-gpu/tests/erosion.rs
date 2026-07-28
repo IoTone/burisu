@@ -2,7 +2,9 @@
 //! (FSD §7) — same contract as the noise kernels. Needs any Vulkan/Metal/DX
 //! adapter; lavapipe is enough. Skips with a note when no adapter exists.
 
-use burysu_core::{erosion, generate_raw, ErosionFilter, NoiseKind, NoiseParams, Strata};
+use burysu_core::{
+    erosion, generate_raw, ErosionFilter, ErosionShape, ErosionZone, NoiseKind, NoiseParams, Strata,
+};
 use burysu_gpu::NoiseGen;
 
 const SIZE: u32 = 256;
@@ -62,6 +64,34 @@ fn no_beds() -> Strata {
     }
 }
 
+/// Three bands that share nothing: different depths, different gully sizes
+/// (so different octave counts *and* different gradient stencils), different
+/// rounding and different guards.
+fn spread() -> ErosionFilter {
+    let shapes = [
+        ErosionShape {
+            strength: 0.25,
+            scale: 0.28,
+            rounding: 0.7,
+            flat_guard: 1.3,
+            ..ErosionShape::default()
+        },
+        ErosionShape::default(),
+        ErosionShape {
+            strength: 1.3,
+            scale: 0.06,
+            rounding: 0.0,
+            slope_onset: 0.6,
+            gully_weight: 0.9,
+            ..ErosionShape::default()
+        },
+    ];
+    ErosionFilter {
+        zones: shapes.map(|shape| ErosionZone { on: true, shape }),
+        ..ErosionFilter::default()
+    }
+}
+
 #[test]
 fn gpu_filter_matches_cpu_reference() {
     let Some((_gpu, device, queue)) = gpu_device() else {
@@ -70,38 +100,40 @@ fn gpu_filter_matches_cpu_reference() {
     };
     let gen = NoiseGen::new(&device, SIZE);
 
+    let shape = ErosionShape::default();
+    let uniform = ErosionFilter::uniform;
     let cases = [
         ("default", no_beds(), ErosionFilter::default()),
         (
             "sharp",
             no_beds(),
-            ErosionFilter {
+            uniform(ErosionShape {
                 strength: 0.9,
                 scale: 0.1,
                 rounding: 0.0,
                 detail: 3.0,
                 gully_weight: 1.0,
-                ..ErosionFilter::default()
-            },
+                ..shape
+            }),
         ),
         (
             "soft",
             no_beds(),
-            ErosionFilter {
+            uniform(ErosionShape {
                 strength: 0.3,
                 scale: 0.3,
                 rounding: 0.5,
                 detail: 0.7,
                 gully_weight: 0.25,
                 slope_onset: 1.5,
-                ..ErosionFilter::default()
-            },
+                ..shape
+            }),
         ),
         // The two operators added after the filter: the bedding that shapes
         // the input, and the bias that decides which end of the hill it cuts.
         ("bedded", Strata::default(), ErosionFilter::default()),
         (
-            "alpine",
+            "biased",
             no_beds(),
             ErosionFilter {
                 altitude_bias: 0.85,
@@ -111,10 +143,10 @@ fn gpu_filter_matches_cpu_reference() {
         (
             "guarded",
             no_beds(),
-            ErosionFilter {
+            uniform(ErosionShape {
                 flat_guard: 0.8,
-                ..ErosionFilter::default()
-            },
+                ..shape
+            }),
         ),
         (
             "badlands",
@@ -128,6 +160,42 @@ fn gpu_filter_matches_cpu_reference() {
                 ..ErosionFilter::default()
             },
         ),
+        // Three bands that disagree about everything a band can disagree
+        // about — including the gully scale, which drives both the octave
+        // count and the gradient stencil, so this is the case that catches a
+        // host struct whose per-band derived values landed in the wrong slot.
+        (
+            "banded",
+            no_beds(),
+            ErosionFilter {
+                treeline: 0.42,
+                snowline: 0.68,
+                blend: 0.06,
+                ..spread()
+            },
+        ),
+        // The same three shapes with the middle band switched off, so the
+        // weights still cover the hillside but a stretch of it carves nothing.
+        ("one band off", no_beds(), {
+            let mut p = spread();
+            p.zones[burysu_core::MONTANE].on = false;
+            p
+        }),
+        // Degenerate lines: no montane band at all, and a crossfade wider than
+        // the gap between the two lines.
+        (
+            "lines together",
+            no_beds(),
+            ErosionFilter {
+                treeline: 0.5,
+                snowline: 0.5,
+                blend: 0.25,
+                ..spread()
+            },
+        ),
+        // Bedding under bands, since the band mask is read off the *bedded*
+        // input and the two have to agree on which surface that is.
+        ("banded and bedded", Strata::default(), spread()),
     ];
 
     for (name, strata, filter) in cases {
@@ -181,16 +249,7 @@ fn zero_strength_leaves_the_heightmap_alone() {
     let params = NoiseParams::default();
     gen.generate(&device, &queue, &params);
     let before = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
-    gen.erosion_filter(
-        &device,
-        &queue,
-        &ErosionFilter {
-            strength: 0.0,
-            ..ErosionFilter::default()
-        },
-        &no_beds(),
-        0,
-    );
+    gen.erosion_filter(&device, &queue, &ErosionFilter::off(), &no_beds(), 0);
     let after = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
     assert_eq!(before, after);
 }
@@ -206,10 +265,7 @@ fn bedding_applies_without_any_erosion() {
     };
     let gen = NoiseGen::new(&device, SIZE);
     let params = NoiseParams::default();
-    let off = ErosionFilter {
-        strength: 0.0,
-        ..ErosionFilter::default()
-    };
+    let off = ErosionFilter::off();
     gen.generate(&device, &queue, &params);
     let before = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
     gen.erosion_filter(&device, &queue, &off, &Strata::default(), 0);

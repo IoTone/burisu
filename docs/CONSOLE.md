@@ -282,8 +282,10 @@ structure off
 
 bedding [off] [amount=0.7] [beds=9] [dip=0.35]
 
-filter [off] [strength=0.7] [gully=0.11] [concentration=-0.6]
-       [sediment=0.55] [protect=0.8]
+filter [off] [strength=0.7] [gully=0.11] [protect=0.8]
+       [concentration=-0.6] [sediment=0.55]
+       [treeline=0.55] [snowline=0.74] [blend=0.08]
+filter zone=lowland|montane|alpine [on|off] [strength=…] [gully=…] [protect=…]
 
 plants [off] [density=0.85] [size=1.0] [bare=0.4]
 
@@ -304,6 +306,26 @@ console keeps them under different words.
 `protect` on the filter is the slope below which nothing is carved at all.
 `concentration` is where the carving concentrates: negative toward the
 lowlands, positive toward the peaks.
+
+The filter carves in three altitude bands — `lowland` below the treeline,
+`montane` between the lines, `alpine` above the snowline — because a hillside
+does not weather the same way at every height. Without a `zone` the shape
+options land on all three at once, which is how the line read before the bands
+existed; with one they land on that band alone. `treeline` and `snowline` are
+in normalized relief, the same units the material palette paints against, so
+the band is the one you can see; `blend` is the half-width of the crossfade at
+both lines.
+
+`off` means two different things and the `zone` decides which: `filter off`
+removes the filter, `filter zone=alpine off` stops that one band and leaves the
+rest carving. Retuning a band that is off does not switch it back on — only
+`on` does that.
+
+```
+filter zone=alpine strength=1.3 gully=0.06   # sharper, finer cuts up top
+filter zone=lowland off                      # nothing carves below the trees
+filter treeline=0.35 snowline=0.9            # move where the bands meet
+```
 
 `bare` on `plants` is the mirror of `protect`: the grade below which nothing
 *grows*. The scatter has always refused to climb past a slope; this is the
