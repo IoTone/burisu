@@ -24,10 +24,10 @@ pub mod print;
 
 pub use compile::{compile, compile_with, Compiled};
 pub use dsl::{Action, DSL_VERSION, VOCABULARY};
-pub use echo::echo;
+pub use echo::{echo, lift, Say};
 pub use interpret::{interpret, Interpretation};
 pub use parse::{parse_line, parse_program, ParseError};
-pub use print::{print_action, print_program};
+pub use print::{print_action, print_action_with, print_program, Precision};
 
 use burysu_core::{Heightmap, Scene};
 

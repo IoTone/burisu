@@ -70,11 +70,20 @@ and re-recording it gives back the same file, not a slightly different one each
 time. `echo::tests::a_replayed_transcript_is_a_fixed_point` holds it to that.
 
 Where exactness matters more than legibility — comparing two understandings,
-handing a line to another process — use `print_action` instead
-(`burysu-muse/src/print.rs`). It writes floats at full round-trip precision
-and `parse` reads them back bit-identical; the console's plan replies carry it
-as the `dsl` field. Two printers for two readers, and the difference between
-them is written down rather than incidental.
+handing a line to another process — ask for `Precision::Exact`
+(`burysu-muse/src/print.rs`). It writes floats at full round-trip precision and
+`parse` reads them back bit-identical; the console's plan replies carry it as
+the `dsl` field.
+
+**One printer, two readers.** The transcript is not written by a second
+function that happens to produce similar text: `echo` lifts a `Command` to the
+actions it would have come from and prints *those*, through the same
+`print_action` a typed line goes through. Only the digit count differs. That is
+what keeps a transcript a dialect of the language rather than a lookalike — the
+two had drifted before, and every field the recorder dropped was a field only
+the recorder knew about. Where a command has no preimage in the language (a
+light, a camera, an imported heightmap, a primitive's payload), the transcript
+says so in a `#` comment rather than writing a line that looks right.
 
 Continuous gestures (dragging the gizmo, sweeping a lab slider) deliberately
 *don't* record every intermediate frame — only the discrete result lands in the

@@ -1,97 +1,145 @@
 //! Reverse rendering: an engine [`Command`] → the DSL line(s) that would
 //! recreate it (docs/ASSISTANT.md §3, "the console can echo it as a DSL
-//! line — a free macro recorder"). Best-effort and re-parseable for the
-//! common verbs, so a recorded transcript replays as a `.muse` script.
+//! line — a free macro recorder"), so a recorded transcript replays as a
+//! `.muse` script.
 //!
-//! **Rounded, on purpose.** This is not [`print`](crate::print), which writes
-//! an `Action` at full round-trip precision because its reader is a parser. A
-//! transcript's reader is a person: it is a script they open, read, edit and
-//! re-run, and `move #3 to 0.10000000149011612 0 0.5` is not a line anyone
-//! edits. So each number is written to the precision of the thing it describes
-//! — three decimals for a normalized parameter (5·10⁻⁴, a twentieth of the
-//! finest slider step in the product), four for a paint coordinate (a fifth of
-//! a mask texel), one for a bed count, which is a count.
+//! **It goes through the IR, not beside it.** A command is *lifted* to the
+//! [`Action`]s it would have come from — the preimage under
+//! [`compile`](crate::compile) — and those are printed by
+//! [`print`](crate::print), the same function that prints a parsed line. There
+//! is one grammar in this crate and one printer for it.
 //!
-//! The cost does not accumulate, which is the part that matters: rounding to a
-//! fixed number of decimals is idempotent, so record → replay → record returns
-//! the *same file* rather than drifting a decimal further each pass.
-//! `a_replayed_transcript_is_a_fixed_point` holds both halves of that.
+//! That matters because the alternative was tried first and cost real defects.
+//! A hand-written `Command → String` is a second, silent statement of the
+//! language: it drifts, and it drifts *downward*, because nothing round-trips
+//! it. Three terrain fields went unrecorded for months. A `SetKind` on a
+//! primitive echoed `add cube`, so replaying a transcript grew an object per
+//! edit. An empty material — the serde default, and what half the tests build
+//! — echoed `material ` with nothing after it, which does not parse. Each was
+//! found by reading, one at a time. Lifting to `Action` first means the
+//! *language* decides what can be said, and the compiler decides what it
+//! means, exactly as for a typed line.
+//!
+//! **Where the language cannot say it**, that is a [`Say::Note`] — a comment
+//! line, and a variant rather than a `_ =>`, so a new command or a new object
+//! kind is a compile error here instead of a plausible-looking wrong line.
+//!
+//! **Rounded, on purpose.** The transcript is printed at
+//! [`Precision::Transcript`]: it is a script a person opens, reads, edits and
+//! re-runs, and `move #3 to 0.10000000149011612 0 0.5` is not a line anyone
+//! edits. Each number gets the precision of the thing it describes — three
+//! decimals for a normalized parameter, four for a paint coordinate, one for a
+//! bed count. The cost does not accumulate, which is the part that matters:
+//! rounding to a fixed number of decimals is idempotent, so record → replay →
+//! record returns the *same file*. `a_replayed_transcript_is_a_fixed_point`
+//! holds both halves.
 
 use burysu_core::{Command, NoiseKind, ObjectKind, Stroke, TerrainSource};
 
-use crate::dsl::Zone;
+use crate::dsl::{Action, Erosion, Level, Material, Scale, Shape, Style, Zone};
+use crate::print::{print_action_with, Precision};
 
-/// DSL line(s) recreating `cmd`. Usually one; terrain edits emit a shape
-/// line plus a material line so both re-apply on replay.
+/// One line of a transcript: something the language can say, or a note about
+/// something it cannot.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Say {
+    /// An action. Printing it and parsing the result gives it back.
+    Do(Action),
+    /// Prose, emitted as a `#` comment. The parser skips it; a person reading
+    /// the script learns why there is a gap.
+    Note(String),
+}
+
+/// DSL line(s) recreating `cmd`. Usually one; terrain edits emit the whole
+/// filter chain, because a transcript that records only the generator is a
+/// transcript of a different scene.
 pub fn echo(cmd: &Command) -> Vec<String> {
+    lift(cmd)
+        .iter()
+        .map(|s| match s {
+            Say::Do(a) => print_action_with(a, Precision::Transcript),
+            Say::Note(n) => format!("# ({n})"),
+        })
+        .collect()
+}
+
+/// The actions `cmd` would have come from. The preimage of
+/// [`compile`](crate::compile), as far as one exists.
+///
+/// Public because it is more useful than its printing: a driver that wants to
+/// know *what happened* in the same vocabulary it sends can read these rather
+/// than parse the lines back.
+pub fn lift(cmd: &Command) -> Vec<Say> {
     match cmd {
-        Command::AddObject { kind, .. } => echo_kind(kind, true),
-        Command::SetKind { kind, .. } => echo_kind(kind, false),
+        Command::AddObject { kind, .. } => lift_kind(kind, true),
+        Command::SetKind { kind, .. } => lift_kind(kind, false),
         // Absolute, not incremental: the command carries the whole stroke list,
         // so replaying it means starting from a clean sheet. Echoing only the
         // new strokes would double the painting every time a transcript was
         // replayed onto a scene that already had some.
-        Command::Paint { strokes, .. } => {
-            let mut lines = vec!["paint clear".to_string()];
-            lines.extend(strokes.iter().map(print_stroke));
-            lines
-        }
-        Command::SetSky { sky } => vec![format!("sky {}", sky.preset)],
-        Command::SetTransform { id, transform } => {
-            let t = transform.translation;
-            vec![format!(
-                "move #{} to {:.3} {:.3} {:.3}",
-                id.0, t[0], t[1], t[2]
-            )]
-        }
-        Command::RemoveObject { id } => vec![format!("remove #{}", id.0)],
-        Command::DuplicateObject { id } => vec![format!("duplicate #{}", id.0)],
-        Command::RenameObject { id, name } => vec![format!("rename #{} {name}", id.0)],
-        Command::SetHidden { id, hidden } => {
-            vec![format!(
-                "{} #{}",
-                if *hidden { "hide" } else { "show" },
-                id.0
-            )]
-        }
-        Command::SetLocked { id, locked } => {
-            vec![format!(
-                "{} #{}",
-                if *locked { "lock" } else { "unlock" },
-                id.0
-            )]
-        }
+        Command::Paint { strokes, .. } => lift_paint(strokes),
+        Command::SetSky { sky } => match crate::parse::sky_from(&sky.preset) {
+            Some(preset) => vec![Say::Do(Action::Sky { preset })],
+            // The sky can also carry hand-tuned parameters, which the language
+            // has no words for at all — so an unknown preset name is not the
+            // only gap here, just the visible one.
+            None => vec![Say::Note(format!(
+                "sky preset `{}` — no word for it in the DSL",
+                sky.preset
+            ))],
+        },
+        Command::SetTransform { id, transform } => vec![Say::Do(Action::Move {
+            id: id.0,
+            to: Some(transform.translation),
+            by: None,
+        })],
+        Command::RemoveObject { id } => vec![Say::Do(Action::Remove { id: id.0 })],
+        Command::DuplicateObject { id } => vec![Say::Do(Action::Duplicate { id: id.0 })],
+        Command::RenameObject { id, name } => vec![Say::Do(Action::Rename {
+            id: id.0,
+            name: name.clone(),
+        })],
+        Command::SetHidden { id, hidden } => vec![Say::Do(Action::SetVisible {
+            id: id.0,
+            hidden: *hidden,
+        })],
+        Command::SetLocked { id, locked } => vec![Say::Do(Action::SetLock {
+            id: id.0,
+            locked: *locked,
+        })],
     }
 }
 
-/// One stroke as a line the parser can read back.
-///
-/// Four decimals on the coordinates: a mask texel is 1/512 ≈ 0.002 across, so
-/// this resolves to a fifth of one. Three would have been enough and four is
-/// free — the point is that the figure is chosen against the thing it has to
-/// reproduce rather than being whatever `{:.3}` happened to be elsewhere.
-fn print_stroke(s: &Stroke) -> String {
-    let mut line = format!(
-        "paint {} radius={:.4} hardness={:.3} flow={:.3}",
-        s.target.word(),
-        s.brush.radius,
-        s.brush.hardness,
-        s.brush.flow
-    );
-    for p in &s.points {
-        line.push_str(&format!(" {:.4},{:.4}", p[0], p[1]));
-    }
-    line
+fn lift_paint(strokes: &[Stroke]) -> Vec<Say> {
+    let mut out = vec![Say::Do(Action::Paint {
+        clear: true,
+        target: None,
+        radius: None,
+        hardness: None,
+        flow: None,
+        path: Vec::new(),
+    })];
+    out.extend(strokes.iter().map(|s| {
+        Say::Do(Action::Paint {
+            clear: false,
+            target: Some(s.target),
+            radius: Some(s.brush.radius),
+            hardness: Some(s.brush.hardness),
+            flow: Some(s.brush.flow),
+            path: s.points.clone(),
+        })
+    }));
+    out
 }
 
 /// `adding` distinguishes an `AddObject` from a `SetKind`.
 ///
 /// Without it, changing a cube's payload echoed `add cube`, and replaying the
-/// transcript grew an extra cube per edit. Terrain and water were already
-/// special-cased into idempotent verbs; every other kind fell through the
-/// catch-all, where the fix is not another verb but a comment: a primitive's
-/// payload is its identity, so there is nothing to *set*.
-fn echo_kind(kind: &ObjectKind, adding: bool) -> Vec<String> {
+/// transcript grew an extra cube per edit. It is also the whole difference
+/// between the two water verbs: `water` puts a sheet down, `level` moves the
+/// one that is there, and a transcript of three level changes that used the
+/// first replayed as three seas.
+fn lift_kind(kind: &ObjectKind, adding: bool) -> Vec<Say> {
     match kind {
         ObjectKind::Terrain {
             source,
@@ -105,58 +153,76 @@ fn echo_kind(kind: &ObjectKind, adding: bool) -> Vec<String> {
             hydraulic_passes,
             paint,
         } => {
-            let mut lines = Vec::new();
+            let mut out = Vec::new();
             match source {
                 TerrainSource::Procedural(p) => {
-                    let scale = if *size >= 512 { "large" } else { "medium" };
-                    // `height=` as well as `scale=`: the scale word carries a
-                    // resolution *and* an exaggeration, and only three of the
-                    // latter, so a recorded transcript used to replay at
-                    // whichever of the three was nearest the slider.
-                    lines.push(format!(
-                        "terrain {} scale={scale} seed={} height={height_scale:.3}",
-                        noise_style(p.kind),
-                        p.seed
-                    ));
-                    // The whole filter chain, because a transcript that only
-                    // records the generator is a transcript of a different
-                    // scene. This was the single worst defect the assistant
-                    // audit found: every Lab slider and every preset click
-                    // wrote a line describing something the user was not
-                    // looking at, so a saved `.muse` script — documented as
-                    // deterministic — replayed as plain mountains.
+                    out.push(Say::Do(Action::Terrain {
+                        style: noise_style(p.kind),
+                        // The scale word carries a resolution *and* an
+                        // exaggeration, and only three of the latter — so the
+                        // exact height rides alongside it and wins.
+                        scale: if *size >= 512 {
+                            Scale::Large
+                        } else {
+                            Scale::Medium
+                        },
+                        seed: Some(p.seed),
+                        height: Some(*height_scale),
+                    }));
                     let lf = &p.landform;
                     if lf.shape != burysu_core::LandShape::Plain || lf.warp != 0.25 {
-                        lines.push(format!(
-                            "structure {} amount={:.3} size={:.3} warp={:.3}",
-                            lf.shape.word(),
-                            lf.amount,
-                            lf.radius,
-                            lf.warp
-                        ));
-                    }
-                    if let Some(st) = strata {
-                        lines.push(format!(
-                            "bedding amount={:.3} beds={:.1} dip={:.3}",
-                            st.amount, st.steps, st.tilt
-                        ));
+                        out.push(Say::Do(Action::Structure {
+                            shape: lf.shape,
+                            amount: Some(lf.amount),
+                            radius: Some(lf.radius),
+                            warp: Some(lf.warp),
+                        }));
                     }
                 }
-                TerrainSource::ImportedPng { .. } => {
-                    lines.push("# (imported heightmap — not re-derivable from DSL)".into());
-                }
+                TerrainSource::ImportedPng { .. } => out.push(Say::Note(
+                    "imported heightmap — not re-derivable from DSL".into(),
+                )),
             }
-            lines.push(format!("material {material}"));
+            // Bedding, the filter and the plants are all stated either way,
+            // including when they are off. A transcript that only mentions the
+            // ones that are *on* replays differently depending on what was
+            // already in the scene, which is the difference between a script
+            // and a diff. Bedding was the one still doing that.
+            out.push(Say::Do(match strata {
+                Some(st) => Action::Bedding {
+                    off: false,
+                    amount: Some(st.amount),
+                    steps: Some(st.steps),
+                    tilt: Some(st.tilt),
+                },
+                None => Action::Bedding {
+                    off: true,
+                    amount: None,
+                    steps: None,
+                    tilt: None,
+                },
+            }));
+            out.push(Say::Do(Action::Material {
+                material: material_named(material),
+            }));
             match erosion {
                 Some(e) => {
                     // The shared controls first — this line is also what
                     // creates the filter on replay, so the band lines below it
                     // always have something to land on.
-                    lines.push(format!(
-                        "filter gully={:.3} concentration={:.3} treeline={:.3} \
-                         snowline={:.3} blend={:.3}",
-                        e.scale, e.altitude_bias, e.treeline, e.snowline, e.blend
-                    ));
+                    out.push(Say::Do(Action::Filter {
+                        off: false,
+                        on: false,
+                        zone: None,
+                        strength: None,
+                        gully_size: Some(e.scale),
+                        concentration: Some(e.altitude_bias),
+                        sediment: None,
+                        protect_flats: None,
+                        treeline: Some(e.treeline),
+                        snowline: Some(e.snowline),
+                        blend: Some(e.blend),
+                    }));
                     // Then one line per band, always, even where the three
                     // agree: a transcript that only printed the bands that
                     // differ would replay differently depending on what the
@@ -165,88 +231,154 @@ fn echo_kind(kind: &ObjectKind, adding: bool) -> Vec<String> {
                         .into_iter()
                         .zip(e.zones)
                     {
-                        lines.push(format!(
-                            "filter zone={} {} strength={:.3} protect={:.3} sediment={:.3}",
-                            z.word(),
-                            if band.on { "on" } else { "off" },
-                            band.shape.strength,
-                            band.shape.flat_guard,
-                            band.shape.sediment
-                        ));
+                        out.push(Say::Do(Action::Filter {
+                            off: !band.on,
+                            on: band.on,
+                            zone: Some(z),
+                            strength: Some(band.shape.strength),
+                            gully_size: None,
+                            concentration: None,
+                            sediment: Some(band.shape.sediment),
+                            protect_flats: Some(band.shape.flat_guard),
+                            treeline: None,
+                            snowline: None,
+                            blend: None,
+                        }));
                     }
                 }
-                None => lines.push("filter off".into()),
+                None => out.push(Say::Do(Action::Filter {
+                    off: true,
+                    on: false,
+                    zone: None,
+                    strength: None,
+                    gully_size: None,
+                    concentration: None,
+                    sediment: None,
+                    protect_flats: None,
+                    treeline: None,
+                    snowline: None,
+                    blend: None,
+                })),
             }
-            match vegetation {
-                Some(v) => lines.push(format!(
-                    "plants density={:.3} size={:.3} bare={:.3} steep={:.3}",
-                    v.density, v.scale, v.bare_flats, v.steep_limit
-                )),
-                None => lines.push("plants off".into()),
-            }
+            out.push(Say::Do(match vegetation {
+                Some(v) => Action::Plants {
+                    off: false,
+                    density: Some(v.density),
+                    size: Some(v.scale),
+                    bare_flats: Some(v.bare_flats),
+                    steep_limit: Some(v.steep_limit),
+                },
+                None => Action::Plants {
+                    off: true,
+                    density: None,
+                    size: None,
+                    bare_flats: None,
+                    steep_limit: None,
+                },
+            }));
             // The simulated passes, which the recorder used to drop entirely —
             // so a transcript of a scene with forty hydraulic passes replayed
             // with none, and the difference between the two is most of what the
-            // valleys look like. Emitted as exact counts, not as light/medium/
-            // heavy, since the sliders reach every value in between.
-            for (word, n) in [("thermal", thermal_passes), ("hydraulic", hydraulic_passes)] {
+            // valleys look like. Exact counts, not light/medium/heavy, since
+            // the sliders reach every value in between.
+            for (kind, n) in [
+                (Erosion::Thermal, thermal_passes),
+                (Erosion::Hydraulic, hydraulic_passes),
+            ] {
                 if *n > 0 {
-                    lines.push(format!("erode {word} passes={n}"));
+                    out.push(Say::Do(Action::Erode {
+                        kind,
+                        amount: Default::default(),
+                        passes: Some(*n),
+                    }));
                 }
             }
             // And the painting, which is part of the terrain like everything
-            // else above it. `clear` first, because the strokes are an absolute
-            // list — see the `Command::Paint` arm.
+            // else above it.
             if !paint.is_empty() {
-                lines.push("paint clear".into());
-                lines.extend(paint.iter().map(print_stroke));
+                out.extend(lift_paint(paint));
             }
-            lines
+            out
         }
-        // `level`, not `water`: the latter *adds* a plane, so a transcript of
-        // three level changes replayed as three sheets of water.
-        ObjectKind::WaterPlane { level } => vec![format!("level level={level:.3}")],
-        other if adding => vec![format!("add {}", kind_word(other))],
-        other => vec![format!(
-            "# ({} payload changed — nothing to re-apply)",
-            kind_word(other)
-        )],
+        ObjectKind::WaterPlane { level } => vec![Say::Do(if adding {
+            Action::Water {
+                level: Level::Absolute(*level),
+            }
+        } else {
+            Action::SetWater {
+                level: Level::Absolute(*level),
+            }
+        })],
+        ObjectKind::Sphere => primitive(Shape::Sphere, adding),
+        ObjectKind::Cube => primitive(Shape::Cube, adding),
+        ObjectKind::Cylinder => primitive(Shape::Cylinder, adding),
+        ObjectKind::Cone => primitive(Shape::Cone, adding),
+        ObjectKind::Torus => primitive(Shape::Torus, adding),
+        // The three the language has no verb for. Listed one by one rather
+        // than swept into a `_`, so adding a kind is a decision made here.
+        ObjectKind::GroundPlane => vec![Say::Note("ground plane — no DSL verb".into())],
+        ObjectKind::PointLight { .. } => vec![Say::Note("light — no DSL verb".into())],
+        ObjectKind::Camera { .. } => vec![Say::Note("camera — no DSL verb".into())],
     }
 }
 
-fn noise_style(k: NoiseKind) -> &'static str {
+/// A primitive's payload *is* its identity, so there is nothing to set — only
+/// to add.
+fn primitive(shape: Shape, adding: bool) -> Vec<Say> {
+    if adding {
+        vec![Say::Do(Action::Object { shape, count: 1 })]
+    } else {
+        vec![Say::Note(format!(
+            "{} payload changed — nothing to re-apply",
+            shape.word()
+        ))]
+    }
+}
+
+fn noise_style(k: NoiseKind) -> Style {
     match k {
-        NoiseKind::Ridged => "mountains",
-        NoiseKind::Fbm => "hills",
-        NoiseKind::Billow => "dunes",
-        // The parser has to be able to read this back. `midpoint` was not a
-        // word it knew, so a moonscape's transcript failed to parse, fell
-        // through to the natural-language engine, matched the bare word
-        // `terrain`, and replayed as ridged mountains — silently.
-        NoiseKind::DiamondSquare => "diamond_square",
+        NoiseKind::Ridged => Style::Mountains,
+        NoiseKind::Fbm => Style::Hills,
+        NoiseKind::Billow => Style::Dunes,
+        NoiseKind::DiamondSquare => Style::Moonscape,
     }
 }
 
-fn kind_word(kind: &ObjectKind) -> &'static str {
-    match kind {
-        ObjectKind::Terrain { .. } => "terrain",
-        ObjectKind::WaterPlane { .. } => "water",
-        ObjectKind::GroundPlane => "ground",
-        ObjectKind::Sphere => "sphere",
-        ObjectKind::Cube => "cube",
-        ObjectKind::Cylinder => "cylinder",
-        ObjectKind::Cone => "cone",
-        ObjectKind::Torus => "torus",
-        ObjectKind::PointLight { .. } => "light",
-        ObjectKind::Camera { .. } => "camera",
-    }
+/// The document holds a material as a string, and the renderer resolves an
+/// unknown one — including the serde default `""` — to `verdant`
+/// (`material::material_layers`). The transcript records what is *drawn*, so
+/// it resolves it the same way. It used to record the string, which for the
+/// default meant emitting `material ` with nothing after it: a line that does
+/// not parse, in the transcript of every terrain built before a palette was
+/// chosen.
+fn material_named(name: &str) -> Material {
+    crate::parse::material_from(name).unwrap_or(Material::Verdant)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::plan;
     use burysu_core::{Document, ObjectKind, Scene};
+
+    /// The one transcript line a stroke becomes. `lift_paint` emits the
+    /// `paint clear` that precedes the list; these tests are about the strokes.
+    fn one_stroke_line(s: &Stroke) -> String {
+        let said = lift_paint(std::slice::from_ref(s));
+        let Say::Do(a) = &said[1] else {
+            panic!("a stroke is not a note")
+        };
+        print_action_with(a, Precision::Transcript)
+    }
+
+    fn echo_kind_lines(kind: &ObjectKind, adding: bool) -> Vec<String> {
+        lift_kind(kind, adding)
+            .iter()
+            .map(|s| match s {
+                Say::Do(a) => print_action_with(a, Precision::Transcript),
+                Say::Note(n) => format!("# ({n})"),
+            })
+            .collect()
+    }
 
     /// The canonical printer's defining property: a stroke printed and read
     /// back is the same stroke.
@@ -294,7 +426,7 @@ mod tests {
         .unwrap();
         let scene = doc.scene.clone();
         for stroke in sanitize_strokes(&strokes) {
-            let line = print_stroke(&stroke);
+            let line = one_stroke_line(&stroke);
             let actions = crate::parse_line(&line)
                 .unwrap_or_else(|e| panic!("`{line}` did not parse: {e:?}"))
                 .unwrap_or_else(|| panic!("`{line}` parsed to nothing"));
@@ -333,7 +465,7 @@ mod tests {
     /// zero, which is most of what a valley floor looks like.
     #[test]
     fn a_terrains_echo_names_its_passes_and_its_height() {
-        let lines = echo_kind(
+        let lines = echo_kind_lines(
             &ObjectKind::Terrain {
                 source: burysu_core::TerrainSource::Procedural(Default::default()),
                 size: 256,
@@ -389,6 +521,291 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Every command in the product, for the properties below. Written as a
+    /// list rather than generated, because what matters is that every *shape*
+    /// is here — including the ones the language cannot say.
+    fn every_command() -> Vec<Command> {
+        use burysu_core::paint::{Brush, PaintTarget};
+        use burysu_core::{
+            ErosionFilter, Landform, NoiseParams, ObjectId, Sky, Strata, Transform, Vegetation,
+        };
+        let terrain = |material: &str, strata, erosion, vegetation, paint| ObjectKind::Terrain {
+            source: burysu_core::TerrainSource::Procedural(NoiseParams {
+                seed: 7,
+                landform: Landform {
+                    shape: burysu_core::LandShape::Coast,
+                    amount: 0.7,
+                    radius: 0.55,
+                    warp: 0.31,
+                },
+                ..Default::default()
+            }),
+            size: 512,
+            height_scale: 0.4567891,
+            material: material.into(),
+            strata,
+            erosion,
+            vegetation,
+            thermal_passes: 12,
+            hydraulic_passes: 40,
+            paint,
+        };
+        let stroke = Stroke {
+            target: PaintTarget::Zone(2),
+            brush: Brush {
+                radius: 0.0789,
+                hardness: 0.4321,
+                flow: -0.6543,
+            },
+            points: vec![[0.12345, 0.87654], [0.5, 0.5]],
+        };
+        let full = terrain(
+            "volcanic",
+            Some(Strata {
+                amount: 0.42,
+                steps: 17.0,
+                tilt: -0.3,
+            }),
+            Some(ErosionFilter::default()),
+            Some(Vegetation::default()),
+            vec![stroke.clone()],
+        );
+        // …and the same terrain with every optional operator absent, which is
+        // the case that used to go unrecorded.
+        let bare = terrain("", None, None, None, Vec::new());
+        let mut out = vec![
+            Command::AddObject {
+                name: "terrain".into(),
+                kind: full.clone(),
+                transform: Transform::default(),
+            },
+            Command::SetKind {
+                id: ObjectId(1),
+                kind: full,
+            },
+            Command::SetKind {
+                id: ObjectId(1),
+                kind: bare,
+            },
+            Command::Paint {
+                id: ObjectId(1),
+                strokes: vec![stroke],
+            },
+            Command::SetSky {
+                sky: Sky::default(),
+            },
+            Command::SetTransform {
+                id: ObjectId(2),
+                transform: Transform {
+                    translation: [1.25, -0.5, 0.125],
+                    ..Transform::default()
+                },
+            },
+            Command::RemoveObject { id: ObjectId(3) },
+            Command::DuplicateObject { id: ObjectId(3) },
+            Command::RenameObject {
+                id: ObjectId(3),
+                name: "north ridge".into(),
+            },
+            Command::SetHidden {
+                id: ObjectId(3),
+                hidden: true,
+            },
+            Command::SetLocked {
+                id: ObjectId(3),
+                locked: false,
+            },
+        ];
+        // Every object kind, added and set — the two sides of `lift_kind`.
+        for kind in [
+            ObjectKind::WaterPlane { level: 0.3 },
+            ObjectKind::GroundPlane,
+            ObjectKind::Sphere,
+            ObjectKind::Cube,
+            ObjectKind::Cylinder,
+            ObjectKind::Cone,
+            ObjectKind::Torus,
+            ObjectKind::PointLight {
+                color: [1.0; 3],
+                intensity: 1.0,
+            },
+            ObjectKind::Camera { fov_deg: 50.0 },
+        ] {
+            out.push(Command::AddObject {
+                name: "x".into(),
+                kind: kind.clone(),
+                transform: Transform::default(),
+            });
+            out.push(Command::SetKind {
+                id: ObjectId(9),
+                kind,
+            });
+        }
+        out
+    }
+
+    /// The property that replaces "best-effort": **every line a transcript
+    /// contains is either a comment or a line of the language**, and it means
+    /// the same thing after a trip through the parser.
+    ///
+    /// Stated as a fixed point of the transcript form rather than as equality
+    /// of actions, because the transcript rounds on purpose — so what has to
+    /// hold is that rounding once is rounding for good. It is the line-level
+    /// version of `a_replayed_transcript_is_a_fixed_point`, and it holds for
+    /// every command shape rather than for one terrain.
+    ///
+    /// This could not be stated before. `echo` wrote strings directly, so the
+    /// only available check was "does it parse into *something*" — which an
+    /// unparseable line passed anyway, by falling through to the keyword
+    /// engine and matching a stray word.
+    #[test]
+    fn every_transcript_line_is_a_line_of_the_language() {
+        for cmd in every_command() {
+            for said in lift(&cmd) {
+                let Say::Do(action) = said else { continue };
+                let line = print_action_with(&action, Precision::Transcript);
+                let back = crate::parse_line(&line)
+                    .unwrap_or_else(|e| {
+                        panic!("`{line}` is in a transcript and does not parse: {e}")
+                    })
+                    .unwrap_or_else(|| panic!("`{line}` is in a transcript and parses to nothing"));
+                assert_eq!(
+                    print_action_with(&back, Precision::Transcript),
+                    line,
+                    "`{line}` came back meaning something else"
+                );
+            }
+        }
+    }
+
+    /// A terrain with no palette chosen — the serde default, and what the boot
+    /// scene has — used to echo `material ` with nothing after it. That line
+    /// does not parse; it fell through to the keyword engine, which found the
+    /// word `material` and did nothing with it. The transcript now records what
+    /// is actually *drawn*, which for an unset name is verdant.
+    #[test]
+    fn a_terrain_with_no_palette_still_echoes_a_palette() {
+        let lines = echo_kind_lines(
+            &ObjectKind::Terrain {
+                source: burysu_core::TerrainSource::Procedural(Default::default()),
+                size: 256,
+                height_scale: 0.55,
+                material: String::new(),
+                strata: None,
+                erosion: None,
+                vegetation: None,
+                thermal_passes: 0,
+                hydraulic_passes: 0,
+                paint: Vec::new(),
+            },
+            false,
+        );
+        assert!(
+            lines.iter().any(|l| l == "material verdant"),
+            "no palette line in {lines:?}"
+        );
+    }
+
+    /// Bedding was the last operator still recorded only when it was *on*, so
+    /// a script that took the beds away replayed with whatever beds were
+    /// already in the scene. The filter and the plants had both been fixed;
+    /// this one was invisible because the lines it should have written were
+    /// simply absent.
+    #[test]
+    fn taking_the_bedding_away_is_recorded() {
+        use burysu_core::{Document, Strata, Transform};
+        let bedded = |strata| ObjectKind::Terrain {
+            source: burysu_core::TerrainSource::Procedural(Default::default()),
+            size: 256,
+            height_scale: 0.55,
+            material: "verdant".into(),
+            strata,
+            erosion: None,
+            vegetation: None,
+            thermal_passes: 0,
+            hydraulic_passes: 0,
+            paint: Vec::new(),
+        };
+        let mut doc = Document::default();
+        doc.dispatch(Command::AddObject {
+            name: "terrain".into(),
+            kind: bedded(Some(Strata {
+                amount: 0.5,
+                steps: 12.0,
+                tilt: 0.2,
+            })),
+            transform: Transform::default(),
+        })
+        .unwrap();
+        // The script says "no bedding". Replayed onto the bedded scene, it has
+        // to take them away.
+        let script = echo(&Command::SetKind {
+            id: doc.scene.objects[0].id,
+            kind: bedded(None),
+        })
+        .join("\n");
+        for line in script.lines() {
+            for c in plan(line, &doc.scene).compiled.commands {
+                doc.dispatch(c).unwrap();
+            }
+        }
+        let ObjectKind::Terrain { strata, .. } = &doc.scene.objects[0].kind else {
+            unreachable!()
+        };
+        assert!(
+            strata.is_none(),
+            "the beds survived a script that had none:\n{script}"
+        );
+    }
+
+    /// Adding water and moving water are different acts, and the transcript
+    /// used to write both as a move. Replayed onto a dry scene that is a
+    /// no-op — so a script that built a lake rebuilt a desert.
+    #[test]
+    fn adding_water_is_recorded_as_adding_water() {
+        use burysu_core::{Document, Transform};
+        let mut dry = Document::default();
+        dry.dispatch(Command::AddObject {
+            name: "terrain".into(),
+            kind: ObjectKind::Terrain {
+                source: burysu_core::TerrainSource::Procedural(Default::default()),
+                size: 256,
+                height_scale: 0.55,
+                material: "verdant".into(),
+                strata: None,
+                erosion: None,
+                vegetation: None,
+                thermal_passes: 0,
+                hydraulic_passes: 0,
+                paint: Vec::new(),
+            },
+            transform: Transform::default(),
+        })
+        .unwrap();
+        let script = echo(&Command::AddObject {
+            name: "water".into(),
+            kind: ObjectKind::WaterPlane { level: 0.375 },
+            transform: Transform::default(),
+        })
+        .join("\n");
+        for line in script.lines() {
+            for c in plan(line, &dry.scene).compiled.commands {
+                dry.dispatch(c).unwrap();
+            }
+        }
+        let levels: Vec<f32> = dry
+            .scene
+            .objects
+            .iter()
+            .filter_map(|o| match o.kind {
+                ObjectKind::WaterPlane { level } => Some(level),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(levels.len(), 1, "replaying {script:?} gave {levels:?}");
+        assert!((levels[0] - 0.375).abs() <= 5e-4, "at {}", levels[0]);
     }
 
     #[test]

@@ -683,10 +683,28 @@ The Action → Command mapping is pinned by scattered unit tests (`golden.rs:382
 > keeps its three decimals for the person reading the transcript. The document
 > was left alone, which means no preset, no golden and no saved scene moved.
 >
-> The `echo`-through-`print` half is **not** built. It is still the right
-> direction and it is now unblocked, but it rewrites every transcript line and
-> the goldens that pin them, so it belongs with the work that makes the chain
-> uniform rather than ahead of it.
+> The `echo`-through-`print` half is **now built too**. `echo` lifts a
+> `Command` to the `Action`s it would have come from and prints those, so there
+> is one grammar in the crate and one printer for it. Where a command has no
+> preimage — a ground plane, a light, a camera, an imported heightmap, a
+> primitive's payload — that is a `Say::Note` variant rather than a `_ =>`, so
+> the hole is in the type exactly as this section asked.
+>
+> It found three more defects on the way, all of the same shape (a second,
+> silent statement of the language drifting downward because nothing
+> round-trips it): a terrain with no palette chosen echoed `material ` with
+> nothing after it, which does not parse and fell through to the keyword engine;
+> removing the bedding was recorded by writing nothing, so a replay kept
+> whatever beds the scene already had; and *adding* water echoed the verb that
+> *moves* water, so a script that built a lake rebuilt a desert.
+>
+> The property that replaces "best-effort" is
+> `every_transcript_line_is_a_line_of_the_language` — every line a transcript
+> contains is a comment or a line of the language, and means the same after a
+> trip through the parser, over every command shape and every object kind. It
+> could not be stated before: `echo` wrote strings, so the only check available
+> was "does it parse into *something*", which an unparseable line passed anyway
+> by falling through to the keyword engine and matching a stray word.
 
 `Action` **is** the IR — closed, versioned, serde-tagged, schema-validated at
 the LLM boundary, lowered by one deterministic compiler. Building a second one

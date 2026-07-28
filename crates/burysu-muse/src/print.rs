@@ -13,9 +13,15 @@
 //! **The guarantee.** For every action the parser can produce,
 //! `parse_line(&print_action(a)) == Some(a)` — exactly, not to three decimals.
 //! Floats go out through Rust's shortest-round-trip `Display`, so the printed
-//! form reads like a person wrote it *and* survives the trip. That is the
-//! difference between this and [`echo`](crate::echo), which prints `Command`s
-//! at three decimals for a human to read; see the note there.
+//! form reads like a person wrote it *and* survives the trip.
+//!
+//! **One printer, two readers.** [`echo`](crate::echo) — the macro recorder —
+//! prints through here too, at [`Precision::Transcript`]. Only the number of
+//! digits differs: the grammar, the key names, the ordering and the
+//! canonical-form rules are shared, which is what keeps a transcript a
+//! *dialect* of the language rather than a second language that happens to
+//! look like it. The two had drifted apart once already, and every field
+//! `echo` dropped was a field only `echo` knew about.
 //!
 //! **Canonical, not verbose.** Where a value is what the parser assumes
 //! anyway, it is left off: `terrain mountains` rather than
@@ -39,9 +45,18 @@ pub fn print_program(actions: &[Action]) -> String {
         .join("\n")
 }
 
-/// One action as a line of surface syntax.
+/// One action as a line of surface syntax, at full precision.
 pub fn print_action(a: &Action) -> String {
-    let mut w = Line::default();
+    print_action_with(a, Precision::Exact)
+}
+
+/// One action as a line of surface syntax, with the digits chosen for who is
+/// going to read it.
+pub fn print_action_with(a: &Action, p: Precision) -> String {
+    let mut w = Line {
+        p,
+        ..Line::default()
+    };
     match a {
         Action::Terrain {
             style,
@@ -188,7 +203,7 @@ pub fn print_action(a: &Action) -> String {
             w.opt_num("hardness", *hardness);
             w.opt_num("flow", *flow);
             for p in path {
-                w.word(&format!("{},{}", num(p[0]), num(p[1])));
+                w.point(*p);
             }
         }
         Action::Preset { name } => {
@@ -199,7 +214,8 @@ pub fn print_action(a: &Action) -> String {
             w.word("flyby");
             w.word(flyby_token(*kind));
             if *duration_s != 12.0 {
-                w.pair("duration", &num(*duration_s));
+                let s = w.num(*duration_s, "duration");
+                w.pair("duration", &s);
             }
         }
         Action::Move { id, to, by } => {
@@ -214,7 +230,8 @@ pub fn print_action(a: &Action) -> String {
             };
             w.word(kw);
             for c in v {
-                w.word(&num(*c));
+                let s = w.num(*c, "move");
+                w.word(&s);
             }
         }
         Action::Remove { id } => {
@@ -242,20 +259,24 @@ pub fn print_action(a: &Action) -> String {
         }
         Action::Clear => w.word("clear"),
     }
-    w.0
+    w.text
 }
 
 /// A line under construction. Exists so every arm above reads as a list of
-/// what it emits rather than as string joining.
+/// what it emits rather than as string joining, and so the precision decision
+/// is made once, here, instead of at every `format!`.
 #[derive(Default)]
-struct Line(String);
+struct Line {
+    text: String,
+    p: Precision,
+}
 
 impl Line {
     fn word(&mut self, w: &str) {
-        if !self.0.is_empty() {
-            self.0.push(' ');
+        if !self.text.is_empty() {
+            self.text.push(' ');
         }
-        self.0.push_str(w);
+        self.text.push_str(w);
     }
     fn pair(&mut self, k: &str, v: &str) {
         self.word(&format!("{k}={v}"));
@@ -265,10 +286,23 @@ impl Line {
             self.word(w);
         }
     }
+    fn num(&self, v: f32, key: &str) -> String {
+        match self.p {
+            Precision::Exact => v.to_string(),
+            Precision::Transcript => format!("{:.*}", decimals(key), v),
+        }
+    }
     fn opt_num(&mut self, k: &str, v: Option<f32>) {
         if let Some(v) = v {
-            self.pair(k, &num(v));
+            let s = self.num(v, k);
+            self.pair(k, &s);
         }
+    }
+    /// A path point. Its own method because a coordinate has no key to be
+    /// measured against, and it is measured against the mask instead.
+    fn point(&mut self, p: [f32; 2]) {
+        let (x, y) = (self.num(p[0], UV), self.num(p[1], UV));
+        self.word(&format!("{x},{y}"));
     }
     fn level(&mut self, l: Level) {
         match l {
@@ -276,18 +310,50 @@ impl Line {
             Level::ValleyFloor => {}
             Level::Shallow => self.word("shallow"),
             Level::Deep => self.word("deep"),
-            Level::Absolute(v) => self.pair("level", &num(v)),
+            Level::Absolute(v) => {
+                let s = self.num(v, "level");
+                self.pair("level", &s);
+            }
         }
     }
 }
 
-/// A float as short as it can be while still parsing back to the same bits.
-/// Rust's `Display` for `f32` is already the shortest round-tripping form, so
-/// this is only here to say that out loud — the transcript's three decimals
-/// (see [`echo`](crate::echo)) are a *different* and deliberate choice, made
-/// for a different reader.
-fn num(v: f32) -> String {
-    v.to_string()
+/// How much of a float to write.
+///
+/// Two readers, one printer. The grammar, the key names, the ordering and the
+/// canonical-form rules are shared — only the number of digits differs — which
+/// is what keeps the transcript a *dialect* of the language rather than a
+/// second language that happens to look like it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Precision {
+    /// Every float in the shortest form that parses back to the same bits.
+    /// Rust's `Display` for `f32` already is that form, which is why the
+    /// canonical line reads like a person wrote it and still round-trips.
+    #[default]
+    Exact,
+    /// Rounded to the precision of the thing being described, for a script a
+    /// person opens, reads, edits and re-runs — see [`echo`](crate::echo).
+    Transcript,
+}
+
+/// The path-point pseudo-key.
+const UV: &str = "\0uv";
+
+/// Decimals per key at [`Precision::Transcript`], chosen against the thing the
+/// number describes rather than inherited from the line above it.
+fn decimals(key: &str) -> usize {
+    match key {
+        // A mask texel is 1/512 ≈ 0.002 across, so four resolves a fifth of
+        // one. That goes for the brush radius as much as for the coordinates:
+        // a radius that rounded to a texel would move the edge of the stroke.
+        UV | "radius" => 4,
+        // A count of beds. It is stored as a float because it is interpolated
+        // while being dragged, but it is a count, and `beds=17.000` says
+        // otherwise.
+        "beds" => 1,
+        // A twentieth of the finest slider step in the product.
+        _ => 3,
+    }
 }
 
 // ---- surface tokens -------------------------------------------------------

@@ -214,7 +214,11 @@ pub enum Action {
         /// across the bands, so a `zone` does not change where it lands.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         concentration: Option<f32>,
-        /// Likewise shared — a band that is off deposits nothing anyway.
+        /// Per band, like `strength` and `protect_flats`: deposition is the
+        /// half of erosion that does not follow the carving, so the alluvium
+        /// in a valley floor is not the alluvium on a summit. (This said
+        /// "shared" for a while and the compiler never agreed with it — see
+        /// the `shape` closure in `compile`.)
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sediment: Option<f32>,
         /// Slope below which nothing is carved.
