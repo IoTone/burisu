@@ -242,6 +242,19 @@ worth more than reordering is.
 
 ### 0.8 Defects found while reading (all present at the current tree)
 
+> **Status update.** All five have since been addressed, in the order this
+> document recommended (step 0 of §1.7). 1 and 2 were fixed with the banded
+> filter and the paint work. 3 and 4 were fixed together by adding the missing
+> printer (§2.2): `burysu-muse/src/print.rs` turns an `Action` back into a
+> line, which made the vocabulary checkable — `all_ops()` derives the complete
+> variant list from serde's own unknown-variant error, so a variant added
+> tomorrow fails the test rather than silently widening the gap. The three
+> decimals in 3 are now an argued decision with a test pinning both the bound
+> and, more importantly, that it is a *fixed point*. 5 is now stated in
+> ASSISTANT.md §4 rather than left to be discovered. Two further defects
+> surfaced while writing the printer and are fixed: `rename` kept only the
+> first word of a name, and `NaN`/`inf` parsed as legal numbers.
+
 Independent of any proposal. Two are in the echo path, which is what Part 2
 depends on.
 
@@ -654,6 +667,26 @@ The Action → Command mapping is pinned by scattered unit tests (`golden.rs:382
 436, 458`; `lib.rs:356–502`), not by the corpus.
 
 ### 2.2 The finding: the IR exists; the printer does not
+
+> **Built** — `burysu-muse/src/print.rs`, with all three properties below plus
+> a fourth the section did not ask for: **coverage**, checked against serde's
+> own variant list rather than a second hand-written one, so the round-trip
+> corpus and `VOCABULARY` cannot fall behind `Action`.
+>
+> One thing came out differently, and better. The section concludes that
+> property 1 forces the §0.8.3 decision and proposes **quantising in the
+> document** — storing what the transcript can print. That turned out to be
+> unnecessary: the two printers have different readers, so they can have
+> different precision. `print` writes floats through Rust's shortest
+> round-tripping `Display`, which is exact *and* short (`0.42`, not
+> `0.41999998`), so property 1 holds with no quantisation anywhere; `echo`
+> keeps its three decimals for the person reading the transcript. The document
+> was left alone, which means no preset, no golden and no saved scene moved.
+>
+> The `echo`-through-`print` half is **not** built. It is still the right
+> direction and it is now unblocked, but it rewrites every transcript line and
+> the goldens that pin them, so it belongs with the work that makes the chain
+> uniform rather than ahead of it.
 
 `Action` **is** the IR — closed, versioned, serde-tagged, schema-validated at
 the LLM boundary, lowered by one deterministic compiler. Building a second one

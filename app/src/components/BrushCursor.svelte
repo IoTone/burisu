@@ -47,13 +47,18 @@
         size: Math.max(4, c.r * rect.height),
       };
     };
-    const leave = () => (ring = null);
     window.addEventListener('pointermove', move);
-    canvas?.addEventListener('pointerleave', leave);
-    return () => {
-      window.removeEventListener('pointermove', move);
-      canvas?.removeEventListener('pointerleave', leave);
-    };
+    return () => window.removeEventListener('pointermove', move);
+  });
+
+  // The canvas arrives after this component mounts — `bind:this` in the parent
+  // runs later — so binding to it in `onMount` bound to nothing. An effect
+  // re-runs when the element appears, and tears down if it is ever replaced.
+  $effect(() => {
+    if (!canvas) return;
+    const leave = () => (ring = null);
+    canvas.addEventListener('pointerleave', leave);
+    return () => canvas.removeEventListener('pointerleave', leave);
   });
 </script>
 

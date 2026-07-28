@@ -119,18 +119,22 @@
   });
 </script>
 
-<svg bind:this={svgEl} class="gizmo">
+<!-- Drag handles, and only that: the same three numbers are typeable in the
+     transform HUD, which is what a keyboard reaches. An overlay of pointer
+     targets has no ARIA role that could be operated without a pointer, so it
+     is hidden from assistive technology rather than mislabelled as a control. -->
+<svg bind:this={svgEl} class="gizmo" aria-hidden="true">
   {#if origin}
     {#each handles as h (h.key)}
       <line x1={h.ox} y1={h.oy} x2={h.tx} y2={h.ty} stroke={h.color} stroke-width="2.5" />
       <line
-        class="hit"
+        class="hit" role="presentation"
         x1={h.ox} y1={h.oy} x2={h.tx} y2={h.ty}
         onpointerdown={(e) => grab(e, h)}
         onpointermove={move}
         onpointerup={drop}
       />
-      <circle cx={h.tx} cy={h.ty} r="5" fill={h.color} class="knob"
+      <circle cx={h.tx} cy={h.ty} r="5" fill={h.color} class="knob" role="presentation"
         onpointerdown={(e) => grab(e, h)} onpointermove={move} onpointerup={drop} />
     {/each}
     <circle cx={origin.x} cy={origin.y} r="3.5" fill="var(--ink)" stroke="#fff" stroke-width="1" />

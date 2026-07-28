@@ -172,6 +172,23 @@ skipped.
 One interface, four backends, selected in Settings ▸ Assistant. Every tier is
 optional except Tier 0, which is always present.
 
+**Built as of this writing: 0, 2 and 3.** `app/src/muse-tiers.js` offers three
+choices — offline, an OpenAI-compatible endpoint, and the Anthropic API — and
+**Tier 1 (in-browser wllama) is designed and not implemented**; the row below
+is a specification, not a description. Two other gaps between this table and
+the code are worth stating rather than discovering: there is **no
+grammar-constrained decoding** on any tier (a tier is given `VOCABULARY` as a
+system prompt and its reply is un-fenced and handed to serde, which rejects
+anything that is not an `Action`), and Tier 3's "structured outputs" means the
+same thing. The safety argument is unaffected — it rests on serde and the
+shared compiler, not on the model being well-behaved — but the *quality*
+column assumes a constraint that is not there, and an unconstrained model on a
+growing vocabulary gets worse rather than better. `print_action`
+(`burysu-muse/src/print.rs`) is the groundwork: a canonical form for every
+action, checked against the published vocabulary by
+`print::tests::the_published_vocabulary_names_every_op_and_no_others`, which is
+what a grammar would have to be generated from.
+
 | Tier | Backend | Client footprint | Latency (est.) | Pi 5 (4GB) | Network | Quality |
 |---|---|---|---|---|---|---|
 | **0 — Intent parser** | Rule/keyword grammar, in-app (Rust) | ~50 KB | < 10 ms | ✅ always on | none | Handles the catalog phrases + simple composition |

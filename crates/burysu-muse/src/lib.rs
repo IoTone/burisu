@@ -3,7 +3,10 @@
 //! Three layers, all GPU-free and native-tested:
 //! - [`dsl`] — the Scene Intent DSL: a closed, versioned, *semantic*
 //!   vocabulary ([`Action`]).
-//! - [`parse`] — the human-typable surface syntax (typed DSL / REPL).
+//! - [`parse`] — the human-typable surface syntax (typed DSL / REPL), with
+//!   [`print`] as its inverse: the canonical line for an action, so the
+//!   language can be checked against itself and shown back to the person
+//!   typing it.
 //! - [`interpret`] — the Tier-0 natural-language engine (keywords, no model).
 //! - [`compile`] — lowers actions to engine [`Command`](burysu_core::Command)s,
 //!   resolving semantics ("valley_floor", "large") against the live scene.
@@ -17,12 +20,14 @@ pub mod dsl;
 pub mod echo;
 pub mod interpret;
 pub mod parse;
+pub mod print;
 
 pub use compile::{compile, compile_with, Compiled};
 pub use dsl::{Action, DSL_VERSION, VOCABULARY};
 pub use echo::echo;
 pub use interpret::{interpret, Interpretation};
 pub use parse::{parse_line, parse_program, ParseError};
+pub use print::{print_action, print_program};
 
 use burysu_core::{Heightmap, Scene};
 

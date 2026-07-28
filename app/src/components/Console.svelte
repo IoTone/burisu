@@ -88,9 +88,18 @@
         return r.ok ? 'redone' : 'nothing to redo';
       case 'select':
         return r.selected == null ? 'selection cleared' : `selected #${r.selected}`;
-      case 'plan':
+      case 'plan': {
         if (!r.understood) return "didn't understand — try naming terrain, water, sky, a material, or a shape";
-        return (r.echo ?? []).join('; ') + (r.applied ? ` (${r.applied} applied)` : '');
+        // Two ways to say the same thing, and each surface gets the one the
+        // other cannot give it. A typed DSL line is already the language, so
+        // answering it in the language would just be a spellcheck — answer in
+        // prose, which confirms the *meaning*. A phrase was not the language,
+        // so answer with the line that was: it says exactly what was
+        // understood, it is shorter than the prose, and it is the only way
+        // anyone finds out this console has a syntax without reading help.
+        const body = r.source === 'dsl' ? (r.echo ?? []).join('; ') : (r.dsl ?? '');
+        return body + (r.applied ? ` (${r.applied} applied)` : '');
+      }
       default:
         return '';
     }

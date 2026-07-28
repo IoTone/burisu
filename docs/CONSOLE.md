@@ -59,6 +59,23 @@ bedding, erosion filter, plants, seed or octaves. It now records all of
 them, and `echo::tests::a_built_terrain_survives_being_saved_and_replayed`
 holds it to that.
 
+**"The same scene" is to three decimals, and that is a choice.** A transcript
+is a script a person reads and edits, and `move #3 to 0.10000000149011612 0 0.5`
+is not a line anyone wants to edit — so each number is written to the precision
+of the thing it describes: three decimals for a normalized parameter, four for
+a paint coordinate (a mask texel is 1/512 across, so four resolves a fifth of
+one), one for a bed count, which is a count. The cost does not accumulate:
+rounding to a fixed number of decimals is idempotent, so replaying a transcript
+and re-recording it gives back the same file, not a slightly different one each
+time. `echo::tests::a_replayed_transcript_is_a_fixed_point` holds it to that.
+
+Where exactness matters more than legibility — comparing two understandings,
+handing a line to another process — use `print_action` instead
+(`burysu-muse/src/print.rs`). It writes floats at full round-trip precision
+and `parse` reads them back bit-identical; the console's plan replies carry it
+as the `dsl` field. Two printers for two readers, and the difference between
+them is written down rather than incidental.
+
 Continuous gestures (dragging the gizmo, sweeping a lab slider) deliberately
 *don't* record every intermediate frame — only the discrete result lands in the
 transcript, so scripts stay clean. Terrain erosion records a faithful
@@ -212,12 +229,25 @@ Every result has `kind` and `ok`. The rest depends on `kind`:
 
 | `kind` | fields |
 |---|---|
-| `plan` | `source` (`"dsl"`\|`"nl"`), `understood` (bool), `echo` (action descriptions), `created` (`[{id,name,kind}]`), `applied` (count), `notes` |
+| `plan` | `source` (`"dsl"`\|`"nl"`), `understood` (bool), `echo` (action descriptions), `dsl` (the same actions as canonical DSL), `created` (`[{id,name,kind}]`), `applied` (count), `notes` |
 | `list` | `objects` (`[{id,name,kind,hidden,locked}]`) |
 | `select` | `selected` (id or `null`) |
 | `undo` / `redo` | `ok` — `false` means nothing to do |
 | `help` | `text` |
 | *(any)* | `error` (string) on failure |
+
+`echo` and `dsl` are the same understanding for two different readers.
+`echo` is prose to show a person; `dsl` is the language, newline-separated,
+and it *is* a program — send it back and you get the same actions. A driver
+that took a phrase should keep the `dsl` and send that next time instead of
+guessing again, and a driver that logs what happened should log the `dsl`,
+because it replays.
+
+```
+→ towering snowy peaks and a deep lake
+← {"kind":"plan","source":"nl","echo":["Shape towering snowy peaks","Add water at a deep level"],
+   "dsl":"terrain snowy scale=large\nwater deep","applied":2}
+```
 
 The `created` ids are the contract that lets a driver **build, then
 manipulate**:

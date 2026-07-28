@@ -19,9 +19,14 @@
   // nothing you can press.
   let shortcutsOpen = $state(false);
   let consoleOpen = $state(false);
-  let museEl;
-  let consoleEl;
-  let canvasEl;
+  // Element refs. `$state` matters for `canvasEl` in particular, because it is
+  // the only one *read* by a child: BrushCursor takes the canvas as a prop and
+  // attaches its pointer listeners to it. A plain `let` is assigned by
+  // `bind:this` but is not reactive, so the child mounted with `undefined` and
+  // never heard about the element — the brush ring simply never appeared.
+  let museEl = $state(null);
+  let consoleEl = $state(null);
+  let canvasEl = $state(null);
 
   function typingInField() {
     const t = document.activeElement?.tagName;

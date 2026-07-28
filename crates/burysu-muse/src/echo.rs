@@ -2,6 +2,20 @@
 //! recreate it (docs/ASSISTANT.md §3, "the console can echo it as a DSL
 //! line — a free macro recorder"). Best-effort and re-parseable for the
 //! common verbs, so a recorded transcript replays as a `.muse` script.
+//!
+//! **Rounded, on purpose.** This is not [`print`](crate::print), which writes
+//! an `Action` at full round-trip precision because its reader is a parser. A
+//! transcript's reader is a person: it is a script they open, read, edit and
+//! re-run, and `move #3 to 0.10000000149011612 0 0.5` is not a line anyone
+//! edits. So each number is written to the precision of the thing it describes
+//! — three decimals for a normalized parameter (5·10⁻⁴, a twentieth of the
+//! finest slider step in the product), four for a paint coordinate (a fifth of
+//! a mask texel), one for a bed count, which is a count.
+//!
+//! The cost does not accumulate, which is the part that matters: rounding to a
+//! fixed number of decimals is idempotent, so record → replay → record returns
+//! the *same file* rather than drifting a decimal further each pass.
+//! `a_replayed_transcript_is_a_fixed_point` holds both halves of that.
 
 use burysu_core::{Command, NoiseKind, ObjectKind, Stroke, TerrainSource};
 
@@ -571,6 +585,178 @@ mod tests {
         }
         let v = vegetation.expect("plants lost");
         assert!((v.density - 0.4).abs() < 1e-2 && (v.scale - 1.6).abs() < 1e-2);
+    }
+
+    /// The rounding is a decision, so it gets a test rather than a promise.
+    ///
+    /// Two claims. **It is small**: every normalized parameter comes back
+    /// within 5·10⁻⁴ of what was recorded, from values chosen to be as
+    /// awkward as the format allows — seven decimals, none of them near a
+    /// round number. **It does not accumulate**: recording, replaying and
+    /// recording again produces a byte-identical script. That second half is
+    /// the one worth having. A lossy format that is *not* a fixed point loses
+    /// a little more every time someone loads a script and saves it, and the
+    /// loss is invisible until it isn't.
+    #[test]
+    fn a_replayed_transcript_is_a_fixed_point() {
+        use burysu_core::{
+            Command, Document, ErosionFilter, ErosionShape, ErosionZone, NoiseParams, ObjectKind,
+            Strata, TerrainSource, Transform, Vegetation,
+        };
+
+        let awkward = ObjectKind::Terrain {
+            source: TerrainSource::Procedural(NoiseParams {
+                seed: 90210,
+                ..NoiseParams::default()
+            }),
+            size: 256,
+            height_scale: 0.4567891,
+            material: "arctic".into(),
+            strata: Some(Strata {
+                amount: 0.1234567,
+                steps: 17.0,
+                tilt: -0.7654321,
+            }),
+            erosion: Some(ErosionFilter {
+                scale: 0.1234567,
+                altitude_bias: 0.3456789,
+                treeline: 0.3456789,
+                snowline: 0.7654321,
+                blend: 0.0654321,
+                zones: [ErosionZone {
+                    on: true,
+                    shape: ErosionShape {
+                        strength: 1.2345678,
+                        flat_guard: 0.8765432,
+                        sediment: 0.2345678,
+                        ..ErosionShape::default()
+                    },
+                }; 3],
+                ..ErosionFilter::default()
+            }),
+            vegetation: Some(Vegetation {
+                density: 1.2345678,
+                scale: 1.4567891,
+                bare_flats: 0.3456789,
+                steep_limit: 1.1234567,
+            }),
+            thermal_passes: 23,
+            hydraulic_passes: 41,
+            paint: Vec::new(),
+        };
+
+        // A fresh document with a boot terrain, then the script replayed onto
+        // it — exactly what `load` does.
+        let replay = |script: &str| {
+            let mut doc = Document::default();
+            doc.dispatch(Command::AddObject {
+                name: "terrain".into(),
+                kind: ObjectKind::Terrain {
+                    source: TerrainSource::Procedural(NoiseParams::default()),
+                    size: 256,
+                    height_scale: 0.55,
+                    material: String::new(),
+                    strata: None,
+                    erosion: None,
+                    vegetation: None,
+                    thermal_passes: 0,
+                    hydraulic_passes: 0,
+                    paint: Vec::new(),
+                },
+                transform: Transform::default(),
+            })
+            .unwrap();
+            for line in script.lines() {
+                let plan = crate::plan(line, &doc.scene);
+                assert!(plan.understood, "replaying {line:?} was not understood");
+                for c in plan.compiled.commands {
+                    doc.dispatch(c).unwrap();
+                }
+            }
+            doc
+        };
+
+        let mut doc = Document::default();
+        doc.dispatch(Command::AddObject {
+            name: "terrain".into(),
+            kind: awkward.clone(),
+            transform: Transform::default(),
+        })
+        .unwrap();
+        let first = echo(&Command::SetKind {
+            id: doc.scene.objects[0].id,
+            kind: awkward.clone(),
+        })
+        .join("\n");
+
+        let replayed = replay(&first);
+        let second = echo(&Command::SetKind {
+            id: replayed.scene.objects[0].id,
+            kind: replayed.scene.objects[0].kind.clone(),
+        })
+        .join("\n");
+
+        // `erode` is a post-op, not a command: it compiles to GPU passes that
+        // the platform layer runs, and it is the *running* of them that writes
+        // the pass count back onto the terrain. A document-only replay has no
+        // GPU, so those two lines cannot survive this harness — they survive
+        // the app, where `erode_by` performs them. Everything that is a
+        // document edit is compared; the two lines are checked for presence
+        // instead, which is what this test can honestly say about them.
+        let chain = |s: &str| {
+            s.lines()
+                .filter(|l| !l.starts_with("erode "))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert_eq!(
+            chain(&first),
+            chain(&second),
+            "the transcript is not a fixed point — every save/load loses a little more"
+        );
+        assert!(
+            first.contains("erode thermal passes=23")
+                && first.contains("erode hydraulic passes=41"),
+            "the simulated passes went unrecorded:\n{first}"
+        );
+
+        // …and the loss on the first pass is the rounding and nothing else.
+        let ObjectKind::Terrain {
+            height_scale,
+            strata,
+            erosion,
+            vegetation,
+            ..
+        } = &replayed.scene.objects[0].kind
+        else {
+            unreachable!()
+        };
+        let near = |got: f32, want: f32, what: &str| {
+            assert!(
+                (got - want).abs() <= 5e-4,
+                "{what}: {got} is further than 5e-4 from {want}\n{first}"
+            );
+        };
+        near(*height_scale, 0.4567891, "height scale");
+        let st = strata.expect("bedding lost");
+        near(st.amount, 0.1234567, "bedding amount");
+        near(st.tilt, -0.7654321, "bedding dip");
+        let e = erosion.expect("filter lost");
+        near(e.scale, 0.1234567, "gully size");
+        near(e.altitude_bias, 0.3456789, "concentration");
+        near(e.treeline, 0.3456789, "treeline");
+        near(e.snowline, 0.7654321, "snowline");
+        near(e.blend, 0.0654321, "blend");
+        for (b, z) in e.zones.iter().enumerate() {
+            near(z.shape.strength, 1.2345678, &format!("band {b} strength"));
+            near(z.shape.flat_guard, 0.8765432, &format!("band {b} protect"));
+            near(z.shape.sediment, 0.2345678, &format!("band {b} sediment"));
+        }
+        let v = vegetation.expect("plants lost");
+        near(v.density, 1.2345678, "plant density");
+        near(v.scale, 1.4567891, "plant size");
+        near(v.bare_flats, 0.3456789, "bare flats");
+        near(v.steep_limit, 1.1234567, "steep limit");
     }
 
     /// A transcript of water level changes must not stack planes. It did: both

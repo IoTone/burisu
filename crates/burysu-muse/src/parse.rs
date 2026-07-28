@@ -88,11 +88,18 @@ pub fn parse_line(line: &str) -> Result<Option<Action>, ParseError> {
         "duplicate" | "copy" | "dup" => Action::Duplicate { id: id_arg(rest)? },
         "rename" => {
             let id = id_arg(rest)?;
-            let name = rest
+            // The rest of the line, verbatim — not its first token. A name is
+            // the last thing on the line and nothing follows it, so there is
+            // no ambiguity to resolve and no reason to stop at a space:
+            // `rename 5 north ridge` used to name the object `north`.
+            // Newlines and `;` still cannot appear, because they end the line.
+            let (_, at) = *rest
                 .get(1)
-                .map(|(w, _)| (*w).to_string())
                 .ok_or_else(|| err(usize::MAX, "expected a new name".into()))?;
-            Action::Rename { id, name }
+            Action::Rename {
+                id,
+                name: line[at..].trim_end().to_string(),
+            }
         }
         // Not `reset`: the console binds that (and `cls`) to clearing the
         // scrollback, which is what a terminal word should mean and what
@@ -177,11 +184,7 @@ fn parse_water(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
                 "valley_floor" | "valley" => Level::ValleyFloor,
                 "shallow" => Level::Shallow,
                 "deep" => Level::Deep,
-                other => Level::Absolute(
-                    other
-                        .parse()
-                        .map_err(|_| err(*at, format!("bad level `{other}`")))?,
-                ),
+                other => Level::Absolute(num("level", other, *at)?),
             };
         } else if let Some(l) = level_word(&tok.to_ascii_lowercase()) {
             level = l;
@@ -226,9 +229,26 @@ fn parse_erode(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
 }
 
 /// `key=value` where the value is a number, or `Err` with a useful column.
+///
+/// `NaN` and `inf` are rejected rather than clamped. Rust parses both, so
+/// without this `filter strength=NaN` was a legal line: it survived the
+/// document, the sanitizers (`NaN.clamp(..)` is `NaN`) and the upload, and
+/// arrived at a kernel that then produced a map of nothing. It also broke the
+/// one property the language is supposed to have — a value that is not equal
+/// to itself cannot round-trip.
 fn num(k: &str, v: &str, at: usize) -> Result<f32, ParseError> {
-    v.parse()
-        .map_err(|_| err(at, format!("`{k}` wants a number, got `{v}`")))
+    let n: f32 = v
+        .parse()
+        .map_err(|_| err(at, format!("`{k}` wants a number, got `{v}`")))?;
+    finite(n, k, v, at)
+}
+
+fn finite(n: f32, k: &str, v: &str, at: usize) -> Result<f32, ParseError> {
+    if n.is_finite() {
+        Ok(n)
+    } else {
+        Err(err(at, format!("`{k}` wants a real number, got `{v}`")))
+    }
 }
 
 /// Every one of these follows the same shape: an optional `off`, then a
@@ -477,9 +497,7 @@ fn parse_flyby(head: &str, rest: &[(&str, usize)]) -> Result<Action, ParseError>
         if let Some((k, v)) = tok.split_once('=') {
             if k == "duration" {
                 let v = v.strip_suffix('s').unwrap_or(v);
-                duration_s = v
-                    .parse()
-                    .map_err(|_| err(*at, format!("bad duration `{v}`")))?;
+                duration_s = num("duration", v, *at)?;
             } else {
                 return Err(err(*at, format!("unknown option `{k}`")));
             }
@@ -514,7 +532,7 @@ fn parse_move(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
     }
     let nums: Vec<f32> = rest
         .iter()
-        .map(|(t, at)| t.parse().map_err(|_| err(*at, format!("bad number `{t}`"))))
+        .map(|(t, at)| num("move", t, *at))
         .collect::<Result<_, _>>()?;
     if nums.len() != 3 {
         return Err(err(id_at, "move needs three numbers: x y z".into()));

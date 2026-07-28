@@ -1044,6 +1044,10 @@ fn run_plan(make: impl FnOnce(&App) -> Result<burysu_muse::Plan, String>) -> Str
             "understood": plan.understood,
             "source": source_word(plan.source),
             "actions": plan.actions.iter().map(burysu_muse::Action::describe).collect::<Vec<_>>(),
+            // The same understanding as a line the user could have typed.
+            // `describe` is prose for reading; this is the language itself, and
+            // showing it is how someone finds out the console has one.
+            "dsl": burysu_muse::print_program(&plan.actions),
             "matched": plan.matched,
             "notes": plan.compiled.notes,
             "applied": applied,
@@ -1204,6 +1208,10 @@ pub fn burysu_repl(line: &str) -> String {
                     "kind": "plan",
                     "source": source_word(plan.source),
                     "echo": plan.actions.iter().map(burysu_muse::Action::describe).collect::<Vec<_>>(),
+                    // Canonical DSL for the same actions: what an external
+                    // driver should send next time to skip the guessing, and
+                    // what a transcript of this session would replay.
+                    "dsl": burysu_muse::print_program(&plan.actions),
                     "understood": plan.understood,
                     "created": created,
                     "applied": applied,
