@@ -30,6 +30,7 @@ fn out_of_frame_occluder_casts_visible_shadow() {
             vegetation: None,
             thermal_passes: 0,
             hydraulic_passes: 0,
+            paint: Vec::new(),
         },
         transform: Transform::default(),
     })
@@ -100,6 +101,7 @@ fn the_cached_shadow_map_follows_the_sun_and_not_the_camera() {
             vegetation: None,
             thermal_passes: 0,
             hydraulic_passes: 0,
+            paint: Vec::new(),
         },
         transform: Transform::default(),
     })

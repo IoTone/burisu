@@ -4,7 +4,7 @@
 //! are skipped so the console stays forgiving.
 
 use crate::dsl::*;
-use burysu_core::LandShape;
+use burysu_core::{LandShape, PaintTarget};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParseError {
@@ -60,7 +60,7 @@ pub fn parse_line(line: &str) -> Result<Option<Action>, ParseError> {
         "sky" => Action::Sky {
             preset: word_enum(first_word(rest, "sky preset")?, sky_from)?,
         },
-        "material" | "paint" => Action::Material {
+        "material" => Action::Material {
             material: word_enum(first_word(rest, "material name")?, material_from)?,
         },
         "erode" | "erosion" => parse_erode(rest)?,
@@ -104,6 +104,7 @@ pub fn parse_line(line: &str) -> Result<Option<Action>, ParseError> {
         "bedding" | "strata" | "beds" => parse_bedding(rest)?,
         "plants" | "vegetation" | "trees" | "grass" => parse_plants(rest)?,
         "filter" | "gullies" => parse_filter(rest)?,
+        "paint" | "brush" => parse_paint(rest)?,
         "preset" | "scene" => Action::Preset {
             name: first_word(rest, "a scene name")?.to_ascii_lowercase(),
         },
@@ -139,12 +140,14 @@ fn parse_terrain(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
     let mut style = Style::Mountains;
     let mut scale = Scale::Medium;
     let mut seed = None;
+    let mut height = None;
     for (tok, at) in rest {
         if let Some((k, v)) = tok.split_once('=') {
             match k {
                 "style" => style = word_enum(v, style_from)?,
                 "scale" => scale = word_enum(v, scale_from)?,
                 "seed" => seed = Some(v.parse().map_err(|_| err(*at, format!("bad seed `{v}`")))?),
+                "height" | "relief" => height = Some(num(k, v, *at)?),
                 _ => return Err(err(*at, format!("unknown option `{k}`"))),
             }
         } else if let Some(s) = style_from(&tok.to_ascii_lowercase()) {
@@ -155,7 +158,12 @@ fn parse_terrain(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
             return Err(err(*at, format!("unexpected `{tok}`")));
         }
     }
-    Ok(Action::Terrain { style, scale, seed })
+    Ok(Action::Terrain {
+        style,
+        scale,
+        seed,
+        height,
+    })
 }
 
 fn parse_water(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
@@ -187,8 +195,20 @@ fn parse_water(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
 fn parse_erode(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
     let mut kind = Erosion::Thermal;
     let mut amount = Amount::Medium;
+    let mut passes = None;
     for (tok, at) in rest {
         let t = tok.to_ascii_lowercase();
+        if let Some((k, v)) = t.split_once('=') {
+            match k {
+                "passes" => {
+                    passes = Some(v.parse().map_err(|_| {
+                        err(*at, format!("`passes` wants a whole number, got `{v}`"))
+                    })?)
+                }
+                _ => return Err(err(*at, format!("unknown option `{k}`"))),
+            }
+            continue;
+        }
         match t.as_str() {
             "thermal" => kind = Erosion::Thermal,
             "hydraulic" | "water" => kind = Erosion::Hydraulic,
@@ -198,7 +218,11 @@ fn parse_erode(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
             _ => return Err(err(*at, format!("unexpected `{tok}`"))),
         }
     }
-    Ok(Action::Erode { kind, amount })
+    Ok(Action::Erode {
+        kind,
+        amount,
+        passes,
+    })
 }
 
 /// `key=value` where the value is a number, or `Err` with a useful column.
@@ -296,6 +320,77 @@ fn parse_plants(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
         size,
         bare_flats,
         steep_limit,
+    })
+}
+
+/// `paint alpine radius=0.08 flow=-1 0.21,0.44 0.25,0.47` — or `paint clear`,
+/// optionally naming one channel.
+///
+/// A token with a comma in it is a path point; there is no `at` keyword,
+/// because a coordinate pair is already unambiguous and a keyword the parser
+/// does not need is a keyword the model can get wrong.
+fn parse_paint(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
+    // `paint` used to be an alias for `material`, so `paint desert` is in every
+    // hand-written script and possibly in someone's saved transcript. The brush
+    // has the better claim on the word now, but breaking a line that used to
+    // work is not a trade worth making for a synonym — so a material name in
+    // the first position still means what it always meant. Recorded transcripts
+    // were never affected: `echo` has always written `material`.
+    if let Some((first, _)) = rest.first() {
+        if let Some(material) = material_from(&first.to_ascii_lowercase()) {
+            return Ok(Action::Material { material });
+        }
+    }
+    let mut clear = false;
+    let mut target = None;
+    let (mut radius, mut hardness, mut flow) = (None, None, None);
+    let mut path = Vec::new();
+    for (tok, at) in rest {
+        let t = tok.to_ascii_lowercase();
+        if let Some((k, v)) = t.split_once('=') {
+            match k {
+                "radius" | "size" => radius = Some(num(k, v, *at)?),
+                "hardness" | "edge" => hardness = Some(num(k, v, *at)?),
+                // `strength` is what the panel calls the magnitude; accepting
+                // both keeps the word the user sees usable in a script.
+                "flow" | "strength" | "amount" => flow = Some(num(k, v, *at)?),
+                "target" | "layer" | "on" => {
+                    target = Some(
+                        PaintTarget::from_word(v)
+                            .ok_or_else(|| err(*at, format!("`{v}` is not a paint target")))?,
+                    )
+                }
+                _ => return Err(err(*at, format!("unknown option `{k}`"))),
+            }
+        } else if t == "clear" || t == "erase" || t == "wipe" {
+            clear = true;
+        } else if let Some((x, y)) = t.split_once(',') {
+            path.push([num("x", x, *at)?, num("y", y, *at)?]);
+        } else if let Some(v) = PaintTarget::from_word(&t) {
+            target = Some(v);
+        } else if t == "minus" || t == "down" || t == "out" {
+            // The panel's ± toggle, in words. Applied after the loop so it can
+            // precede or follow the magnitude.
+            flow = Some(-flow.unwrap_or(0.7f32).abs());
+        } else if t == "plus" || t == "up" || t == "in" {
+            flow = Some(flow.unwrap_or(0.7f32).abs());
+        } else {
+            return Err(err(*at, format!("unexpected `{tok}`")));
+        }
+    }
+    if !clear && path.is_empty() {
+        return Err(err(
+            0,
+            "a paint line needs either `clear` or a path of x,y points".into(),
+        ));
+    }
+    Ok(Action::Paint {
+        clear,
+        target,
+        radius,
+        hardness,
+        flow,
+        path,
     })
 }
 

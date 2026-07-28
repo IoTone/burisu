@@ -67,7 +67,7 @@ fn satisfied_by(want: &Want, a: &Action) -> bool {
         (Want::Water(l), Action::Water { level }) => level == l,
         (Want::Sky(p), Action::Sky { preset }) => preset == p,
         (Want::Material(m), Action::Material { material }) => material == m,
-        (Want::Erode(k, am), Action::Erode { kind, amount }) => kind == k && amount == am,
+        (Want::Erode(k, am), Action::Erode { kind, amount, .. }) => kind == k && amount == am,
         (Want::Object(sh, n), Action::Object { shape, count }) => shape == sh && count == n,
         (Want::Flyby(k), Action::Flyby { kind, .. }) => kind == k,
         (Want::Clear, Action::Clear) => true,
@@ -121,6 +121,7 @@ fn boot_scene() -> Scene {
             vegetation: None,
             thermal_passes: 0,
             hydraulic_passes: 0,
+            paint: Vec::new(),
         },
         transform: Default::default(),
     })

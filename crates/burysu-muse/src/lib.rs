@@ -163,7 +163,11 @@ shape:    structure island|coast|rift|dome|crater|plain [amount=] [size=] [warp=
                  [sediment=]   (gully size is one setting for the whole map)
           plants [off] [density=] [size=] [bare=] [steep=]
                  (bare: leave the flats bare · steep: where they give up a slope)
-          erode [thermal|hydraulic] [light|medium|heavy]
+          erode [thermal|hydraulic] [light|medium|heavy] [passes=N]
+paint:    paint ground|smooth|lowland|montane|alpine [radius=] [hardness=]
+                [flow=] [plus|minus] u,v u,v ...
+          paint clear [target]   (ground raises/carves, smooth softens, a band
+                name says where that band's erosion applies)
 water:    level level=0.4 · level deep   (moves it; `water` adds one)
 camera:   flyby [orbit|flyover|through_valley] [duration=12s] · orbit
 objects:  list · select <id|none> · move <id> [to|by] x y z · remove <id>
@@ -192,6 +196,7 @@ mod tests {
                 vegetation: None,
                 thermal_passes: 0,
                 hydraulic_passes: 0,
+                paint: Vec::new(),
             },
             transform: Default::default(),
         })
@@ -211,7 +216,8 @@ mod tests {
                 Action::Terrain {
                     style: Style::Mountains,
                     scale: Scale::Medium,
-                    seed: None
+                    seed: None,
+                    height: None
                 },
                 Action::Water {
                     level: Level::ValleyFloor
@@ -228,7 +234,8 @@ mod tests {
             vec![Action::Terrain {
                 style: Style::Moonscape,
                 scale: Scale::Medium,
-                seed: None
+                seed: None,
+                height: None
             }]
         );
     }
@@ -285,6 +292,7 @@ mod tests {
                 a == [Action::Erode {
                     kind: Erosion::Hydraulic,
                     amount: Amount::Heavy,
+                    passes: None,
                 }]
             }),
             ("add three spheres", &|a| {
@@ -328,7 +336,8 @@ mod tests {
             Some(Action::Terrain {
                 style: Style::Mountains,
                 scale: Scale::Large,
-                seed: Some(7)
+                seed: Some(7),
+                height: None
             })
         );
         assert_eq!(
@@ -570,6 +579,7 @@ mod tests {
             style: Style::Moonscape,
             scale: Scale::Large,
             seed: Some(3),
+            height: None,
         };
         let json = serde_json::to_string(&a).unwrap();
         assert_eq!(
@@ -640,6 +650,7 @@ mod tests {
                 style: Style::Mountains,
                 scale: Scale::Medium,
                 seed: Some(7),
+                height: None,
             },
             Action::Water {
                 level: Level::ValleyFloor,

@@ -16,15 +16,20 @@ use std::collections::HashMap;
 
 use burysu_core::srgb_to_linear;
 use burysu_core::{
-    ErosionFilter, ErosionKind, Heightmap, NoiseParams, ObjectKind, Scene, Sky, Strata,
-    TerrainSource,
+    ErosionFilter, ErosionKind, Heightmap, Masks, NoiseParams, ObjectKind, Scene, Sky, Strata,
+    Stroke, TerrainSource,
 };
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use mesh::{MeshData, MeshKind};
 
-/// The whole input to the terrain chain: generate → bed → erode → thermal →
-/// hydraulic → beach. Every one of these changing means re-deriving from a
-/// fresh base, and none of them changing means there is nothing to do.
+/// The whole input to the terrain chain: generate → paint → bed → erode →
+/// thermal → hydraulic → beach. Every one of these changing means re-deriving
+/// from a fresh base, and none of them changing means there is nothing to do.
+///
+/// The painted strokes are in here because two of the five channels move the
+/// ground, so a stroke is as much a part of the chain as a slider is. Comparing
+/// a stroke list per frame is a few thousand floats — bounded by
+/// `paint::MAX_STROKES` — against a key that already carries an embedded PNG.
 ///
 /// The last member is the quantised water level: the beach terrace is part of
 /// the chain, so moving the water re-planes the strand.
@@ -36,6 +41,7 @@ type TerrainKey = (
     u32,
     u32,
     i32,
+    Vec<Stroke>,
 );
 
 const GRID_N: u32 = 256;
@@ -163,6 +169,13 @@ pub struct Renderer {
     /// Everything that decides the heights, so an unrelated document change
     /// does not re-run the chain.
     terrain_cache: Option<TerrainKey>,
+    /// The stroke list the uploaded masks were drawn from, and the masks
+    /// themselves. A second cache nested inside the terrain one: the chain
+    /// re-runs whenever any slider moves, but rasterizing five hundred strokes
+    /// is far too much to redo on every tick of a drag that did not touch the
+    /// painting.
+    paint_cache: Vec<Stroke>,
+    paint_masks: Masks,
     terrain_visible: bool,
     terrain_height_scale: f32,
     selected: Option<burysu_core::ObjectId>,
@@ -978,6 +991,8 @@ impl Renderer {
             meshes,
             object_draws: Vec::new(),
             terrain_cache: None,
+            paint_cache: Vec::new(),
+            paint_masks: Masks::blank(),
             terrain_visible: true,
             terrain_height_scale: HEIGHT_SCALE,
             selected: None,
@@ -1050,6 +1065,7 @@ impl Renderer {
                 vegetation,
                 thermal_passes,
                 hydraulic_passes,
+                paint,
             } = &obj.kind
             else {
                 unreachable!()
@@ -1076,6 +1092,7 @@ impl Renderer {
                 thermal,
                 hydraulic,
                 water_key,
+                paint.clone(),
             );
             if self.terrain_cache.as_ref() != Some(&cache_key) {
                 // Everything downstream of the generator is non-destructive:
@@ -1095,10 +1112,27 @@ impl Renderer {
                         0
                     }
                 };
+                // Re-rasterize only if the strokes actually changed — the key
+                // above re-runs this whole block for a slider too.
+                if self.paint_cache != *paint {
+                    self.paint_masks = burysu_core::paint::rasterize(paint);
+                    self.paint_cache = paint.clone();
+                }
+                self.noise.upload_paint(&self.queue, &self.paint_masks);
+                // Sculpting comes first, before the bedding and the gullies, so
+                // the benches follow the shape that was drawn and the gullies
+                // cut down into it. Smoothing follows the raising, so a stroke
+                // can soften what the one before it built.
+                if self.paint_masks.has(0) {
+                    self.noise.paint_ground(&self.device, &self.queue);
+                }
+                if self.paint_masks.has(1) {
+                    self.noise.paint_smooth(&self.device, &self.queue);
+                }
                 // One pass carries both the bedding and the gullies, and
                 // either one alone is reason to run it: the strata operator
                 // shapes the input the filter then cuts into.
-                if erosion.is_some() || strata.is_some() {
+                if erosion.is_some() || strata.is_some() || self.paint_masks.has_zones() {
                     self.apply_erosion_filter(
                         &erosion.unwrap_or(ErosionFilter::off()),
                         &strata.unwrap_or(Strata {
@@ -1439,13 +1473,6 @@ impl Renderer {
     pub fn beach(&mut self) {
         self.noise
             .beach(&self.device, &self.queue, self.water_level);
-        self.sync_to_texture();
-    }
-
-    /// Gaussian terrain brush at uv ∈ [0,1]²; same snapshot contract.
-    pub fn brush_at(&mut self, uv: [f32; 2], radius: f32, amount: f32) {
-        self.noise
-            .brush(&self.device, &self.queue, uv, radius, amount);
         self.sync_to_texture();
     }
 

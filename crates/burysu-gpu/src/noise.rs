@@ -3,6 +3,7 @@
 //! tests can validate GPU output against the burysu-core CPU reference
 //! without a window (FSD §7).
 
+use burysu_core::paint::{Masks, CHANNELS, CHANNEL_LEN, GROUND_DEPTH, PAINT_RES, SMOOTH_RATE};
 use burysu_core::{ErosionFilter, ErosionKind, NoiseKind, NoiseParams, Strata};
 
 #[repr(C)]
@@ -78,8 +79,34 @@ struct FilterUniforms {
     strata_amount: f32,
     strata_steps: f32,
     strata_tilt: f32,
+    /// Whether any band mask was painted. Without it, every texel of an
+    /// unpainted map would pay three bilinear fetches to read zero.
+    paint_zones: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
     zones: [ZoneUniforms; 3],
 }
+
+/// Where the painted band masks start in the filter's parameter buffer: right
+/// after the struct above.
+///
+/// They ride in that buffer's tail rather than in one of their own because
+/// compatibility mode allows four storage buffers per compute stage and the
+/// filter kernel already binds four. The header and the mask region are written
+/// separately, so a slider drag still moves the eighty-odd bytes it always did.
+const ZONE_MASK_OFFSET: u64 = std::mem::size_of::<FilterUniforms>() as u64;
+/// Three of the five channels — ground and smooth are read by the kernels in
+/// noise.wgsl instead, out of a buffer they can afford.
+const ZONE_MASK_BYTES: u64 = 3 * CHANNEL_LEN as u64 * 4;
+const GROUND_MASK_BYTES: u64 = 2 * CHANNEL_LEN as u64 * 4;
+
+// Both shaders hard-code the mask resolution, because a runtime-sized array
+// still needs a constant stride to index a channel with.
+const _: () = assert!(
+    PAINT_RES == 512,
+    "PAINT_RES changed; update the `PAINT_RES` consts in noise.wgsl and erosion.wgsl"
+);
 
 const NUM_GROUPS: u64 = 64;
 
@@ -98,16 +125,25 @@ pub struct NoiseGen {
     beach_pipeline: wgpu::ComputePipeline,
     beach_bgl: wgpu::BindGroupLayout,
     beach_bg: wgpu::BindGroup,
-    brush_pipeline: wgpu::ComputePipeline,
     erode_bgl: wgpu::BindGroupLayout,
-    brush_bgl: wgpu::BindGroupLayout,
     ep_buf: wgpu::Buffer,
-    bp_buf: wgpu::Buffer,
+    // --- painted masks ---
+    ground_pipeline: wgpu::ComputePipeline,
+    smooth_pipeline: wgpu::ComputePipeline,
+    ground_bgl: wgpu::BindGroupLayout,
+    smooth_bgl: wgpu::BindGroupLayout,
+    pp_buf: wgpu::Buffer,
+    /// The ground and smooth channels. The band channels live in `fp_buf`.
+    paint_mask_buf: wgpu::Buffer,
+    ground_bg: wgpu::BindGroup,
+    smooth_bg: wgpu::BindGroup,
+    /// Whether the band masks in `fp_buf`'s tail hold anything. Cached rather
+    /// than recomputed because the filter's header carries it to the kernel.
+    zone_paint: bool,
     /// Ping-pong partner of `heights_buf` for erosion passes.
     heights_b: wgpu::Buffer,
     erode_ab: wgpu::BindGroup,
     erode_ba: wgpu::BindGroup,
-    brush_bg: wgpu::BindGroup,
     // --- erosion filter ---
     filter_pipeline: wgpu::ComputePipeline,
     filter_bgl: wgpu::BindGroupLayout,
@@ -222,9 +258,28 @@ impl NoiseGen {
                 storage_entry(5, false),
             ],
         });
-        let brush_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("brush bgl"),
-            entries: &[storage_entry(1, false), storage_entry(6, true)],
+        // Ground paint: the heights in place, the reduced range it scales
+        // itself against, its parameters, and the mask. Four, which is the
+        // compat-mode ceiling.
+        let ground_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ground paint bgl"),
+            entries: &[
+                storage_entry(1, false),
+                storage_entry(2, false),
+                storage_entry(6, true),
+                storage_entry(7, true),
+            ],
+        });
+        // Smoothing reads a neighbourhood, so it borrows the erosion
+        // ping-pong pair rather than working in place.
+        let smooth_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("smooth paint bgl"),
+            entries: &[
+                storage_entry(4, true),
+                storage_entry(5, false),
+                storage_entry(6, true),
+                storage_entry(7, true),
+            ],
         });
         // Heights in place, the reduced range, and the erode params block —
         // three storage buffers, inside compatibility mode's limit of four per
@@ -240,11 +295,6 @@ impl NoiseGen {
         let erode_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("erode layout"),
             bind_group_layouts: &[&erode_bgl],
-            push_constant_ranges: &[],
-        });
-        let brush_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("brush layout"),
-            bind_group_layouts: &[&brush_bgl],
             push_constant_ranges: &[],
         });
         let erode_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -271,14 +321,24 @@ impl NoiseGen {
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             cache: None,
         });
-        let brush_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("brush"),
-            layout: Some(&brush_layout),
-            module: &shader,
-            entry_point: Some("brush_main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
-        });
+        let paint_pipeline = |label: &str, entry: &str, bgl: &wgpu::BindGroupLayout| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(
+                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some(label),
+                        bind_group_layouts: &[bgl],
+                        push_constant_ranges: &[],
+                    }),
+                ),
+                module: &shader,
+                entry_point: Some(entry),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache: None,
+            })
+        };
+        let ground_pipeline = paint_pipeline("ground paint", "ground_main", &ground_bgl);
+        let smooth_pipeline = paint_pipeline("smooth paint", "smooth_main", &smooth_bgl);
         let small_storage = |label: &str| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -288,7 +348,13 @@ impl NoiseGen {
             })
         };
         let ep_buf = small_storage("erode params");
-        let bp_buf = small_storage("brush params");
+        let pp_buf = small_storage("paint params");
+        let paint_mask_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("paint mask (ground, smooth)"),
+            size: GROUND_MASK_BYTES,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
         // --- erosion filter: its own module (sharing the lattice hash) and
         // its own bind group, reading the reduced range so it knows where the
@@ -324,7 +390,7 @@ impl NoiseGen {
         });
         let fp_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("erosion filter params"),
-            size: std::mem::size_of::<FilterUniforms>() as u64,
+            size: ZONE_MASK_OFFSET + ZONE_MASK_BYTES,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -340,13 +406,16 @@ impl NoiseGen {
         );
         let beach_bg =
             Self::make_beach_group(device, &beach_bgl, &heights_buf, &minmax_buf, &ep_buf);
-        let (erode_ab, erode_ba, brush_bg) = Self::make_erode_groups(
+        let (erode_ab, erode_ba) =
+            Self::make_erode_groups(device, &erode_bgl, &ep_buf, &heights_buf, &heights_b);
+        let (ground_bg, smooth_bg) = Self::make_paint_groups(
             device,
-            &erode_bgl,
-            &brush_bgl,
-            &ep_buf,
-            &bp_buf,
+            &ground_bgl,
+            &smooth_bgl,
+            &pp_buf,
+            &paint_mask_buf,
             &heights_buf,
+            &minmax_buf,
             &heights_b,
         );
 
@@ -364,15 +433,20 @@ impl NoiseGen {
             beach_bg,
             beach_bgl,
             beach_pipeline,
-            brush_pipeline,
             erode_bgl,
-            brush_bgl,
             ep_buf,
-            bp_buf,
+            ground_pipeline,
+            smooth_pipeline,
+            ground_bgl,
+            smooth_bgl,
+            pp_buf,
+            paint_mask_buf,
+            ground_bg,
+            smooth_bg,
+            zone_paint: false,
             heights_b,
             erode_ab,
             erode_ba,
-            brush_bg,
             filter_pipeline,
             filter_bgl,
             fp_buf,
@@ -474,12 +548,10 @@ impl NoiseGen {
     fn make_erode_groups(
         device: &wgpu::Device,
         erode_bgl: &wgpu::BindGroupLayout,
-        brush_bgl: &wgpu::BindGroupLayout,
         ep_buf: &wgpu::Buffer,
-        bp_buf: &wgpu::Buffer,
         heights_a: &wgpu::Buffer,
         heights_b: &wgpu::Buffer,
-    ) -> (wgpu::BindGroup, wgpu::BindGroup, wgpu::BindGroup) {
+    ) -> (wgpu::BindGroup, wgpu::BindGroup) {
         let erode_group = |src: &wgpu::Buffer, dst: &wgpu::Buffer| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("erode bg"),
@@ -500,25 +572,53 @@ impl NoiseGen {
                 ],
             })
         };
-        let brush_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("brush bg"),
-            layout: brush_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: heights_a.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: bp_buf.as_entire_binding(),
-                },
-            ],
-        });
         (
             erode_group(heights_a, heights_b),
             erode_group(heights_b, heights_a),
-            brush_bg,
         )
+    }
+
+    /// The two paint groups. Ground writes the heights in place and reads the
+    /// reduced range to scale itself; smoothing borrows the erosion ping-pong
+    /// pair, because a 3×3 average cannot run in place.
+    #[allow(clippy::too_many_arguments)]
+    fn make_paint_groups(
+        device: &wgpu::Device,
+        ground_bgl: &wgpu::BindGroupLayout,
+        smooth_bgl: &wgpu::BindGroupLayout,
+        pp_buf: &wgpu::Buffer,
+        mask_buf: &wgpu::Buffer,
+        heights_a: &wgpu::Buffer,
+        minmax: &wgpu::Buffer,
+        heights_b: &wgpu::Buffer,
+    ) -> (wgpu::BindGroup, wgpu::BindGroup) {
+        fn entry(binding: u32, buf: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+            wgpu::BindGroupEntry {
+                binding,
+                resource: buf.as_entire_binding(),
+            }
+        }
+        let ground = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ground paint bg"),
+            layout: ground_bgl,
+            entries: &[
+                entry(1, heights_a),
+                entry(2, minmax),
+                entry(6, pp_buf),
+                entry(7, mask_buf),
+            ],
+        });
+        let smooth = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("smooth paint bg"),
+            layout: smooth_bgl,
+            entries: &[
+                entry(4, heights_a),
+                entry(5, heights_b),
+                entry(6, pp_buf),
+                entry(7, mask_buf),
+            ],
+        });
+        (ground, smooth)
     }
 
     /// Run `passes` erosion relaxation passes (mirrors `erode_reference`),
@@ -678,6 +778,10 @@ impl NoiseGen {
                 strata_amount: st.amount,
                 strata_steps: st.steps,
                 strata_tilt: st.tilt,
+                paint_zones: u32::from(self.zone_paint),
+                _pad0: 0,
+                _pad1: 0,
+                _pad2: 0,
                 zones: std::array::from_fn(|b| (&p.zones[b]).into()),
             }),
         );
@@ -717,56 +821,113 @@ impl NoiseGen {
         queue.submit(Some(encoder.finish()));
     }
 
-    /// Gaussian raise/lower centered at uv ∈ [0,1]²; refreshes min/max.
-    pub fn brush(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        uv: [f32; 2],
-        radius: f32,
-        amount: f32,
-    ) {
-        #[repr(C)]
-        #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-        struct Bp {
-            size: u32,
-            _a: u32,
-            _b: u32,
-            _c: u32,
-            cx: f32,
-            cz: f32,
-            radius: f32,
-            amount: f32,
+    /// Upload the rasterized painting.
+    ///
+    /// Two writes, to two places, because the band masks have to reach a kernel
+    /// that has no spare binding left: they go into the tail of the filter's
+    /// parameter buffer, and the ground and smooth channels into a buffer of
+    /// their own. A dead channel is not uploaded and not read — the header flag
+    /// and the dispatch conditions below see to that — so an unpainted document
+    /// moves no mask bytes at all.
+    pub fn upload_paint(&mut self, queue: &wgpu::Queue, masks: &Masks) {
+        self.zone_paint = masks.has_zones();
+        if self.zone_paint {
+            queue.write_buffer(
+                &self.fp_buf,
+                ZONE_MASK_OFFSET,
+                bytemuck::cast_slice(masks.slice(2, CHANNELS)),
+            );
         }
-        queue.write_buffer(
-            &self.bp_buf,
-            0,
-            bytemuck::bytes_of(&Bp {
-                size: self.size,
-                _a: 0,
-                _b: 0,
-                _c: 0,
-                cx: uv[0],
-                cz: uv[1],
-                radius,
-                amount,
-            }),
-        );
-        let groups = self.size.div_ceil(8);
+        if masks.has(0) || masks.has(1) {
+            queue.write_buffer(
+                &self.paint_mask_buf,
+                0,
+                bytemuck::cast_slice(masks.slice(0, 2)),
+            );
+        }
+    }
+
+    /// Raise and carve where the ground channel was painted, then re-reduce.
+    ///
+    /// Runs before the bedding operator and the erosion filter, so benches
+    /// follow the shape that was sculpted and gullies cut down into it rather
+    /// than being laid across it — the same ordering argument the bedding
+    /// operator itself makes against the filter.
+    pub fn paint_ground(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.write_paint_params(queue, GROUND_DEPTH);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("brush"),
+            label: Some("ground paint"),
         });
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("brush pass"),
+                label: Some("ground paint pass"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&self.brush_pipeline);
-            pass.set_bind_group(0, &self.brush_bg, &[]);
+            pass.set_pipeline(&self.ground_pipeline);
+            pass.set_bind_group(0, &self.ground_bg, &[]);
+            let groups = self.size.div_ceil(8);
             pass.dispatch_workgroups(groups, groups, 1);
         }
         self.encode_reduce(&mut encoder);
         queue.submit(Some(encoder.finish()));
+    }
+
+    /// Soften where the smooth channel was painted. Writes into the ping-pong
+    /// partner and copies back, then re-reduces — the average can pull the
+    /// extremes in.
+    pub fn paint_smooth(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.write_paint_params(queue, SMOOTH_RATE);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("smooth paint"),
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("smooth paint pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.smooth_pipeline);
+            pass.set_bind_group(0, &self.smooth_bg, &[]);
+            let groups = self.size.div_ceil(8);
+            pass.dispatch_workgroups(groups, groups, 1);
+        }
+        encoder.copy_buffer_to_buffer(
+            &self.heights_b,
+            0,
+            &self.heights_buf,
+            0,
+            self.heights_buf.size(),
+        );
+        self.encode_reduce(&mut encoder);
+        queue.submit(Some(encoder.finish()));
+    }
+
+    fn write_paint_params(&self, queue: &wgpu::Queue, amount: f32) {
+        #[repr(C)]
+        #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+        struct Pp {
+            size: u32,
+            _a: u32,
+            _b: u32,
+            _c: u32,
+            amount: f32,
+            _d: f32,
+            _e: f32,
+            _f: f32,
+        }
+        queue.write_buffer(
+            &self.pp_buf,
+            0,
+            bytemuck::bytes_of(&Pp {
+                size: self.size,
+                _a: 0,
+                _b: 0,
+                _c: 0,
+                amount,
+                _d: 0.0,
+                _e: 0.0,
+                _f: 0.0,
+            }),
+        );
     }
 
     /// Min/max reduction dispatches appended to an existing encoder.
@@ -849,18 +1010,27 @@ impl NoiseGen {
         self.bind_group =
             Self::make_bind_group(device, &self.bgl, &self.params_buf, &heights, &minmax);
         self.heights_b = Self::scratch_buffer(device, size);
-        let (ab, ba, brush) = Self::make_erode_groups(
+        let (ab, ba) = Self::make_erode_groups(
             device,
             &self.erode_bgl,
-            &self.brush_bgl,
             &self.ep_buf,
-            &self.bp_buf,
             &heights,
             &self.heights_b,
         );
         self.erode_ab = ab;
         self.erode_ba = ba;
-        self.brush_bg = brush;
+        let (ground, smooth) = Self::make_paint_groups(
+            device,
+            &self.ground_bgl,
+            &self.smooth_bgl,
+            &self.pp_buf,
+            &self.paint_mask_buf,
+            &heights,
+            &minmax,
+            &self.heights_b,
+        );
+        self.ground_bg = ground;
+        self.smooth_bg = smooth;
         self.beach_bg =
             Self::make_beach_group(device, &self.beach_bgl, &heights, &minmax, &self.ep_buf);
         self.ridge_buf = Self::ridge_buffer(device, size);

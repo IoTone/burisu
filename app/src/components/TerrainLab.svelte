@@ -541,7 +541,7 @@
       Talus relaxation then transport, in passes — an amount, not a tally: both
       re-run over a fresh base, so dialling back down restores the terrain.
     </p>
-    <p class="muted small">Brush directly in the viewport: shift+click raises, ctrl+click carves.</p>
+    <p class="muted small">Sculpting and band masks are in Paint, below.</p>
   </section>
 
   <section>

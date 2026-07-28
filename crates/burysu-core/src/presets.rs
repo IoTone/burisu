@@ -480,19 +480,30 @@ fn recipe(id: &str) -> Recipe {
 pub fn scene_preset(id: &str, scene: &Scene) -> Vec<Command> {
     let r = recipe(id);
     let existing = scene.objects.iter().find_map(|o| match &o.kind {
-        ObjectKind::Terrain { source, size, .. } => Some((
+        ObjectKind::Terrain {
+            source,
+            size,
+            paint,
+            ..
+        } => Some((
             o.id,
             *size,
             match source {
                 TerrainSource::Procedural(p) => p.seed,
                 TerrainSource::ImportedPng { .. } => 0,
             },
+            paint.clone(),
         )),
         _ => None,
     });
-    let (id_of, size, seed) = match existing {
-        Some((i, s, seed)) => (Some(i), s, seed),
-        None => (None, 256, 0),
+    // The seed and the resolution survive a preset, and so does the painting —
+    // for the stronger reason. A preset is a proposal about *rules*, and paint
+    // is the one part of the document that is not a rule but a decision; a
+    // button that silently threw away hand work would be a button nobody could
+    // press to see what it did.
+    let (id_of, size, seed, paint) = match existing {
+        Some((i, s, seed, paint)) => (Some(i), s, seed, paint),
+        None => (None, 256, 0, Vec::new()),
     };
 
     let kind = ObjectKind::Terrain {
@@ -511,6 +522,7 @@ pub fn scene_preset(id: &str, scene: &Scene) -> Vec<Command> {
         vegetation: r.vegetation,
         thermal_passes: r.thermal,
         hydraulic_passes: r.hydraulic,
+        paint,
     };
 
     let mut out = Vec::new();
@@ -578,6 +590,7 @@ mod tests {
                 vegetation: None,
                 thermal_passes: 0,
                 hydraulic_passes: 0,
+                paint: Vec::new(),
             },
             transform: Transform::default(),
         })

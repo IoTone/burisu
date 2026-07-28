@@ -92,6 +92,7 @@ fn scene_mirror_renders_objects() {
             vegetation: None,
             thermal_passes: 0,
             hydraulic_passes: 0,
+            paint: Vec::new(),
         },
         0.0,
     );
@@ -155,6 +156,7 @@ fn sediment_and_erosion_amounts_reach_the_frame() {
         vegetation: None,
         thermal_passes: thermal,
         hydraulic_passes: hydraulic,
+        paint: Vec::new(),
     };
     doc.dispatch(Command::AddObject {
         name: "terrain".into(),
@@ -234,6 +236,7 @@ fn the_erosion_bands_reach_the_frame_separately() {
         vegetation: None,
         thermal_passes: 0,
         hydraulic_passes: 0,
+        paint: Vec::new(),
     };
     let mut doc = Document::default();
     doc.dispatch(Command::AddObject {
@@ -365,6 +368,7 @@ fn zero_strength_erases_the_sediment_it_drew() {
         vegetation: None,
         thermal_passes: 0,
         hydraulic_passes: 0,
+        paint: Vec::new(),
     };
     let mut doc = Document::default();
     doc.dispatch(Command::AddObject {
@@ -460,6 +464,7 @@ fn hidden_terrain_does_not_move_the_water() {
                 vegetation: None,
                 thermal_passes: 0,
                 hydraulic_passes: 0,
+                paint: Vec::new(),
             },
             transform: Transform::default(),
         })
@@ -575,6 +580,7 @@ fn a_coarse_heightmap_renders_the_same_landform_as_a_fine_one() {
                 vegetation: None,
                 thermal_passes: 0,
                 hydraulic_passes: 0,
+                paint: Vec::new(),
             },
             transform: Transform::default(),
         })
@@ -650,6 +656,7 @@ fn water_reads_its_colour_from_the_terrain_beneath_it() {
             vegetation: None,
             thermal_passes: 0,
             hydraulic_passes: 0,
+            paint: Vec::new(),
         },
         transform: Transform::default(),
     })
@@ -749,6 +756,7 @@ fn water_reads_its_colour_from_the_terrain_beneath_it() {
             vegetation: None,
             thermal_passes: 0,
             hydraulic_passes: 0,
+            paint: Vec::new(),
         },
     })
     .unwrap();
@@ -808,6 +816,7 @@ fn vegetation_is_placed_and_drawn_without_a_readback() {
         vegetation,
         thermal_passes: 0,
         hydraulic_passes: 0,
+        paint: Vec::new(),
     };
 
     let mut doc = Document::default();
@@ -952,6 +961,7 @@ fn water_planes_the_beach_flat() {
             vegetation: None,
             thermal_passes: 0,
             hydraulic_passes: 0,
+            paint: Vec::new(),
         },
         transform: Transform::default(),
     })

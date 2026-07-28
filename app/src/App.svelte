@@ -12,6 +12,7 @@
   import TransformHud from './components/TransformHud.svelte';
   import MusePrompt from './components/MusePrompt.svelte';
   import Console from './components/Console.svelte';
+  import BrushCursor from './components/BrushCursor.svelte';
 
   // Three columns: the assistant, the picture, the controls. Header is
   // document state and file operations; the footer is scene information and
@@ -20,6 +21,7 @@
   let consoleOpen = $state(false);
   let museEl;
   let consoleEl;
+  let canvasEl;
 
   function typingInField() {
     const t = document.activeElement?.tagName;
@@ -66,10 +68,11 @@
         {#if $snapshot}<MusePrompt bind:this={museEl} />{/if}
       </aside>
       <div class="viewport-wrap">
-        <canvas id="viewport" width="1280" height="720"></canvas>
+        <canvas id="viewport" width="1280" height="720" bind:this={canvasEl}></canvas>
         {#if $snapshot}
           <Gizmo />
           <TransformHud />
+          <BrushCursor canvas={canvasEl} />
         {/if}
         {#if consoleOpen && $snapshot}
           <Console bind:this={consoleEl} onclose={() => (consoleOpen = false)} />

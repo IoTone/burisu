@@ -3,7 +3,7 @@
 //! line — a free macro recorder"). Best-effort and re-parseable for the
 //! common verbs, so a recorded transcript replays as a `.muse` script.
 
-use burysu_core::{Command, NoiseKind, ObjectKind, TerrainSource};
+use burysu_core::{Command, NoiseKind, ObjectKind, Stroke, TerrainSource};
 
 use crate::dsl::Zone;
 
@@ -11,8 +11,17 @@ use crate::dsl::Zone;
 /// line plus a material line so both re-apply on replay.
 pub fn echo(cmd: &Command) -> Vec<String> {
     match cmd {
-        Command::AddObject { kind, .. } => echo_kind(kind),
-        Command::SetKind { kind, .. } => echo_kind(kind),
+        Command::AddObject { kind, .. } => echo_kind(kind, true),
+        Command::SetKind { kind, .. } => echo_kind(kind, false),
+        // Absolute, not incremental: the command carries the whole stroke list,
+        // so replaying it means starting from a clean sheet. Echoing only the
+        // new strokes would double the painting every time a transcript was
+        // replayed onto a scene that already had some.
+        Command::Paint { strokes, .. } => {
+            let mut lines = vec!["paint clear".to_string()];
+            lines.extend(strokes.iter().map(print_stroke));
+            lines
+        }
         Command::SetSky { sky } => vec![format!("sky {}", sky.preset)],
         Command::SetTransform { id, transform } => {
             let t = transform.translation;
@@ -41,23 +50,57 @@ pub fn echo(cmd: &Command) -> Vec<String> {
     }
 }
 
-fn echo_kind(kind: &ObjectKind) -> Vec<String> {
+/// One stroke as a line the parser can read back.
+///
+/// Four decimals on the coordinates: a mask texel is 1/512 ≈ 0.002 across, so
+/// this resolves to a fifth of one. Three would have been enough and four is
+/// free — the point is that the figure is chosen against the thing it has to
+/// reproduce rather than being whatever `{:.3}` happened to be elsewhere.
+fn print_stroke(s: &Stroke) -> String {
+    let mut line = format!(
+        "paint {} radius={:.4} hardness={:.3} flow={:.3}",
+        s.target.word(),
+        s.brush.radius,
+        s.brush.hardness,
+        s.brush.flow
+    );
+    for p in &s.points {
+        line.push_str(&format!(" {:.4},{:.4}", p[0], p[1]));
+    }
+    line
+}
+
+/// `adding` distinguishes an `AddObject` from a `SetKind`.
+///
+/// Without it, changing a cube's payload echoed `add cube`, and replaying the
+/// transcript grew an extra cube per edit. Terrain and water were already
+/// special-cased into idempotent verbs; every other kind fell through the
+/// catch-all, where the fix is not another verb but a comment: a primitive's
+/// payload is its identity, so there is nothing to *set*.
+fn echo_kind(kind: &ObjectKind, adding: bool) -> Vec<String> {
     match kind {
         ObjectKind::Terrain {
             source,
             size,
+            height_scale,
             material,
             strata,
             erosion,
             vegetation,
-            ..
+            thermal_passes,
+            hydraulic_passes,
+            paint,
         } => {
             let mut lines = Vec::new();
             match source {
                 TerrainSource::Procedural(p) => {
                     let scale = if *size >= 512 { "large" } else { "medium" };
+                    // `height=` as well as `scale=`: the scale word carries a
+                    // resolution *and* an exaggeration, and only three of the
+                    // latter, so a recorded transcript used to replay at
+                    // whichever of the three was nearest the slider.
                     lines.push(format!(
-                        "terrain {} scale={scale} seed={}",
+                        "terrain {} scale={scale} seed={} height={height_scale:.3}",
                         noise_style(p.kind),
                         p.seed
                     ));
@@ -127,12 +170,33 @@ fn echo_kind(kind: &ObjectKind) -> Vec<String> {
                 )),
                 None => lines.push("plants off".into()),
             }
+            // The simulated passes, which the recorder used to drop entirely —
+            // so a transcript of a scene with forty hydraulic passes replayed
+            // with none, and the difference between the two is most of what the
+            // valleys look like. Emitted as exact counts, not as light/medium/
+            // heavy, since the sliders reach every value in between.
+            for (word, n) in [("thermal", thermal_passes), ("hydraulic", hydraulic_passes)] {
+                if *n > 0 {
+                    lines.push(format!("erode {word} passes={n}"));
+                }
+            }
+            // And the painting, which is part of the terrain like everything
+            // else above it. `clear` first, because the strokes are an absolute
+            // list — see the `Command::Paint` arm.
+            if !paint.is_empty() {
+                lines.push("paint clear".into());
+                lines.extend(paint.iter().map(print_stroke));
+            }
             lines
         }
         // `level`, not `water`: the latter *adds* a plane, so a transcript of
         // three level changes replayed as three sheets of water.
         ObjectKind::WaterPlane { level } => vec![format!("level level={level:.3}")],
-        other => vec![format!("add {}", kind_word(other))],
+        other if adding => vec![format!("add {}", kind_word(other))],
+        other => vec![format!(
+            "# ({} payload changed — nothing to re-apply)",
+            kind_word(other)
+        )],
     }
 }
 
@@ -169,6 +233,122 @@ mod tests {
     use super::*;
     use crate::plan;
     use burysu_core::{Document, ObjectKind, Scene};
+
+    /// The canonical printer's defining property: a stroke printed and read
+    /// back is the same stroke.
+    ///
+    /// This is the check that makes the transcript a replay rather than a
+    /// description. Nothing else in the language carries coordinates, so nothing
+    /// else could lose a scene this quietly — a dropped digit is a stroke in the
+    /// wrong place, which looks like a bug in the brush.
+    #[test]
+    fn a_printed_stroke_reads_back_as_itself() {
+        use burysu_core::paint::{sanitize_strokes, Brush, PaintTarget};
+        let strokes: Vec<Stroke> = PaintTarget::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, target)| Stroke {
+                target: *target,
+                brush: Brush {
+                    radius: 0.0234 + i as f32 * 0.05,
+                    hardness: 0.125 * i as f32,
+                    flow: if i % 2 == 0 { 0.625 } else { -0.375 },
+                },
+                points: vec![[0.1234, 0.8765], [0.5, 0.5], [0.0625, 0.9375]],
+            })
+            .collect();
+        // A scene with ground in it: paint has nothing to land on otherwise,
+        // and "no terrain to paint on" is the right error rather than a
+        // round-trip failure.
+        let mut doc = Document::default();
+        doc.dispatch(Command::AddObject {
+            name: "terrain".into(),
+            kind: ObjectKind::Terrain {
+                source: burysu_core::TerrainSource::Procedural(Default::default()),
+                size: 256,
+                height_scale: 0.55,
+                material: String::new(),
+                strata: None,
+                erosion: None,
+                vegetation: None,
+                thermal_passes: 0,
+                hydraulic_passes: 0,
+                paint: Vec::new(),
+            },
+            transform: Default::default(),
+        })
+        .unwrap();
+        let scene = doc.scene.clone();
+        for stroke in sanitize_strokes(&strokes) {
+            let line = print_stroke(&stroke);
+            let actions = crate::parse_line(&line)
+                .unwrap_or_else(|e| panic!("`{line}` did not parse: {e:?}"))
+                .unwrap_or_else(|| panic!("`{line}` parsed to nothing"));
+            let crate::Action::Paint {
+                target,
+                radius,
+                hardness,
+                flow,
+                path,
+                clear,
+            } = actions
+            else {
+                panic!("`{line}` is not a paint action");
+            };
+            assert!(!clear);
+            assert_eq!(target, Some(stroke.target), "{line}");
+            assert_eq!(radius, Some(stroke.brush.radius), "{line}");
+            assert_eq!(hardness, Some(stroke.brush.hardness), "{line}");
+            assert_eq!(flow, Some(stroke.brush.flow), "{line}");
+            assert_eq!(path, stroke.points, "{line}");
+            // And it has to survive the compiler too, not just the parser: a
+            // line that parses and then lowers to nothing replays as nothing.
+            let p = plan(&line, &scene);
+            let Some(Command::Paint { strokes: out, .. }) = p.compiled.commands.first() else {
+                panic!(
+                    "`{line}` compiled to {:?} / {:?}",
+                    p.compiled.commands, p.compiled.notes
+                );
+            };
+            assert_eq!(out.last(), Some(&stroke), "{line}");
+        }
+    }
+
+    /// A whole terrain's echo has to name the two operators the recorder used to
+    /// drop silently. Both were dialled amounts that a transcript replayed as
+    /// zero, which is most of what a valley floor looks like.
+    #[test]
+    fn a_terrains_echo_names_its_passes_and_its_height() {
+        let lines = echo_kind(
+            &ObjectKind::Terrain {
+                source: burysu_core::TerrainSource::Procedural(Default::default()),
+                size: 256,
+                height_scale: 0.42,
+                material: "desert".into(),
+                strata: None,
+                erosion: None,
+                vegetation: None,
+                thermal_passes: 12,
+                hydraulic_passes: 37,
+                paint: Vec::new(),
+            },
+            false,
+        )
+        .join("\n");
+        assert!(lines.contains("height=0.420"), "{lines}");
+        assert!(lines.contains("erode thermal passes=12"), "{lines}");
+        assert!(lines.contains("erode hydraulic passes=37"), "{lines}");
+    }
+
+    /// Changing a primitive's payload is not a reason to add another one.
+    #[test]
+    fn setting_a_primitives_payload_does_not_echo_an_add() {
+        let lines = echo(&Command::SetKind {
+            id: burysu_core::ObjectId(3),
+            kind: ObjectKind::Cube,
+        });
+        assert!(lines.iter().all(|l| !l.contains("add")), "{lines:?}");
+    }
 
     #[test]
     fn echoes_round_trip_through_the_parser() {
@@ -297,6 +477,7 @@ mod tests {
             }),
             thermal_passes: 0,
             hydraulic_passes: 0,
+            paint: Vec::new(),
         };
 
         let mut doc = Document::default();
@@ -328,6 +509,7 @@ mod tests {
                     vegetation: None,
                     thermal_passes: 0,
                     hydraulic_passes: 0,
+                    paint: Vec::new(),
                 },
                 transform: Transform::default(),
             })

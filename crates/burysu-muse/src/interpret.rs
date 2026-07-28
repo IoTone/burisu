@@ -99,6 +99,7 @@ pub fn interpret(text: &str) -> Interpretation {
             style,
             scale,
             seed: None,
+            height: None,
         });
     }
 
@@ -274,7 +275,11 @@ pub fn interpret(text: &str) -> Interpretation {
         } else {
             Amount::Medium
         };
-        actions.push(Action::Erode { kind, amount });
+        actions.push(Action::Erode {
+            kind,
+            amount,
+            passes: None,
+        });
         matched.push("erosion".into());
     }
 
