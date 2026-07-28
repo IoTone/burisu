@@ -69,7 +69,7 @@
 <div class="chips">
   <button
     class:active={paint?.armed}
-    title="While armed, dragging in the viewport paints. Any other mouse button still orbits."
+    title="b — while armed, dragging in the viewport paints. Any other mouse button still orbits."
     onclick={() => send({ armed: !paint?.armed })}>
     {paint?.armed ? '● painting' : '○ paint'}
   </button>

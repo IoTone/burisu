@@ -1853,6 +1853,15 @@ fn attach_input(
                 app.notify(None);
                 return;
             }
+            // Arm and stow the brush. A tool you have to go and find in a panel
+            // is a tool you use once; this is the only control in the section
+            // that is worth a key, because it is the only one you reach for
+            // *between* strokes rather than while setting one up.
+            "b" => {
+                app.paint_armed = !app.paint_armed;
+                app.notify(None);
+                return;
+            }
             "z" => {
                 if app.doc.undo().is_some() {
                     app.after_change();

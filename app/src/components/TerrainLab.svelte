@@ -38,6 +38,18 @@
   );
   let imported = $derived(terrain && !terrain.source?.Procedural);
 
+  // Coverage runs 0.05 to 2.0 — forty-fold — and what it sets is the slope at
+  // which erosion reaches full strength, which the kernel uses as a divisor.
+  // A linear slider therefore spent three quarters of its travel on the half of
+  // the range nothing happens in. These map the slider's 0..1 onto the value
+  // geometrically and back.
+  const COVERAGE_LO = 0.05;
+  const COVERAGE_HI = 2.0;
+  const COVERAGE_SPAN = Math.log(COVERAGE_HI / COVERAGE_LO);
+  const fromCoverage = (t) => COVERAGE_LO * Math.exp(COVERAGE_SPAN * t);
+  const toCoverage = (v) =>
+    Math.log(Math.min(Math.max(v, COVERAGE_LO), COVERAGE_HI) / COVERAGE_LO) / COVERAGE_SPAN;
+
   // Every edit below debounces, so `captureCoalesce` is asked here — while
   // the pointer is still down — rather than inside the timeout, which fires
   // after the drag has ended and would open a fresh undo step for it.
@@ -381,9 +393,16 @@
         <input type="range" min="0" max="1.6" step="0.01" value={shape.strength}
           oninput={(e) => editShape((q) => (q.strength = +e.target.value))} />
       </label>
+      <!-- Geometric, not linear. Coverage is a slope *threshold* spanning
+           forty-fold, and erosion responds to the ratio between the ground's
+           steepness and it — so on a linear slider the first quarter of the
+           travel did nearly all the work and the last half did almost none.
+           Equal travel now means equal ratio, which is what the control
+           actually controls. The stored value is unchanged, so documents and
+           presets are untouched: this is the mapping, not the number. -->
       <label>coverage <b>{shape.slope_onset.toFixed(2)}</b>
-        <input type="range" min="0.05" max="2" step="0.01" value={shape.slope_onset}
-          oninput={(e) => editShape((q) => (q.slope_onset = +e.target.value))} />
+        <input type="range" min="0" max="1" step="0.005" value={toCoverage(shape.slope_onset)}
+          oninput={(e) => editShape((q) => (q.slope_onset = fromCoverage(+e.target.value)))} />
       </label>
       <label>protect flats <b>{(Math.atan(shape.flat_guard * (terrain?.height_scale ?? 0.55) / 2) * 57.3).toFixed(0)}°</b>
         <input type="range" min="0" max="2" step="0.01" value={shape.flat_guard}
