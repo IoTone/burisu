@@ -94,6 +94,25 @@ struct FilterUniforms {
 /// filter does not read the painted masks (ADR 0003), so nothing has to ride in
 /// its tail to dodge compatibility mode's four-storage-buffer limit.
 const FILTER_HEADER_BYTES: u64 = std::mem::size_of::<FilterUniforms>() as u64;
+
+// `zones` must start on a 16-byte boundary or the two sides disagree about
+// where the per-region settings are, and the parity suite reports that as a
+// large height difference rather than as a layout error — which has now caught
+// two separate edits to this struct.
+//
+// Both halves are pinned, because they fail differently. Changing the scalar
+// *count* changes the size, and wgpu's minimum-binding-size validation
+// happens to reject that. *Reordering* keeps the size at 160 and sails
+// through validation, so only the offset check sees it.
+const _: () = assert!(
+    std::mem::offset_of!(FilterUniforms, zones) == 64,
+    "FilterUniforms::zones is no longer on a 16-byte boundary — the WGSL will \
+     read the per-region settings from the wrong place"
+);
+const _: () = assert!(
+    std::mem::size_of::<FilterUniforms>() == 160,
+    "FilterUniforms changed size — erosion.wgsl's FilterParams must match"
+);
 /// Both painted channels, read by the kernels in noise.wgsl.
 const PAINT_MASK_BYTES: u64 = CHANNELS as u64 * CHANNEL_LEN as u64 * 4;
 

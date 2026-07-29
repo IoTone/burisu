@@ -106,7 +106,7 @@ fn gpu_filter_matches_cpu_reference() {
 
     let shape = ErosionShape::default();
     let uniform = ErosionFilter::uniform;
-    let cases: [(&str, Strata, ErosionFilter, Vec<Stroke>); 11] = [
+    let cases: [(&str, Strata, ErosionFilter, Vec<Stroke>); 10] = [
         ("default", no_beds(), ErosionFilter::default(), vec![]),
         (
             "sharp",
@@ -145,14 +145,6 @@ fn gpu_filter_matches_cpu_reference() {
             "bedded",
             Strata::default(),
             ErosionFilter::default(),
-            vec![],
-        ),
-        (
-            "biased",
-            no_beds(),
-            ErosionFilter {
-                ..ErosionFilter::default()
-            },
             vec![],
         ),
         (

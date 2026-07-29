@@ -25,7 +25,31 @@ fn offscreen_frame_contains_terrain() {
     };
     let mut renderer = renderer;
 
+    use burysu_core::{Command, Document, NoiseParams, ObjectKind, TerrainSource, Transform};
     let camera = OrbitCamera::default();
+
+    // The scene is stated rather than inherited from the renderer's boot
+    // state, so the empty frame below is the *same* scene with the terrain
+    // taken out and nothing else different.
+    let mut doc = Document::default();
+    doc.dispatch(Command::AddObject {
+        name: "terrain".into(),
+        kind: ObjectKind::Terrain {
+            source: TerrainSource::Procedural(NoiseParams::default()),
+            size: 256,
+            height_scale: 0.55,
+            material: "verdant".into(),
+            strata: None,
+            erosion: None,
+            vegetation: None,
+            thermal_passes: 0,
+            hydraulic_passes: 0,
+            paint: Vec::new(),
+        },
+        transform: Transform::default(),
+    })
+    .unwrap();
+    renderer.sync_scene(&doc.scene).unwrap();
     let pixels = pollster::block_on(renderer.render_offscreen(&camera, 0.0, false)).unwrap();
     assert_eq!(pixels.len(), 320 * 240 * 4);
 
@@ -35,17 +59,35 @@ fn offscreen_frame_contains_terrain() {
         pixels.chunks_exact(4).any(|px| px != first),
         "frame is a single flat color: {first:?}"
     );
-    // …and terrain actually covers part of it: count pixels that are not the
-    // sky clear color (sRGB-encoded ~[190, 210, 228]).
-    let non_sky = pixels
+
+    // …and terrain actually covers part of it.
+    //
+    // Measured against a frame of the *same scene with the terrain removed*,
+    // rather than against a hardcoded sky colour. The colour version counted
+    // pixels far from sRGB [190, ·, 228] and read those as terrain, which was
+    // true while the sky was a flat clear colour and stopped being true the
+    // day it became an atmosphere: a gradient sky is nowhere near its own
+    // midpoint at the top of the frame, so the sky counted as terrain and **an
+    // empty scene passed at a share of 1.00 against a 0.2 threshold**. Both of
+    // this test's failure modes passed on a frame with nothing in it — and the
+    // test file was never edited, so nothing in the diff pointed at it.
+    //
+    // Diffing against the empty frame cannot rot that way: it assumes nothing
+    // about what the sky looks like, only that terrain changes it.
+    let empty = Document::default();
+    renderer.sync_scene(&empty.scene).unwrap();
+    let sky_only = pollster::block_on(renderer.render_offscreen(&camera, 0.0, false)).unwrap();
+    let covered = pixels
         .chunks_exact(4)
-        .filter(|px| (px[0] as i32 - 190).abs() > 12 || (px[2] as i32 - 228).abs() > 12)
+        .zip(sky_only.chunks_exact(4))
+        .filter(|(a, b)| (0..3).any(|i| (a[i] as i32 - b[i] as i32).abs() > 8))
         .count();
-    let share = non_sky as f32 / (320.0 * 240.0);
+    let share = covered as f32 / (320.0 * 240.0);
     assert!(
         share > 0.2,
         "terrain covers only {share:.2} of the frame (expected > 0.2)"
     );
+    renderer.sync_scene(&doc.scene).unwrap();
 
     // Wireframe mode draws too, and differs from fill.
     let wire = pollster::block_on(renderer.render_offscreen(&camera, 0.0, true)).unwrap();
@@ -1113,12 +1155,31 @@ fn a_finer_map_reaches_the_frame_as_finer_detail() {
         acc / ((W - 2) * (H - 2)) as f32
     };
 
-    let coarse = detail(&frame_at(&mut renderer, 256));
+    // Held at one map size, against the grid — not a ratio between two map
+    // sizes.
+    //
+    // The ratio version compared 512² against 256² and demanded 1.20. It was
+    // adapter-sensitive in a way that mattered: on llvmpipe, which is the same
+    // family as the rasterizer CI runs, the 256² baseline comes out less busy
+    // than on a real GPU while the 512² figure does not move — so the ratio
+    // inflates to 1.30 and **the test passed on CI with the exact regression it
+    // was written to catch**. Measured by pinning `grid_for` back to 256: 1.18
+    // on an RTX 2060 (correctly failing) against 1.30 on llvmpipe (wrongly
+    // passing).
+    //
+    // Comparing one map at two grid resolutions removes the adapter's own
+    // busyness from both sides of the comparison, because it is the same map.
     let fine = detail(&frame_at(&mut renderer, 512));
+    renderer.grid_cap = Some(256);
+    // The size has to change for the mesh to be rebuilt, so bounce off 256.
+    let _ = frame_at(&mut renderer, 256);
+    let capped = detail(&frame_at(&mut renderer, 512));
+    renderer.grid_cap = None;
     assert!(
-        fine > coarse * 1.20,
-        "a 512² map draws {fine:.2} of detail against {coarse:.2} at 256² — the \
-         display grid is throwing away what the finer map bought"
+        fine > capped * 1.15,
+        "a 512² map drawn on a 512 grid carries {fine:.2} of detail against \
+         {capped:.2} on a 256 grid — the display grid is throwing away what the \
+         finer map bought"
     );
 }
 

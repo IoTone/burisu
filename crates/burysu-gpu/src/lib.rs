@@ -169,6 +169,13 @@ pub struct Renderer {
     uniform_buf: wgpu::Buffer,
     norm_buf: wgpu::Buffer,
     mvp_tex: wgpu::Texture,
+    /// Test-only ceiling on the display grid, so a suite can render the *same*
+    /// map at two grid resolutions and compare. Comparing two different maps
+    /// instead makes the measurement depend on how busily the adapter
+    /// rasterizes, which is how the detail test came to pass on CI's software
+    /// rasterizer carrying the exact regression it was written to catch.
+    #[doc(hidden)]
+    pub grid_cap: Option<u32>,
     /// Vertices per side of the display grid — [`grid_for`] of the map size.
     /// Held rather than recomputed because the index buffers below are built
     /// against it, and rebuilding them is the expensive half.
@@ -1010,6 +1017,7 @@ impl Renderer {
             uniform_buf,
             norm_buf,
             mvp_tex,
+            grid_cap: None,
             grid_n,
             tri_index_buf,
             tri_index_count: tri.len() as u32,
@@ -1606,7 +1614,7 @@ impl Renderer {
         // is also a mesh change. Rebuilt here rather than per frame: the index
         // list is the one thing in the terrain path that is genuinely
         // expensive to make and never changes for any other reason.
-        let grid_n = grid_for(size);
+        let grid_n = grid_for(size).min(self.grid_cap.unwrap_or(u32::MAX));
         if grid_n != self.grid_n {
             let tri = grid_tris(grid_n);
             self.tri_index_buf = make_index_buf(&self.device, &self.queue, "grid tris", &tri);
