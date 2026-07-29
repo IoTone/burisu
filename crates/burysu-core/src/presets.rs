@@ -2,7 +2,7 @@
 //!
 //! The preset rail used to offer the four *generators*, which is a menu of
 //! implementation details — "ridged multifractal" is not a place. What the
-//! filter chain has since grown (bedding, erosion concentration, plants,
+//! filter chain has since grown (bedding, erosion regions, plants,
 //! water as a surface) makes the interesting settings interact: a canyon is
 //! bedded rock with the carving biased to the lowlands and a desert palette
 //! and no vegetation, and getting there from the generator menu means finding
@@ -181,9 +181,13 @@ fn recipe(id: &str) -> Recipe {
         // draw. The rift cuts it; the bedding gives the walls their benches.
         "canyon" => Recipe {
             noise: NoiseKind::Fbm,
-            // Narrow and deep, and warped enough to meander. A canyon is a
-            // river's work, and rivers do not run straight.
-            landform: land(LandShape::Rift, 1.0, 0.18, 0.62),
+            // Wide and deep, and warped enough to meander. A canyon is a
+            // river's work, and rivers do not run straight — but they also do
+            // not run in a slot: at 0.18 the trough was narrower than the
+            // benches on either side of it, so the shape read as a crack in a
+            // plateau rather than as a valley with walls you could stand at
+            // the bottom of.
+            landform: land(LandShape::Rift, 0.8, 0.34, 0.62),
             // Three octaves, not four: the beds are the subject, and fine
             // fractal detail on a cliff face is what stops them reading as
             // rock strata at all.
@@ -191,9 +195,14 @@ fn recipe(id: &str) -> Recipe {
             height_scale: 0.58,
             material: "desert",
             sky: "clear-day",
+            // Five, because fewer beds means *thicker* ones and taller cliffs
+            // between them — which is the whole point of the operator. The
+            // thirteen this started at put a riser every couple of texels on
+            // the wall, and at that spacing it reads as corduroy rather than
+            // as rock.
             strata: Some(Strata {
                 amount: 0.94,
-                steps: 13.0,
+                steps: 5.0,
                 tilt: 0.30,
             }),
             // Gentler, and kept off the tablelands entirely. The old settings
@@ -206,11 +215,10 @@ fn recipe(id: &str) -> Recipe {
             // One flat_guard for the whole map could not both spare it and
             // still carve the walls.
             erosion: Some(ErosionFilter {
-                altitude_bias: -0.9,
                 ..banded(
                     0.09,
                     ErosionShape {
-                        strength: 0.55,
+                        strength: 0.935,
                         flat_guard: 1.1,
                         sediment: 0.75,
                         ..base
@@ -221,7 +229,7 @@ fn recipe(id: &str) -> Recipe {
                         ..base
                     },
                     ErosionShape {
-                        strength: 0.18,
+                        strength: 0.054,
                         flat_guard: 2.4,
                         sediment: 0.2,
                         ..base
@@ -250,22 +258,21 @@ fn recipe(id: &str) -> Recipe {
             // Same reasoning as the canyon: the buttes are remnants of one
             // surface, and their tops have to read as pieces of it.
             erosion: Some(ErosionFilter {
-                altitude_bias: -0.7,
                 ..banded(
                     0.16,
                     ErosionShape {
-                        strength: 0.40,
+                        strength: 0.76,
                         flat_guard: 1.0,
                         sediment: 0.7,
                         ..base
                     },
                     ErosionShape {
-                        strength: 0.40,
+                        strength: 0.4,
                         flat_guard: 1.0,
                         ..base
                     },
                     ErosionShape {
-                        strength: 0.14,
+                        strength: 0.014,
                         flat_guard: 2.2,
                         sediment: 0.2,
                         ..base
@@ -341,7 +348,6 @@ fn recipe(id: &str) -> Recipe {
             // which reads as cuts confined to the steep faces with the rock
             // scoured bare rather than painted.
             erosion: Some(ErosionFilter {
-                altitude_bias: 0.5,
                 ..banded(
                     0.09,
                     ErosionShape {
@@ -387,7 +393,9 @@ fn recipe(id: &str) -> Recipe {
             sky: "overcast",
             strata: None,
             // Ash falls on everything equally and nothing has grown back, so
-            // this is the preset with no reason to band anything.
+            // this is the preset with no reason to band anything — and now it
+            // genuinely does not, where a global tilt used to be quietly
+            // banding it anyway against its own description.
             erosion: Some(flat(
                 0.11,
                 ErosionShape {
@@ -433,22 +441,21 @@ fn recipe(id: &str) -> Recipe {
             // spreads instead of concentrating; bare rock and branching
             // gullies between the lines; and above the snowline, chutes —
             // steeper, sharper, and only on ground steep enough to shed, with
-            // the rock scoured rather than silted. The concentration slider is
-            // left doing what it did, which is tilting the whole thing toward
-            // the summits on top of this.
+            // the rock scoured rather than silted. The regions say all of
+            // that; there is no second global tilt on top of them any more,
+            // and the numbers below have absorbed the one there used to be.
             erosion: Some(ErosionFilter {
-                altitude_bias: 0.55,
                 ..banded(
                     0.11,
                     ErosionShape {
-                        strength: 0.32,
+                        strength: 0.16,
                         flat_guard: 0.9,
                         sediment: 0.8,
                         ..base
                     },
                     base,
                     ErosionShape {
-                        strength: 1.15,
+                        strength: 1.725,
                         slope_onset: 0.45,
                         gully_weight: 0.75,
                         sediment: 0.15,
@@ -487,6 +494,10 @@ pub fn scene_preset(id: &str, scene: &Scene) -> Vec<Command> {
                 TerrainSource::Procedural(p) => p.seed,
                 TerrainSource::ImportedPng { .. } => 0,
             },
+            match source {
+                TerrainSource::Procedural(p) => Some(*p),
+                TerrainSource::ImportedPng { .. } => None,
+            },
         )),
         _ => None,
     });
@@ -499,9 +510,9 @@ pub fn scene_preset(id: &str, scene: &Scene) -> Vec<Command> {
     // which reads as the preset being broken rather than as the paint being
     // stale. Clearing is also the reversible choice: it is one undo, and it is
     // visible, where a stroke silently sitting on the wrong ridge is neither.
-    let (id_of, size, seed) = match existing {
-        Some((i, s, seed)) => (Some(i), s, seed),
-        None => (None, 256, 0),
+    let (id_of, size, seed, prior) = match existing {
+        Some((i, s, seed, prior)) => (Some(i), s, seed, prior),
+        None => (None, 256, 0, None),
     };
     let paint = Vec::new();
 
@@ -517,13 +528,27 @@ pub fn scene_preset(id: &str, scene: &Scene) -> Vec<Command> {
         e
     });
 
+    // A preset owns what it *names*. It names the generator, the octave count
+    // and the landform, so those are its to set; it says nothing about
+    // frequency, lacunarity or gain, so those stay as the user left them —
+    // along with the seed, which was already preserved for the same reason.
+    //
+    // Spreading `..NoiseParams::default()` reset all three to 2.0/2.0/0.5 on
+    // every preset click while keeping the seed, so the land stayed
+    // recognisable and only the sliders snapped back. That reads as the
+    // sliders having stopped working rather than as a preset having loaded.
+    // The Muse path was given exactly this treatment after the same complaint
+    // — see `compile.rs`, "one casual `terrain mountains` undid an hour in
+    // three Labs" — and the preset rail was not.
     let kind = ObjectKind::Terrain {
         source: TerrainSource::Procedural(NoiseParams {
             kind: r.noise,
             seed,
             octaves: r.octaves,
             landform: r.landform,
-            ..NoiseParams::default()
+            frequency: prior.map_or(NoiseParams::default().frequency, |p| p.frequency),
+            lacunarity: prior.map_or(NoiseParams::default().lacunarity, |p| p.lacunarity),
+            gain: prior.map_or(NoiseParams::default().gain, |p| p.gain),
         }),
         size,
         height_scale: r.height_scale,
@@ -688,6 +713,72 @@ mod tests {
                 e.snowline
             );
         }
+    }
+
+    /// A preset owns what it names. It names the generator, the octaves and
+    /// the landform; it says nothing about frequency, lacunarity or gain, so
+    /// those are the user's and survive the click — as the seed already did.
+    #[test]
+    fn a_preset_keeps_what_it_does_not_name() {
+        let mut doc = doc_with_terrain();
+        let id = doc.scene.objects[0].id;
+        // Dial the three the recipes never mention.
+        let tuned = NoiseParams {
+            seed: 42,
+            frequency: 5.5,
+            lacunarity: 2.75,
+            gain: 0.72,
+            octaves: 9,
+            ..NoiseParams::default()
+        };
+        let ObjectKind::Terrain { size, .. } = doc.scene.objects[0].kind.clone() else {
+            unreachable!()
+        };
+        doc.dispatch(Command::SetKind {
+            id,
+            kind: ObjectKind::Terrain {
+                source: TerrainSource::Procedural(tuned),
+                size,
+                height_scale: 0.55,
+                material: "verdant".into(),
+                strata: None,
+                erosion: None,
+                vegetation: None,
+                thermal_passes: 0,
+                hydraulic_passes: 0,
+                paint: Vec::new(),
+            },
+        })
+        .unwrap();
+
+        apply(&mut doc, "canyon");
+        let ObjectKind::Terrain { source, .. } = &doc.scene.objects[0].kind else {
+            unreachable!()
+        };
+        let TerrainSource::Procedural(p) = source else {
+            panic!("a preset should leave the terrain procedural")
+        };
+        assert_eq!(
+            p.frequency, 5.5,
+            "the preset reset a frequency it never named"
+        );
+        assert_eq!(
+            p.lacunarity, 2.75,
+            "the preset reset a lacunarity it never named"
+        );
+        assert_eq!(p.gain, 0.72, "the preset reset a gain it never named");
+        assert_eq!(p.seed, 42, "the seed is meant to survive a preset");
+        // …and it does set the ones it does name.
+        assert_eq!(
+            p.kind,
+            recipe("canyon").noise,
+            "the preset did not set its generator"
+        );
+        assert_eq!(
+            p.octaves,
+            recipe("canyon").octaves,
+            "the preset did not set its octaves"
+        );
     }
 
     /// Every preset has to compile against a real scene and leave it valid.

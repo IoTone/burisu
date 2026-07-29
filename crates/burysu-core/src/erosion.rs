@@ -241,9 +241,12 @@ pub const ZONE_NAMES: [&str; 3] = ["valley", "hillside", "summit"];
 /// of unity (see [`zone_weights`]), so the filter's total strength is whatever
 /// the regions say and nothing leaks in the transitions.
 ///
-/// **What the regions do not each get.** `altitude_bias` is shared: it is a
-/// smooth global tilt across the whole relief, and per region it would
-/// collapse into a second strength slider.
+/// **One strength per region, and no global tilt on top of it.** A smooth
+/// bias across the whole relief used to sit alongside these — "carve the peaks
+/// harder than the valleys" — and it is exactly what three regions with their
+/// own strengths already say, said less clearly and in a second place. Two
+/// controls for one quantity means every scene has two ways to be wrong about
+/// it, and the regions are the one you can see.
 ///
 /// **Where the lines are measured.** On the filter's *input* surface — the
 /// generator output, normalized and bedded — not on its own result. The
@@ -304,18 +307,6 @@ pub struct ErosionFilter {
     /// Defaults to the same 0.08 the material uses for its own windows, so
     /// the erosion changes over exactly the height the colour does.
     pub blend: f32,
-    /// Where on the hillside the carving concentrates, −1..1.
-    ///
-    /// A real landscape does not erode uniformly. Which end takes it hardest
-    /// is what tells two landforms apart: summit-led relief is cut from the top,
-    /// where the ice and the runoff are and the rock is bare, and its valleys
-    /// are floored with the debris. Badlands and canyon country are cut from
-    /// the bottom, where the base level is falling and the cliffs are retreating
-    /// upward into ground that stays flat until it goes. So `+1` puts the
-    /// gullies on the peaks and `−1` puts them in the lowlands, and either way
-    /// mid-altitude keeps exactly the strength the slider says — the bias
-    /// redistributes the carving rather than adding or removing it.
-    pub altitude_bias: f32,
 }
 
 impl Default for ErosionFilter {
@@ -328,7 +319,6 @@ impl Default for ErosionFilter {
             treeline: 0.55,
             snowline: 0.74,
             blend: 0.08,
-            altitude_bias: 0.0,
             scale: 0.11,
             detail: 1.5,
             rounding: 0.2,
@@ -385,7 +375,6 @@ impl ErosionFilter {
             // negative weight and carve the middle of the hill upward.
             snowline: f(self.snowline, 0.0, 1.0).max(treeline),
             blend: f(self.blend, 0.005, 0.4),
-            altitude_bias: f(self.altitude_bias, -1.0, 1.0),
             scale: f(self.scale, 0.01, 1.0),
             detail: f(self.detail, 0.2, 6.0),
             rounding: f(self.rounding, 0.0, 1.0),
@@ -411,7 +400,6 @@ struct Wire {
     treeline: Option<f32>,
     snowline: Option<f32>,
     blend: Option<f32>,
-    altitude_bias: Option<f32>,
     sediment: Option<f32>,
     strength: Option<f32>,
     scale: Option<f32>,
@@ -446,7 +434,6 @@ impl From<Wire> for ErosionFilter {
             treeline: w.treeline.unwrap_or(d.treeline),
             snowline: w.snowline.unwrap_or(d.snowline),
             blend: w.blend.unwrap_or(d.blend),
-            altitude_bias: w.altitude_bias.unwrap_or(d.altitude_bias),
             scale: w.scale.unwrap_or(d.scale),
             detail: w.detail.unwrap_or(d.detail),
             rounding: w.rounding.unwrap_or(d.rounding),
@@ -555,7 +542,6 @@ pub struct Shared {
     pub scale: f32,
     pub detail: f32,
     pub rounding: f32,
-    pub altitude_bias: f32,
     pub octaves: u32,
 }
 
@@ -566,7 +552,6 @@ impl Shared {
             scale: p.scale,
             detail: p.detail,
             rounding: p.rounding,
-            altitude_bias: p.altitude_bias,
             octaves: effective_octaves(size, p.scale),
         }
     }
@@ -585,7 +570,7 @@ pub struct FilterSample {
 /// * `uv` — position in [0,1]² map space.
 /// * `height` — input height, normalized to [0,1].
 /// * `grad` — input gradient (∂h/∂u, ∂h/∂v), measured at the gully scale.
-/// * `scale` and `altitude_bias` — shared by the whole filter, not per band;
+/// * `scale` — shared by the whole filter, not per region;
 ///   see [`ErosionFilter`].
 /// * `seed` — the terrain seed; same seed, same gullies.
 /// * `octaves` — how many to run; callers pass [`effective_octaves`].
@@ -606,7 +591,6 @@ pub fn sample(
         scale,
         detail,
         rounding,
-        altitude_bias,
         octaves,
     } = shared;
     // The fade target: −1 in the valleys, +1 on the peaks. Wherever the mask
@@ -623,13 +607,7 @@ pub fn sample(
     }
     let altitude = (height * 2.0 - 1.0).clamp(-1.0, 1.0);
 
-    // Where the carving concentrates. `altitude` is already −1 at the valley
-    // floors and +1 at the peaks, so this is one multiply: it is 1 at
-    // mid-altitude for any bias, and swings to 0 and 2 at the ends. Clamped at
-    // zero because a negative strength would carve upward.
-    let bias = (1.0 + altitude_bias * altitude).max(0.0);
-
-    let mut strength = p.strength * scale * bias;
+    let mut strength = p.strength * scale;
     let mut freq = 1.0 / (scale * CELL_PITCH);
     let mut fade = altitude;
     let mut carved = 0.0;
@@ -918,6 +896,16 @@ fn gradient_at(data: &[f32], size: u32, x: u32, y: u32, r: u32) -> [f32; 2] {
 
 /// Normalize a copy of `data` to [0,1] — the fade target is altitude-based, so
 /// the filter needs to know where the peaks and valleys are.
+/// The (low, span) of a buffer, as `normalized` would use them.
+fn range_of(data: &[f32]) -> (f32, f32) {
+    let (mut min, mut max) = (f32::MAX, f32::MIN);
+    for h in data {
+        min = min.min(*h);
+        max = max.max(*h);
+    }
+    (min, (max - min).max(EPS))
+}
+
 fn normalized(data: &[f32]) -> Vec<f32> {
     let (mut min, mut max) = (f32::MAX, f32::MIN);
     for h in data {
@@ -929,8 +917,13 @@ fn normalized(data: &[f32]) -> Vec<f32> {
 }
 
 /// Apply the filter to a whole heightmap in place — the CPU reference for the
-/// WGSL kernel. Output is in normalized units (input range mapped to [0,1],
-/// plus the erosion offset); callers renormalize downstream.
+/// WGSL kernel.
+///
+/// **Output is in the same units as the input.** The filter normalizes
+/// internally because its shaping is defined on [0,1], but it converts back on
+/// the way out, so nothing downstream has to re-derive a range that the
+/// filter's own parameters moved. That re-derivation was a real defect, not a
+/// tidiness point — see the note at the write.
 /// The whole per-point chain over a grid, as the kernel runs it: bedding
 /// first, then gullies cut down into it. `strata` is applied to the normalized
 /// input, so the gradient the filter steers off is the *terraced* surface —
@@ -938,6 +931,9 @@ fn normalized(data: &[f32]) -> Vec<f32> {
 /// gullies painted across them rather than cut through them.
 pub fn apply(data: &mut [f32], size: u32, strata: &Strata, params: &ErosionFilter, seed: u32) {
     let p = params.sanitized();
+    // The range the filter was *handed*, kept so the result can be written
+    // back in the units it arrived in. See the note on the write below.
+    let (lo, span) = range_of(data);
     let mut src = normalized(data);
     crate::strata::apply(&mut src, size, strata);
     let shared = Shared::of(&p, size);
@@ -949,7 +945,25 @@ pub fn apply(data: &mut [f32], size: u32, strata: &Strata, params: &ErosionFilte
             let uv = [x as f32 * inv, y as f32 * inv];
             let grad = gradient_at(&src, size, x, y, r);
             let s = banded(src[i], &p).map(|shape| sample(uv, src[i], grad, &shape, shared, seed));
-            data[i] = src[i] + s.map_or(0.0, |s| s.height);
+            // Back into the units this arrived in, rather than leaving the
+            // result in the filter's own [0,1] for a later reduction to
+            // rescale.
+            //
+            // That reduction was the reason a change to one altitude region
+            // moved the *whole* landscape. The filter's offset deliberately
+            // lifts peaks and drops valleys (see `sample`), so deepening the
+            // summit's gullies raised the global maximum — and the display,
+            // the beach kernel and the paint amount all normalize against that
+            // maximum. Every texel on the map was rescaled by an edit that had
+            // touched none of them. Measured on the alpine preset, sweeping
+            // summit strength moved ground with *exactly zero* summit weight
+            // by 42.6 levels of 255, against 21.8 for the summit itself: the
+            // leak was twice the signal.
+            //
+            // In raw units the filter was always local — every texel outside a
+            // region moved by literally 0.0. Writing back in those units is
+            // what lets that survive to the screen.
+            data[i] = lo + (src[i] + s.map_or(0.0, |s| s.height)) * span;
         }
     }
 }
@@ -1423,6 +1437,64 @@ mod tests {
         }
     }
 
+    /// Editing one altitude region must not move ground in another — **as
+    /// displayed**, not merely in the filter's own working units.
+    ///
+    /// The distinction is the whole bug. In raw units the filter was always
+    /// perfectly local: every texel outside a region moved by literally zero,
+    /// and `switching_a_band_off_spares_its_own_altitudes` measured exactly
+    /// that, which is why it never caught this. But the filter's offset lifts
+    /// peaks and drops valleys on purpose, so deepening the summit's gullies
+    /// raised the global maximum — and everything downstream normalized
+    /// against that maximum. On the alpine preset, sweeping summit strength
+    /// moved ground with *zero* summit weight by 42.6 levels of 255 against
+    /// 21.8 for the summit itself. The leak was twice the signal.
+    ///
+    /// So this asserts locality after the normalization the display applies.
+    #[test]
+    fn editing_one_region_leaves_the_others_where_they_were() {
+        let size = 128u32;
+        let base = base(size);
+        // The range the renderer normalizes against: the generator's, reduced
+        // once before the filter runs and *not* re-derived after it. That is
+        // the fix — a range the filter's own parameters cannot move.
+        let (blo, bhi) = base
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(*x), h.max(*x)));
+        let bspan = (bhi - blo).max(EPS);
+        let run = |f: &ErosionFilter| {
+            let mut d = base.clone();
+            apply(&mut d, size, &no_beds(), f, 11);
+            d.iter().map(|v| (v - blo) / bspan).collect::<Vec<f32>>()
+        };
+
+        let quiet = ErosionFilter::default();
+        for band in [VALLEY, SUMMIT] {
+            let mut loud = quiet;
+            loud.zones[band].shape.strength = 1.6;
+            let (a, b) = (run(&quiet), run(&loud));
+
+            // Only texels no weight of the edited region reaches.
+            let mut worst = 0.0f32;
+            let mut n = 0usize;
+            for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+                // The regions are keyed to the filter's input altitude.
+                let alt = (base[i] - blo) / bspan;
+                if zone_weights(alt, &quiet)[band] > 0.0 {
+                    continue;
+                }
+                worst = worst.max((x - y).abs());
+                n += 1;
+            }
+            assert!(n > 200, "band {band}: only {n} texels outside it to judge");
+            assert!(
+                worst < 2e-3,
+                "band {band}: ground it never touched moved by {worst:.4} — an edit \
+                 to one altitude region is rescaling the whole map"
+            );
+        }
+    }
+
     #[test]
     fn ridge_map_is_signed_and_covers_both_ends() {
         let d = base(128);
@@ -1467,7 +1539,6 @@ mod tests {
             treeline: f32::NAN,
             snowline: -4.0,
             blend: 0.0,
-            altitude_bias: f32::NAN,
             scale: 0.0,
             detail: 0.0,
             rounding: -1.0,

@@ -75,15 +75,15 @@ struct FilterUniforms {
     treeline: f32,
     snowline: f32,
     blend: f32,
-    altitude_bias: f32,
     strata_amount: f32,
     strata_steps: f32,
     strata_tilt: f32,
-    /// Sixteen scalars above, so this starts at a 16-byte boundary with no
-    /// padding needed. There were three pad words here while a `paint_zones`
-    /// flag sat above them; removing the flag without them left `zones` at
-    /// offset 76 on this side and 64 in the WGSL, which the parity suite
-    /// caught as a 0.118 height difference.
+    /// `zones` has to start on a 16-byte boundary, and there are fifteen
+    /// scalars above — so one pad word, and it is load-bearing. Removing a
+    /// field from this struct without keeping the count a multiple of four
+    /// puts `zones` at a different offset on each side, which the parity suite
+    /// reports as a large height difference rather than as a layout error.
+    _pad: f32,
     zones: [ZoneUniforms; 3],
 }
 
@@ -765,10 +765,10 @@ impl NoiseGen {
                 treeline: p.treeline,
                 snowline: p.snowline,
                 blend: p.blend,
-                altitude_bias: p.altitude_bias,
                 strata_amount: st.amount,
                 strata_steps: st.steps,
                 strata_tilt: st.tilt,
+                _pad: 0.0,
                 zones: std::array::from_fn(|b| (&p.zones[b]).into()),
             }),
         );
@@ -796,7 +796,7 @@ impl NoiseGen {
             pass.dispatch_workgroups(groups, groups, 1);
         }
         // The kernel reads the whole neighbourhood, so it can't write in
-        // place; bring the result home and re-reduce (it rescaled to [0,1]).
+        // place; bring the result home.
         encoder.copy_buffer_to_buffer(
             &self.heights_b,
             0,
@@ -804,7 +804,11 @@ impl NoiseGen {
             0,
             self.heights_buf.size(),
         );
-        self.encode_reduce(&mut encoder);
+        // **No re-reduction.** The kernel writes in the units it was handed, so
+        // the range it was given is still the range — and re-deriving one here
+        // is precisely what let a change to a single altitude region rescale
+        // the entire map. It also cost two dispatches, one of them 64
+        // workgroups over the whole heightmap, on every rebuild.
         queue.submit(Some(encoder.finish()));
     }
 
@@ -1047,7 +1051,12 @@ impl NoiseGen {
             0,
             bytemuck::bytes_of(&NoiseUniforms {
                 seed: params.seed,
-                octaves: params.octaves,
+                // The cut count, not the stored one — see
+                // `burysu_core::terrain::effective_octaves`. The CPU reference
+                // cuts identically, so the parity suite compares like with like.
+                octaves: params
+                    .octaves
+                    .min(burysu_core::terrain::effective_octaves(self.size, params)),
                 size: self.size,
                 kind,
                 frequency: params.frequency,

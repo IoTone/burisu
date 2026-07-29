@@ -111,7 +111,7 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
                 seed: seed.unwrap_or(0),
                 ..NoiseParams::default()
             };
-            let (beds, bias) = style_landform(*style);
+            let (beds, cut_low) = style_landform(*style);
             // Keep what the user built. A style owns the *basis* — which
             // fractal, at what scale — and the audit found it quietly taking
             // far more than that: replacing `NoiseParams` wholesale reset the
@@ -169,19 +169,11 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
                         // landform style switches the filter on if it is off —
                         // but never overwrites a filter that is already there
                         // beyond the one field it owns.
-                        match erosion {
-                            // Only when the style has an opinion. Writing 0.0
-                            // over a filter the user tuned is the same
-                            // vandalism the comment above forbids.
-                            Some(e) if bias != 0.0 => e.altitude_bias = bias,
-                            Some(_) => {}
-                            None if beds.is_some() => {
-                                *erosion = Some(ErosionFilter {
-                                    altitude_bias: bias,
-                                    ..ErosionFilter::default()
-                                })
-                            }
-                            None => {}
+                        // Only when the style has an opinion. Overwriting a
+                        // filter the user tuned is the same vandalism the
+                        // comment above forbids.
+                        if erosion.is_none() && beds.is_some() {
+                            *erosion = Some(cut_from_below(cut_low));
                         }
                     }
                     vec![Command::SetKind { id, kind }]
@@ -194,10 +186,7 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
                         height_scale,
                         material: style_material(*style).to_string(),
                         strata: beds,
-                        erosion: beds.map(|_| ErosionFilter {
-                            altitude_bias: bias,
-                            ..ErosionFilter::default()
-                        }),
+                        erosion: beds.map(|_| cut_from_below(cut_low)),
                         vegetation: None,
                         thermal_passes: 0,
                         hydraulic_passes: 0,
@@ -498,7 +487,6 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
             zone,
             strength,
             gully_size,
-            concentration,
             sediment,
             protect_flats,
             treeline,
@@ -551,9 +539,6 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
                         // band — see `ErosionFilter::scale`.
                         if let Some(v) = gully_size {
                             e.scale = *v;
-                        }
-                        if let Some(v) = concentration {
-                            e.altitude_bias = *v;
                         }
                         if let Some(v) = treeline {
                             e.treeline = *v;
@@ -646,6 +631,28 @@ fn style_material(s: Style) -> &'static str {
 /// Bedding and where the carving concentrates — the two controls that turn a
 /// mountain into canyon country. Every other style leaves them off, which is
 /// how a `terrain mountains` line still means what it always did.
+/// A filter that carves from the bottom rather than the top — the badlands and
+/// canyon reading, where the base level is falling and the cliffs retreat
+/// upward into ground that stays flat until it goes.
+///
+/// Said with the regions, which is where it belongs: a global tilt across the
+/// whole relief was a second way to express what three regions with their own
+/// strengths already say, and two controls for one quantity means two ways for
+/// a scene to be wrong about it.
+fn cut_from_below(amount: f32) -> ErosionFilter {
+    let base = burysu_core::ErosionShape::default();
+    let scaled = |k: f32| burysu_core::ErosionShape {
+        strength: (base.strength * k).clamp(0.0, 2.0),
+        ..base
+    };
+    let mut e = ErosionFilter::default();
+    e.zones[burysu_core::VALLEY].shape = scaled(1.0 + amount);
+    e.zones[burysu_core::SUMMIT].shape = scaled(1.0 - amount);
+    e
+}
+
+/// The bedding a style implies, and how hard it cuts from the bottom (0 = the
+/// same everywhere).
 fn style_landform(s: Style) -> (Option<Strata>, f32) {
     match s {
         Style::Mesa => (
@@ -656,7 +663,7 @@ fn style_landform(s: Style) -> (Option<Strata>, f32) {
             }),
             // Cut from the bottom: the base level is falling and the cliffs
             // retreat upward into ground that stays flat until it goes.
-            -0.6,
+            0.6,
         ),
         Style::Canyon => (
             Some(Strata {
@@ -664,7 +671,7 @@ fn style_landform(s: Style) -> (Option<Strata>, f32) {
                 steps: 15.0,
                 tilt: 0.45,
             }),
-            -0.85,
+            0.85,
         ),
         _ => (None, 0.0),
     }

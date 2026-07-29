@@ -163,7 +163,7 @@ compose:  terrain <style> [scale=..] [seed=..] · water [level=..] · sky <prese
           material <name> · <shape> [xN] · clear
 shape:    structure island|coast|rift|dome|crater|plain [amount=] [size=] [warp=]
           bedding [off] [amount=] [beds=] [dip=]
-          filter [off] [gully=] [concentration=] [lower=] [upper=]
+          filter [off] [gully=] [lower=] [upper=]
           filter zone=valley|hillside|summit [on|off] [strength=] [protect=]
                  [sediment=]   (gully size is one setting for the whole map)
           plants [off] [density=] [size=] [bare=] [steep=]

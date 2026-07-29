@@ -151,7 +151,6 @@ fn gpu_filter_matches_cpu_reference() {
             "biased",
             no_beds(),
             ErosionFilter {
-                altitude_bias: 0.85,
                 ..ErosionFilter::default()
             },
             vec![],
@@ -173,7 +172,6 @@ fn gpu_filter_matches_cpu_reference() {
                 tilt: -0.6,
             },
             ErosionFilter {
-                altitude_bias: -0.7,
                 ..ErosionFilter::default()
             },
             vec![],

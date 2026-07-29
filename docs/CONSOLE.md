@@ -321,8 +321,7 @@ structure off
 
 bedding [off] [amount=0.7] [beds=9] [dip=0.35]
 
-filter [off] [gully=0.11] [concentration=-0.6]
-       [lower=0.55] [upper=0.74] [blend=0.08]
+filter [off] [gully=0.11] [lower=0.55] [upper=0.74] [blend=0.08]
 filter zone=valley|hillside|summit [on|off]
        [strength=0.7] [protect=0.8] [sediment=0.55]
 
@@ -343,8 +342,10 @@ the cheapest large improvement available.
 console keeps them under different words.
 
 `protect` on the filter is the slope below which nothing is carved at all.
-`concentration` is where the carving concentrates: negative toward the
-lowlands, positive toward the peaks.
+Which end of the hill carves hardest is the *regions'* job — `filter
+zone=valley strength=` and `filter zone=summit strength=` — rather than a
+separate global tilt. `peaks` and `lowlands` are accepted as bare words and
+name the region they were always reaching for.
 
 The filter carves in three altitude regions — `valley`, `hillside`, `summit` —
 because a grain of rock is stripped from the top, carried down the side, and

@@ -59,12 +59,13 @@ struct FilterParams {
   treeline: f32,
   snowline: f32,
   blend: f32,
-  altitude_bias: f32,
   // Bedded-rock shaping, applied to the input before anything else — see
   // burysu-core/src/strata.rs, which this mirrors.
   strata_amount: f32,
   strata_steps: f32,
   strata_tilt: f32,
+  // Fifteen scalars above, so one pad keeps `zones` on a 16-byte boundary.
+  _pad: f32,
   // Sixteen scalars above, so `zones` starts at a 16-byte boundary. Plain
   // scalars only, here and in `Zone`: a `vec2f` or `vec3f` padding member
   // imposes an alignment `#[repr(C)]` does not, and the dispatch refuses the
@@ -184,11 +185,7 @@ fn stripes(p: vec2f, dir: vec2f, seed: u32) -> vec4f {
 fn erosion_at(Z: Zone, uv: vec2f, height: f32, grad: vec2f) -> vec2f {
   let altitude = clamp(height * 2.0 - 1.0, -1.0, 1.0);
 
-  // Where the carving concentrates: 1 at mid-altitude for any bias, swinging
-  // to 0 and 2 at the ends. Shared across the bands — see the Rust reference.
-  let bias = max(1.0 + F.altitude_bias * altitude, 0.0);
-
-  var strength = Z.strength * F.scale * bias;
+  var strength = Z.strength * F.scale;
   var freq = 1.0 / (F.scale * CELL_PITCH);
   var fade = altitude;
   var carved = 0.0;
@@ -356,6 +353,9 @@ fn erosion_main(@builtin(global_invocation_id) gid: vec3u) {
   }
 
   let i = gid.y * F.size + gid.x;
-  f_dst[i] = h + e.x;
+  // Back into the units this arrived in — mirrors the Rust reference, which
+  // carries the reasoning: a later reduction re-deriving the range is what let
+  // an edit to one altitude region rescale the whole map.
+  f_dst[i] = F.range_lo + (h + e.x) / inv_range;
   f_ridge[i] = e.y;
 }

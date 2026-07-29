@@ -1401,6 +1401,55 @@ pub fn burysu_brush_cursor(ndc_x: f32, ndc_y: f32, aspect: f32) -> String {
     .unwrap_or_else(|| "null".to_string())
 }
 
+/// Which generator controls each noise kind actually reads.
+///
+/// The panel shows only the live ones, so a slider that cannot do anything is
+/// never on screen — midpoint displacement has no octave loop, no base
+/// frequency and no ratio to step it by, and offering all three invited you to
+/// move them, watch nothing happen, and conclude the tool was broken.
+///
+/// Declared by the engine rather than restated in the shell, so the two cannot
+/// drift; `terrain::tests::noise_controls_are_honest` holds the declaration to
+/// the generator by measurement.
+#[wasm_bindgen]
+pub fn burysu_noise_controls() -> String {
+    let all: Vec<_> = burysu_core::NoiseKind::ALL
+        .iter()
+        .map(|k| {
+            let c = k.controls();
+            serde_json::json!({
+                "kind": k.word(),
+                "octaves": c.octaves,
+                "frequency": c.frequency,
+                "lacunarity": c.lacunarity,
+                "gain_label": c.gain_label,
+            })
+        })
+        .collect();
+    serde_json::to_string(&all).unwrap_or_else(|_| "[]".into())
+}
+
+/// How many octaves this map can actually carry, given its size and the rest
+/// of the generator's settings.
+///
+/// The panel caps the octave slider here rather than at a fixed ten, so its
+/// travel is the travel that does something. Past this the octaves either fall
+/// under one 8-bit level or land finer than four texels, and either way the
+/// slider was offering a stretch that changed nothing — the defect ADR 0002
+/// removed from the erosion filter, still present in the generator.
+#[wasm_bindgen]
+pub fn burysu_effective_octaves(size: u32, frequency: f32, lacunarity: f32, gain: f32) -> u32 {
+    burysu_core::terrain::effective_octaves(
+        size,
+        &NoiseParams {
+            frequency,
+            lacunarity,
+            gain,
+            ..NoiseParams::default()
+        },
+    )
+}
+
 /// Brush limits, for the panel's sliders. Read from the one place that defines
 /// them so the UI cannot offer a radius the rasterizer will clamp.
 #[wasm_bindgen]

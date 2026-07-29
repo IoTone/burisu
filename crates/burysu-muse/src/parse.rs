@@ -416,7 +416,7 @@ fn parse_paint(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
 
 fn parse_filter(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
     let (mut off, mut on) = (false, false);
-    let (mut strength, mut gully_size, mut concentration, mut sediment) = (None, None, None, None);
+    let (mut strength, mut gully_size, mut sediment) = (None, None, None);
     let mut protect_flats = None;
     let (mut treeline, mut snowline, mut blend) = (None, None, None);
     let mut zone = None;
@@ -426,7 +426,6 @@ fn parse_filter(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
             match k {
                 "strength" => strength = Some(num(k, v, *at)?),
                 "gully" | "gully_size" | "size" => gully_size = Some(num(k, v, *at)?),
-                "concentration" | "bias" => concentration = Some(num(k, v, *at)?),
                 "sediment" => sediment = Some(num(k, v, *at)?),
                 "protect" | "protect_flats" | "flats" => protect_flats = Some(num(k, v, *at)?),
                 "zone" | "band" => {
@@ -445,14 +444,16 @@ fn parse_filter(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
             off = true;
         } else if t == "on" {
             on = true;
-        } else if t == "peaks" {
-            // Bare `peaks`/`lowlands` keep meaning what they meant before the
-            // regions existed — which end of the hill the carving concentrates
-            // on — because that is the phrasing every saved transcript uses.
-            // Naming a region takes `zone=`.
-            concentration = Some(0.7);
-        } else if t == "lowlands" || t == "base" {
-            concentration = Some(-0.7);
+        } else if t == "peaks" || t == "lowlands" || t == "base" {
+            // Bare `peaks` and `lowlands` used to tilt a global bias toward one
+            // end of the hill. The regions say that directly, so the words now
+            // name the region they were always reaching for — which keeps every
+            // saved transcript parsing, and meaning very nearly what it did.
+            zone = Some(if t == "peaks" {
+                Zone::Summit
+            } else {
+                Zone::Valley
+            });
         } else {
             return Err(err(*at, format!("unexpected `{tok}`")));
         }
@@ -466,7 +467,6 @@ fn parse_filter(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
         zone,
         strength,
         gully_size,
-        concentration,
         sediment,
         protect_flats,
         treeline,

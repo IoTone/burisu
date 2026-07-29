@@ -8,7 +8,7 @@
   } from '../engine.js';
   import {
     burysu_erosion_defaults, burysu_strata_defaults, burysu_vegetation_defaults,
-    burysu_max_erosion_passes,
+    burysu_max_erosion_passes, burysu_noise_controls, burysu_effective_octaves,
   } from '../../pkg/burysu.js';
 
   // The engine owns both, so the shell can't drift from what it enforces.
@@ -38,6 +38,28 @@
   );
   let imported = $derived(terrain && !terrain.source?.Procedural);
 
+  // Which generator controls the selected kind actually reads, straight from
+  // the engine — see `NoiseKind::controls`. A slider that cannot do anything
+  // is worse than a missing one, and which ones those are depends on the kind.
+  const NOISE_CONTROLS = JSON.parse(burysu_noise_controls());
+  let controls = $derived(
+    NOISE_CONTROLS.find((c) => c.kind === p.kind) ?? NOISE_CONTROLS[0]
+  );
+
+  // The octave slider stops where the octaves stop mattering. Past this they
+  // either fall under one 8-bit level or land finer than four texels, and
+  // either way the travel did nothing — the same defect ADR 0002 took out of
+  // the erosion filter, still in the generator. The ceiling moves when the map
+  // size, frequency, lacunarity or gain move, because it is derived from all
+  // four; a slider whose end moves under your hand is stranger than one that
+  // ends where it works, but only one of the two is honest.
+  let octaveCeiling = $derived(
+    terrain ? burysu_effective_octaves(terrain.size, p.frequency, p.lacunarity, p.gain) : 10
+  );
+  // Never below what the document already holds, so an existing scene is shown
+  // its own value rather than a clamped one.
+  let octaveMax = $derived(Math.max(octaveCeiling, p.octaves));
+
   // Coverage runs 0.05 to 2.0 — forty-fold — and what it sets is the slope at
   // which erosion reaches full strength, which the kernel uses as a divisor.
   // A linear slider therefore spent three quarters of its travel on the half of
@@ -53,23 +75,51 @@
   // Every edit below debounces, so `captureCoalesce` is asked here — while
   // the pointer is still down — rather than inside the timeout, which fires
   // after the drag has ended and would open a fresh undo step for it.
+  //
+  // **Debouncing queues; it does not discard.** Every control in this panel
+  // shares one timer, and the timer used to be restarted by `clearTimeout`
+  // with the pending change simply dropped. So any two edits inside 150 ms
+  // lost the first one: reseed and then reach for the octaves slider and the
+  // seed never changed, move frequency and then lacunarity and the frequency
+  // never moved. Silent, because the slider that lost snapped back to the
+  // document value it had failed to write and there was nothing to see.
+  //
+  // Now the mutations accumulate and the flush applies all of them to one
+  // cloned kind. Same one dispatch per burst — which is the point of
+  // debouncing — but a burst that touched the generator, the bedding and the
+  // filter lands as one command carrying all three, instead of as whichever
+  // one happened to be last.
   let timer;
-  function edit(mutate) {
+  let pending = [];
+  function queue(apply) {
+    pending.push(apply);
     clearTimeout(timer);
     const coalesce = captureCoalesce();
     timer = setTimeout(() => {
-      editTerrain($snapshot, (k) => {
-        const params = k.source?.Procedural ?? { ...p };
-        mutate(params, k);
-        k.source = { Procedural: params };
-      }, coalesce);
+      const run = pending;
+      pending = [];
+      editTerrain($snapshot, (k) => run.forEach((f) => f(k)), coalesce);
     }, 150);
+  }
+  // A toggle should feel immediate, so it does not wait for the timer — but it
+  // must still carry whatever the timer was holding, or flipping a switch
+  // during a slider drag would drop the drag.
+  function now(apply) {
+    const run = [...pending, apply];
+    pending = [];
+    clearTimeout(timer);
+    editTerrain($snapshot, (k) => run.forEach((f) => f(k)));
+  }
+  function edit(mutate) {
+    queue((k) => {
+      const params = k.source?.Procedural ?? { ...p };
+      mutate(params, k);
+      k.source = { Procedural: params };
+    });
   }
   function editMeta(mutate) {
     // size / height_scale changes that must keep an imported source intact.
-    clearTimeout(timer);
-    const coalesce = captureCoalesce();
-    timer = setTimeout(() => editTerrain($snapshot, mutate, coalesce), 150);
+    queue(mutate);
   }
 
   function dice() {
@@ -81,21 +131,15 @@
   // normal undoable edit and nothing compounds.
   let erosion = $derived(terrain?.erosion ?? null);
   function editErosion(mutate) {
-    clearTimeout(timer);
-    const coalesce = captureCoalesce();
-    timer = setTimeout(
-      () =>
-        editTerrain($snapshot, (k) => {
-          // Deep enough to clear the bands: a shallow spread would leave
-          // `zones` aliasing EROSION_DEFAULTS, and the first band edit would
-          // rewrite the module constant the engine handed us.
-          const src = k.erosion ?? EROSION_DEFAULTS;
-          const e = { ...src, zones: src.zones.map((z) => ({ ...z, shape: { ...z.shape } })) };
-          mutate(e);
-          k.erosion = e;
-        }, coalesce),
-      150
-    );
+    queue((k) => {
+      // Deep enough to clear the regions: a shallow spread would leave
+      // `zones` aliasing EROSION_DEFAULTS, and the first region edit would
+      // rewrite the module constant the engine handed us.
+      const src = k.erosion ?? EROSION_DEFAULTS;
+      const e = { ...src, zones: src.zones.map((z) => ({ ...z, shape: { ...z.shape } })) };
+      mutate(e);
+      k.erosion = e;
+    });
   }
 
   // Which band the seven shape sliders are pointed at. A view state, not a
@@ -114,30 +158,16 @@
   // before the erosion filter, so gullies cut down through the benches.
   let strata = $derived(terrain?.strata ?? null);
   function editStrata(mutate) {
-    clearTimeout(timer);
-    const coalesce = captureCoalesce();
-    timer = setTimeout(
-      () =>
-        editTerrain($snapshot, (k) => {
-          const st = { ...(k.strata ?? STRATA_DEFAULTS) };
-          mutate(st);
-          k.strata = st;
-        }, coalesce),
-      150
-    );
-  }
-  function toggleStrata() {
-    clearTimeout(timer);
-    editTerrain($snapshot, (k) => {
-      k.strata = k.strata ? null : { ...STRATA_DEFAULTS };
+    queue((k) => {
+      const st = { ...(k.strata ?? STRATA_DEFAULTS) };
+      mutate(st);
+      k.strata = st;
     });
   }
-  // The slider is signed and the two ends mean opposite landforms, so it says
-  // which one rather than making the reader remember what −0.6 is.
-  function biasWord(v) {
-    if (v > 0.08) return `peaks ${v.toFixed(2)}`;
-    if (v < -0.08) return `lowlands ${(-v).toFixed(2)}`;
-    return 'even';
+  function toggleStrata() {
+    now((k) => {
+      k.strata = k.strata ? null : { ...STRATA_DEFAULTS };
+    });
   }
 
   // Both plant-slope sliders are abstract numbers that mean an *angle* — the
@@ -160,21 +190,14 @@
   // keep.
   let vegetation = $derived(terrain?.vegetation ?? null);
   function editVegetation(mutate) {
-    clearTimeout(timer);
-    const coalesce = captureCoalesce();
-    timer = setTimeout(
-      () =>
-        editTerrain($snapshot, (k) => {
-          const v = { ...(k.vegetation ?? VEGETATION_DEFAULTS) };
-          mutate(v);
-          k.vegetation = v;
-        }, coalesce),
-      150
-    );
+    queue((k) => {
+      const v = { ...(k.vegetation ?? VEGETATION_DEFAULTS) };
+      mutate(v);
+      k.vegetation = v;
+    });
   }
   function toggleVegetation() {
-    clearTimeout(timer);
-    editTerrain($snapshot, (k) => {
+    now((k) => {
       k.vegetation = k.vegetation ? null : { ...VEGETATION_DEFAULTS };
     });
   }
@@ -200,16 +223,17 @@
   // the control belongs next to the ground it floods rather than three
   // palettes away under "add object".
   let water = $derived(firstWater($snapshot));
+  // The water level is a different object, so it cannot ride in the terrain
+  // queue — but it must not cancel it either. Its own timer.
+  let waterTimer;
   function editWater(level) {
-    clearTimeout(timer);
+    clearTimeout(waterTimer);
     const coalesce = captureCoalesce();
-    timer = setTimeout(() => setWaterLevel($snapshot, level, coalesce), 150);
+    waterTimer = setTimeout(() => setWaterLevel($snapshot, level, coalesce), 150);
   }
 
   function toggleErosion() {
-    // Not debounced — a toggle should feel immediate.
-    clearTimeout(timer);
-    editTerrain($snapshot, (k) => {
+    now((k) => {
       k.erosion = k.erosion ? null : { ...EROSION_DEFAULTS };
     });
   }
@@ -243,19 +267,33 @@
       <button onclick={dice} title="New random seed">🎲 seed {p.seed}</button>
     </div>
 
-    <label>octaves <b>{p.octaves}</b>
-      <input type="range" min="1" max="10" step="1" value={p.octaves}
-        oninput={(e) => edit((q) => (q.octaves = +e.target.value))} />
-    </label>
-    <label>frequency <b>{p.frequency.toFixed(1)}</b>
-      <input type="range" min="0.5" max="8" step="0.1" value={p.frequency}
-        oninput={(e) => edit((q) => (q.frequency = +e.target.value))} />
-    </label>
-    <label>lacunarity <b>{p.lacunarity.toFixed(2)}</b>
-      <input type="range" min="1.5" max="3" step="0.05" value={p.lacunarity}
-        oninput={(e) => edit((q) => (q.lacunarity = +e.target.value))} />
-    </label>
-    <label>gain <b>{p.gain.toFixed(2)}</b>
+    <!-- Only the controls this generator reads. Midpoint displacement has no
+         octave loop to count, no base frequency to start it at and no ratio to
+         step it by — the grid's own size decides all three — so offering them
+         invited you to move a slider, watch nothing happen, and conclude the
+         tool was broken. The engine declares which are live; the shell only
+         asks. -->
+    {#if controls.octaves}
+      <label>
+        octaves <b>{p.octaves}</b>
+        {#if p.octaves > octaveCeiling}<span class="cap">{octaveCeiling} reach this map</span>{/if}
+        <input type="range" min="1" max={octaveMax} step="1" value={p.octaves}
+          oninput={(e) => edit((q) => (q.octaves = +e.target.value))} />
+      </label>
+    {/if}
+    {#if controls.frequency}
+      <label>frequency <b>{p.frequency.toFixed(1)}</b>
+        <input type="range" min="0.5" max="8" step="0.1" value={p.frequency}
+          oninput={(e) => edit((q) => (q.frequency = +e.target.value))} />
+      </label>
+    {/if}
+    {#if controls.lacunarity}
+      <label>lacunarity <b>{p.lacunarity.toFixed(2)}</b>
+        <input type="range" min="1.5" max="3" step="0.05" value={p.lacunarity}
+          oninput={(e) => edit((q) => (q.lacunarity = +e.target.value))} />
+      </label>
+    {/if}
+    <label>{controls.gain_label} <b>{p.gain.toFixed(2)}</b>
       <input type="range" min="0.2" max="0.8" step="0.01" value={p.gain}
         oninput={(e) => edit((q) => (q.gain = +e.target.value))} />
     </label>
@@ -444,10 +482,6 @@
         <input type="range" min="0" max="1" step="0.01" value={erosion.snowline}
           oninput={(e) => editErosion((q) => (q.snowline = +e.target.value))} />
       </label>
-      <label>concentration <b>{biasWord(erosion.altitude_bias)}</b>
-        <input type="range" min="-1" max="1" step="0.02" value={erosion.altitude_bias}
-          oninput={(e) => editErosion((q) => (q.altitude_bias = +e.target.value))} />
-      </label>
       <p class="muted small">
         Rock is stripped from the <em>summit</em>, carried down the
         <em>hillside</em>, and dropped in the <em>valley</em> — which is why
@@ -470,8 +504,6 @@
       </p>
       <p class="muted small">
         Concentration decides which end of the hill the water works on: toward
-        <em>peaks</em> for summit-led relief, toward <em>lowlands</em> for badlands
-        and retreating cliffs. Mid-slope keeps the strength either way.
       </p>
       <p class="muted small">
         Gullies read best over a smooth base — try 3–4 generator octaves.
@@ -582,6 +614,7 @@
   label { display: block; margin-bottom: 10px; color: var(--muted); font-size: 12px; }
   label b { color: var(--ink); font-variant-numeric: tabular-nums; }
   input[type='range'] { width: 100%; accent-color: var(--accent); }
+  .cap { color: var(--muted); font-size: 10px; margin-left: 6px; }
   .muted { color: var(--muted); }
   .small { font-size: 11px; }
   .filebtn {

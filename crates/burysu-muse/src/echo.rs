@@ -216,7 +216,6 @@ fn lift_kind(kind: &ObjectKind, adding: bool) -> Vec<Say> {
                         zone: None,
                         strength: None,
                         gully_size: Some(e.scale),
-                        concentration: Some(e.altitude_bias),
                         sediment: None,
                         protect_flats: None,
                         treeline: Some(e.treeline),
@@ -237,7 +236,6 @@ fn lift_kind(kind: &ObjectKind, adding: bool) -> Vec<Say> {
                             zone: Some(z),
                             strength: Some(band.shape.strength),
                             gully_size: None,
-                            concentration: None,
                             sediment: Some(band.shape.sediment),
                             protect_flats: Some(band.shape.flat_guard),
                             treeline: None,
@@ -252,7 +250,6 @@ fn lift_kind(kind: &ObjectKind, adding: bool) -> Vec<Say> {
                     zone: None,
                     strength: None,
                     gully_size: None,
-                    concentration: None,
                     sediment: None,
                     protect_flats: None,
                     treeline: None,
@@ -866,7 +863,6 @@ mod tests {
             // transcript has to carry all of it, not just the first band.
             erosion: Some(ErosionFilter {
                 scale: 0.14,
-                altitude_bias: -0.5,
                 treeline: 0.41,
                 snowline: 0.83,
                 zones: [
@@ -978,7 +974,6 @@ mod tests {
         let st = strata.expect("bedding lost");
         assert!((st.amount - 0.62).abs() < 1e-2 && (st.steps - 13.0).abs() < 0.1);
         let e = erosion.expect("erosion filter lost");
-        assert!((e.altitude_bias + 0.5).abs() < 1e-2, "concentration");
         assert!((e.treeline - 0.41).abs() < 1e-2, "treeline");
         assert!((e.snowline - 0.83).abs() < 1e-2, "snowline");
         assert!((e.scale - 0.14).abs() < 1e-2, "gully size");
@@ -1036,7 +1031,6 @@ mod tests {
             }),
             erosion: Some(ErosionFilter {
                 scale: 0.1234567,
-                altitude_bias: 0.3456789,
                 treeline: 0.3456789,
                 snowline: 0.7654321,
                 blend: 0.0654321,
@@ -1160,7 +1154,6 @@ mod tests {
         near(st.tilt, -0.7654321, "bedding dip");
         let e = erosion.expect("filter lost");
         near(e.scale, 0.1234567, "gully size");
-        near(e.altitude_bias, 0.3456789, "concentration");
         near(e.treeline, 0.3456789, "treeline");
         near(e.snowline, 0.7654321, "snowline");
         near(e.blend, 0.0654321, "blend");
