@@ -18,6 +18,7 @@ import init, {
   burysu_new,
   burysu_project,
   burysu_set_transform,
+  burysu_set_kind,
   burysu_effective_sky,
   burysu_set_sky,
   burysu_muse,
@@ -184,13 +185,43 @@ export function firstTerrain(snap) {
   return snap?.scene?.objects?.find((o) => typeof o.kind === 'object' && 'Terrain' in o.kind) ?? null;
 }
 
+// A pointer held down inside a Lab is one gesture, and one gesture is one
+// undo step. The Labs debounce their sliders, so a slow drag is a stream of
+// kind edits; without this, undoing a drag meant pressing undo an unknowable
+// number of times. Arrow-key and typed edits never open a gesture, so they
+// stay discrete — which is what a user means by them.
+let gesture = false;
+let gestureEdited = false;
+
+export function beginGesture() {
+  gesture = true;
+  gestureEdited = false;
+}
+
+export function endGesture() {
+  gesture = false;
+}
+
+/**
+ * Whether an edit *scheduled now* continues the open undo step.
+ *
+ * Labs debounce, so this has to be asked when the slider moves, not when the
+ * dispatch fires: the last edit of a drag lands after the pointer is already
+ * up, and asking then would open a new step for it.
+ */
+export function captureCoalesce() {
+  const coalescing = gesture && gestureEdited;
+  if (gesture) gestureEdited = true;
+  return coalescing;
+}
+
 /** Rewrite the first terrain's kind through a mutator (procedural edits). */
-export function editTerrain(snap, mutate) {
+export function editTerrain(snap, mutate, coalesce = false) {
   const t = firstTerrain(snap);
   if (!t) return;
   const k = structuredClone(t.kind.Terrain);
   mutate(k);
-  dispatch({ cmd: 'set_kind', id: t.id, kind: { Terrain: k } });
+  burysu_set_kind(t.id, JSON.stringify({ Terrain: k }), coalesce);
 }
 
 export function setSky(snap, mutate) {

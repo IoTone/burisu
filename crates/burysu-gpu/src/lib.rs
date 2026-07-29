@@ -74,10 +74,16 @@ struct GpuMesh {
 /// Matrices ride a 4×2 rgba32float texture per object — row 0 is the
 /// combined MVP (rewritten every frame), row 1 the model matrix (rewritten
 /// on scene sync) — following the V3D layout rules (pi5-findings.md).
+/// One object's GPU side. These are **pooled by slot**, not rebuilt: the
+/// resources here depend only on the *shape* of the draw list, and the bind
+/// groups reference textures the renderer creates once and never replaces, so
+/// a slot stays valid across every scene change and only its contents are
+/// rewritten.
 struct ObjectDraw {
     mesh: MeshKind,
     model: Mat4,
     mats_tex: wgpu::Texture,
+    color_buf: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     shadow_bind_group: wgpu::BindGroup,
     transparent: bool,
@@ -85,6 +91,9 @@ struct ObjectDraw {
 
 pub struct Renderer {
     target: Target,
+    /// The format every pipeline writes and every view is created with. Always
+    /// sRGB — see `present_format`.
+    color_format: wgpu::TextureFormat,
     device: wgpu::Device,
     queue: wgpu::Queue,
     fill_pipeline: wgpu::RenderPipeline,
@@ -134,6 +143,11 @@ pub struct Renderer {
     terrain_shadow_bgl: wgpu::BindGroupLayout,
     terrain_shadow_bind_group: wgpu::BindGroup,
     mesh_shadow_bgl: wgpu::BindGroupLayout,
+    /// The sun-depth map is a function of the geometry and the sun, and of
+    /// neither the camera nor the clock — so it survives between frames.
+    /// Re-rendering it every frame cost a second full pass over the 256²
+    /// terrain grid to arrive at the same texture.
+    shadow_dirty: bool,
 }
 
 impl Renderer {
@@ -177,7 +191,7 @@ impl Renderer {
                     label: Some("burysu"),
                     required_features: wgpu::Features::empty(),
                     // Conservative limits: keep the Pi-class tier viable (FSD §5).
-                    required_limits: wgpu::Limits::downlevel_defaults(),
+                    required_limits: compat_limits(),
                     memory_hints: wgpu::MemoryHints::default(),
                 },
                 None,
@@ -188,6 +202,9 @@ impl Renderer {
         let (target, format) = match surface {
             Some(surface) => {
                 let caps = surface.get_capabilities(&adapter);
+                // Whatever the platform offers, unreinterpreted. In a browser
+                // this is never sRGB, so `shader_must_encode` will be true and
+                // the fragment stages apply the transfer function themselves.
                 let format = caps.formats[0];
                 let config = wgpu::SurfaceConfiguration {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -771,6 +788,7 @@ impl Renderer {
             tri_index_count: tri.len() as u32,
             wire_index_buf,
             wire_index_count: wire.len() as u32,
+            color_format: format,
             hm_texture,
             ridge_texture,
             sediment: 0.0,
@@ -802,6 +820,7 @@ impl Renderer {
             terrain_shadow_bgl,
             terrain_shadow_bind_group,
             mesh_shadow_bgl,
+            shadow_dirty: true,
         };
         renderer.write_environment(&Sky::default());
         renderer.write_material("verdant");
@@ -880,8 +899,16 @@ impl Renderer {
         // After the terrain, which is where the sediment opacity comes from.
         self.write_environment(&scene.sky);
 
-        // --- Everything else becomes an ObjectDraw.
-        self.object_draws.clear();
+        // --- Everything else becomes an ObjectDraw, into pooled slots.
+        //
+        // `sync_scene` runs on every document change — every slider tick,
+        // every selection, every nudge. Rebuilding the list used to allocate a
+        // texture, a uniform buffer and two bind groups per visible object
+        // each time and drop the previous set, so a slider drag put a few
+        // hundred short-lived GPU objects through the allocator per second for
+        // no change in what was drawn. Nothing in a slot depends on the object
+        // occupying it, so slots are reused and only their contents rewritten.
+        let mut slot = 0usize;
         for obj in scene.objects.iter().filter(|o| !o.hidden) {
             let Some(mesh) = MeshKind::for_object(&obj.kind) else {
                 continue;
@@ -901,86 +928,108 @@ impl Renderer {
                 Vec3::from(t.translation) + Vec3::from(extra_translation),
             );
 
-            let mats_tex = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("object mats"),
-                size: wgpu::Extent3d {
-                    width: 4,
-                    height: 3,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba32Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            write_matrix_row(&self.queue, &mats_tex, 1, &model);
-
-            let color_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("object color"),
-                size: 16,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            if slot == self.object_draws.len() {
+                let draw = self.new_object_slot();
+                self.object_draws.push(draw);
+            }
+            let draw = &self.object_draws[slot];
+            write_matrix_row(&self.queue, &draw.mats_tex, 1, &model);
             self.queue
-                .write_buffer(&color_buf, 0, bytemuck::cast_slice(&color));
-
-            let view = mats_tex.create_view(&wgpu::TextureViewDescriptor::default());
-            let env_view = self
-                .env_tex
-                .create_view(&wgpu::TextureViewDescriptor::default());
-            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("object bg"),
-                layout: &self.mesh_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: color_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&env_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(
-                            &self
-                                .shadow_map
-                                .create_view(&wgpu::TextureViewDescriptor::default()),
-                        ),
-                    },
-                ],
-            });
-            let mats_view = mats_tex.create_view(&wgpu::TextureViewDescriptor::default());
-            let shadow_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("object shadow bg"),
-                layout: &self.mesh_shadow_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: color_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&mats_view),
-                    },
-                ],
-            });
-            self.object_draws.push(ObjectDraw {
-                mesh,
-                model,
-                mats_tex,
-                bind_group,
-                shadow_bind_group,
-                transparent: color[3] < 1.0,
-            });
+                .write_buffer(&draw.color_buf, 0, bytemuck::cast_slice(&color));
+            let draw = &mut self.object_draws[slot];
+            draw.mesh = mesh;
+            draw.model = model;
+            draw.transparent = color[3] < 1.0;
+            slot += 1;
         }
+        self.object_draws.truncate(slot);
+        self.shadow_dirty = true;
         Ok(())
+    }
+
+    /// A fresh pooled object slot: the per-object matrix texture, the colour
+    /// uniform, and the two bind groups that read them. Everything else these
+    /// bind groups reference — the environment table, the shadow map — is
+    /// created once for the renderer's lifetime, which is what makes a slot
+    /// reusable by any object.
+    fn new_object_slot(&self) -> ObjectDraw {
+        let mats_tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("object mats"),
+            size: wgpu::Extent3d {
+                width: 4,
+                height: 3,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+
+        let color_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("object color"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let view = mats_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let env_view = self
+            .env_tex
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("object bg"),
+            layout: &self.mesh_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: color_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&env_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(
+                        &self
+                            .shadow_map
+                            .create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+            ],
+        });
+        let mats_view = mats_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("object shadow bg"),
+            layout: &self.mesh_shadow_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: color_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&mats_view),
+                },
+            ],
+        });
+        ObjectDraw {
+            // Placeholders; the caller writes the real ones into the slot.
+            mesh: MeshKind::Cube,
+            model: Mat4::IDENTITY,
+            mats_tex,
+            color_buf,
+            bind_group,
+            shadow_bind_group,
+            transparent: false,
+        }
     }
 
     pub fn heightmap_size(&self) -> u32 {
@@ -1063,6 +1112,12 @@ impl Renderer {
     /// time generation (NFR-4 checkpoint on the Pi). Owned future.
     pub fn wait_idle(&self) -> impl std::future::Future<Output = ()> + 'static {
         self.noise.fence(&self.device, &self.queue)
+    }
+
+    /// The format this renderer's pipelines write. Always sRGB, whichever
+    /// presentation path is in use — see `present_format`.
+    pub fn color_format(&self) -> wgpu::TextureFormat {
+        self.color_format
     }
 
     /// Diagnostic snapshot of the generation pipeline: CPU-side min/max/mean
@@ -1157,6 +1212,9 @@ impl Renderer {
     /// Copy the freshly generated heights + min/max into what the render
     /// pipeline reads. GPU-to-GPU only; no readback.
     fn sync_to_texture(&mut self) {
+        // Every height mutation ends here, and every one of them moves what
+        // the sun map has to contain.
+        self.shadow_dirty = true;
         let size = self.noise.size();
         let mut encoder = self
             .device
@@ -1258,11 +1316,12 @@ impl Renderer {
     /// | 4     | sun color rgb                             | on sky change |
     /// | 5     | time + cloud coverage / scale / softness  | **every frame** |
     /// | 6     | erosion sediment opacity                  | on scene sync |
-    /// | 7     | spare                                     | — |
+    /// | 7     | 1 if the shaders must gamma-encode        | on scene sync |
     ///
     /// Texel 5 is rewritten by `write_frame_uniforms` on every frame, so
     /// anything else parked there is overwritten within a frame of being set.
     fn write_environment(&mut self, sky: &Sky) {
+        self.shadow_dirty = true;
         let p = sky.palette();
         // Colours cross into linear here; intensities and densities are
         // already linear quantities and must not.
@@ -1289,7 +1348,18 @@ impl Renderer {
             // fragment stage is allowed to bind (see terrain.wgsl's layout
             // rules), and the two are written from the same sync.
             [self.sediment, 0.0, 0.0, 0.0],
-            [0.0; 4],
+            // Whether the fragment stages must gamma-encode — see
+            // `shader_must_encode`. Uniform across every draw in the frame.
+            [
+                if shader_must_encode(self.color_format) {
+                    1.0
+                } else {
+                    0.0
+                },
+                0.0,
+                0.0,
+                0.0,
+            ],
         ];
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -1419,10 +1489,14 @@ impl Renderer {
                 view,
                 resolve_target: None,
                 ops: wgpu::Operations {
+                    // Clear values live in the attachment's own space, so an
+                    // sRGB target encodes this on write — it must be linear,
+                    // like everything else the pipeline emits. This is the
+                    // sRGB sky-blue it was authored as, converted once.
                     load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.53,
-                        g: 0.65,
-                        b: 0.78,
+                        r: 0.2462,
+                        g: 0.3813,
+                        b: 0.5647,
                         a: 1.0,
                     }),
                     store: wgpu::StoreOp::Store,
@@ -1488,10 +1562,11 @@ impl Renderer {
         t: f32,
         wireframe: bool,
     ) -> Result<(), wgpu::SurfaceError> {
+        self.write_frame_uniforms(camera, t);
+        let redraw_shadow = std::mem::take(&mut self.shadow_dirty);
         let Target::Surface(surface) = &self.target else {
             unreachable!("render() called on an offscreen renderer");
         };
-        self.write_frame_uniforms(camera, t);
         let frame = surface.get_current_texture()?;
         let view = frame
             .texture
@@ -1499,7 +1574,9 @@ impl Renderer {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        self.encode_shadow_pass(&mut encoder);
+        if redraw_shadow {
+            self.encode_shadow_pass(&mut encoder);
+        }
         self.encode_scene(&mut encoder, &view, wireframe);
         self.queue.submit(Some(encoder.finish()));
         frame.present();
@@ -1516,6 +1593,7 @@ impl Renderer {
         t: f32,
         wireframe: bool,
     ) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + 'static {
+        let redraw_shadow = std::mem::take(&mut self.shadow_dirty);
         let Target::Offscreen {
             texture,
             view,
@@ -1532,7 +1610,9 @@ impl Renderer {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        self.encode_shadow_pass(&mut encoder);
+        if redraw_shadow {
+            self.encode_shadow_pass(&mut encoder);
+        }
         self.encode_scene(&mut encoder, view, wireframe);
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -1621,6 +1701,30 @@ fn write_matrix_row(queue: &wgpu::Queue, tex: &wgpu::Texture, row: u32, mat: &Ma
 /// translation). Alpha < 1 routes the draw through the blending pipeline.
 /// Viewport color per object kind (placement geometry lives in
 /// burysu-core `ObjectKind::placement` so picking always matches pixels).
+/// Whether the shaders must gamma-encode their own output for this target.
+///
+/// The pipeline works in linear light, so something has to apply the sRGB
+/// transfer function before the image is displayed. An `-srgb` format does it
+/// in hardware on write, which is what the offscreen path gets by picking
+/// `Rgba8UnormSrgb` outright.
+///
+/// A surface cannot have that. `getPreferredCanvasFormat` is specified to
+/// return only `rgba8unorm` or `bgra8unorm` — there is no sRGB canvas format
+/// in WebGPU at all — and the obvious workaround, configuring an sRGB *view*
+/// of the same memory through `viewFormats`, is gated: the spec allows a view
+/// whose format differs only in sRGB-ness **only when the device has
+/// `core-features-and-limits`**, and compatibility mode is defined as having
+/// no features at all. So on the Pi, the adapter that gates our releases, an
+/// sRGB view fails validation — while passing on every core device we develop
+/// against. That is the B5 shape again: correct where we look, broken where
+/// we ship.
+///
+/// So the shader encodes instead, when and only when the target will not.
+/// One branch on a value that is uniform across the whole draw.
+pub fn shader_must_encode(target: wgpu::TextureFormat) -> bool {
+    !target.is_srgb()
+}
+
 /// Object tint, converted to the linear light the mesh shader works in.
 /// The literals stay sRGB so they read as the colours they name.
 fn object_color(kind: &ObjectKind) -> [f32; 4] {
@@ -1641,6 +1745,58 @@ fn object_color_srgb(kind: &ObjectKind) -> [f32; 4] {
         ObjectKind::Torus => [0.52, 0.46, 0.56, 1.0],
         ObjectKind::PointLight { color, .. } => [color[0], color[1], color[2], 1.0],
         ObjectKind::Camera { .. } => [0.35, 0.62, 0.72, 1.0],
+    }
+}
+
+/// One wgpu device at a time in this process.
+///
+/// The test suites each build their own device per test, and creating several
+/// concurrently from libtest's thread pool segfaults inside the driver —
+/// intermittently, which is worse than reliably: the offscreen suite had a
+/// standing one-run-in-two crash that read as flaky hardware. The tests have
+/// no reason to overlap, so they don't.
+pub fn gpu_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // Not `unwrap`: a panicking test must fail on its own assertion rather
+    // than poison every test that runs after it.
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What a GPU test does when the machine has no adapter.
+///
+/// Returning quietly is right on a laptop with no working Vulkan install, and
+/// wrong in CI: a suite where every test skips still reports success, so the
+/// shaders can stop compiling — or stop matching their CPU references — and
+/// the run stays green. Setting `BURYSU_REQUIRE_GPU` turns absence into a
+/// failure, which is what `scripts/check.sh` does after it has satisfied
+/// itself that an adapter should exist.
+pub fn no_adapter(suite: &str) {
+    if std::env::var("BURYSU_REQUIRE_GPU").is_ok_and(|v| !v.is_empty() && v != "0") {
+        panic!(
+            "{suite}: BURYSU_REQUIRE_GPU is set, but no GPU adapter was available — \
+             the suite would have skipped silently"
+        );
+    }
+    eprintln!("{suite}: no GPU adapter available, skipping");
+}
+
+/// The limits we ask for, which are the ones a WebGPU **compatibility mode**
+/// adapter guarantees — not the ones a desktop adapter happens to offer.
+///
+/// `downlevel_defaults` allows 256 invocations per workgroup; the compatibility
+/// mode default is 128, and so is the maximum for a single workgroup dimension.
+/// Requesting the lower number costs nothing on a desktop and turns "this
+/// shader would not have created a pipeline on the Pi" into a failure on the
+/// machine we are developing on, which is the only place we would notice.
+///
+/// Requesting *less* than an adapter supports is always allowed, so this never
+/// narrows where the app runs.
+pub fn compat_limits() -> wgpu::Limits {
+    wgpu::Limits {
+        max_compute_invocations_per_workgroup: 128,
+        max_compute_workgroup_size_x: 128,
+        max_compute_workgroup_size_y: 128,
+        ..wgpu::Limits::downlevel_defaults()
     }
 }
 

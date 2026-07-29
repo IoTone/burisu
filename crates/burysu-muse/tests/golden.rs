@@ -372,3 +372,58 @@ fn reshaping_a_terrain_keeps_its_erosion() {
     }
     assert!(saw_terrain, "`mountains` reshaped no terrain");
 }
+
+/// `reset` must not delete the scene. The console binds it — with `clear` and
+/// `cls` — to wiping the scrollback, and `docs/CONSOLE.md` promises that, so
+/// aliasing it to `Action::Clear` in the typed grammar made the safe-sounding
+/// word the destructive one for anyone reaching the engine another way.
+#[test]
+fn reset_is_not_a_scene_wipe() {
+    let scene = boot_scene();
+    let plan = burysu_muse::plan("reset", &scene);
+    assert!(
+        !plan
+            .compiled
+            .commands
+            .iter()
+            .any(|c| matches!(c, Command::RemoveObject { .. })),
+        "`reset` removed objects"
+    );
+    // `clear` still means what the vocabulary says it means.
+    let plan = burysu_muse::plan("clear", &scene);
+    assert!(
+        plan.understood,
+        "`clear` should still be the scene-clearing verb"
+    );
+}
+
+/// A style may suggest an atmosphere, but a *terrain* line must not detach a
+/// sky the user has customised — same rule as it not discarding their erosion.
+#[test]
+fn a_terrain_style_leaves_a_customised_sky_alone() {
+    let mut scene = boot_scene();
+    // Customise the sky: `params: Some(..)` is what "no longer following the
+    // preset" means (`Sky::is_linked`).
+    scene.sky.params = Some(burysu_core::Sky::preset_params("dusk"));
+    let plan = burysu_muse::plan("moonscape", &scene);
+    assert!(
+        !plan
+            .compiled
+            .commands
+            .iter()
+            .any(|c| matches!(c, Command::SetSky { .. })),
+        "a terrain style overwrote a customised sky"
+    );
+
+    // With a linked sky it still carries its atmosphere.
+    let mut linked = boot_scene();
+    linked.sky.params = None;
+    let plan = burysu_muse::plan("moonscape", &linked);
+    assert!(
+        plan.compiled
+            .commands
+            .iter()
+            .any(|c| matches!(c, Command::SetSky { .. })),
+        "moonscape lost its night sky"
+    );
+}

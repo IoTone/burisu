@@ -4,6 +4,7 @@ use burysu_core::Scene;
 use burysu_gpu::{OrbitCamera, Renderer};
 
 fn render_sky(preset: &str) -> Option<Vec<u8>> {
+    let _gpu = burysu_gpu::gpu_test_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let mut renderer =
         pollster::block_on(async { Renderer::new_offscreen(&instance, 160, 120).await.ok() })?;
@@ -17,7 +18,7 @@ fn render_sky(preset: &str) -> Option<Vec<u8>> {
 #[test]
 fn sky_presets_differ_and_look_right() {
     let Some(day) = render_sky("clear-day") else {
-        eprintln!("sky: no GPU adapter available, skipping");
+        burysu_gpu::no_adapter("sky");
         return;
     };
     let dusk = render_sky("dusk").unwrap();

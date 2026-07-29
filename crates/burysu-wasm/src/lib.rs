@@ -430,6 +430,37 @@ pub fn burysu_set_transform(
     );
 }
 
+/// Replace an object's kind, continuing the current undo step when
+/// `coalesce` is set. This is what a Lab slider drag dispatches: the sliders
+/// debounce, so a drag is a stream of kind edits that must land as one step.
+#[wasm_bindgen]
+pub fn burysu_set_kind(id: u32, kind_json: &str, coalesce: bool) {
+    let kind: ObjectKind = match serde_json::from_str(kind_json) {
+        Ok(k) => k,
+        Err(e) => {
+            with_app(|app| app.notify(Some(&format!("bad kind: {e}"))));
+            return;
+        }
+    };
+    with_app(|app| {
+        // The echo goes to the macro transcript, where a drag is one edit —
+        // the same thing coalescing means for undo.
+        let echo = burysu_muse::echo(&Command::SetKind {
+            id: ObjectId(id),
+            kind: kind.clone(),
+        });
+        match app.doc.set_kind(ObjectId(id), kind, coalesce) {
+            Ok(_) => {
+                if !coalesce {
+                    app.record(echo);
+                }
+                app.after_change();
+            }
+            Err(e) => app.notify(Some(&e.to_string())),
+        }
+    });
+}
+
 /// Fresh document: empty scene plus the default terrain.
 #[wasm_bindgen]
 pub fn burysu_new() {
@@ -634,13 +665,20 @@ pub fn burysu_muse(text: &str) -> String {
             return ("{\"understood\":false,\"error\":\"engine not running\"}".to_string(), vec![]);
         };
         let mut app = app.borrow_mut();
-        let plan = burysu_muse::plan(text, &app.doc.scene);
+        // The displayed heights, not the generator's: "valley_floor" is a
+        // percentile of the terrain the user is looking at, which has been
+        // through the erosion filter and the simulated passes.
+        let plan = burysu_muse::plan_with(text, &app.doc.scene, app.terrain_pick.as_ref());
+        // One utterance, one undo step (FR-AST-4): "mountains and a lake at
+        // dusk" is three commands, and taking it back is one action.
+        app.doc.begin_group();
         let mut applied = 0usize;
         for c in &plan.compiled.commands {
             if app.commit(c.clone()).is_ok() {
                 applied += 1;
             }
         }
+        app.doc.end_group();
         let erosions: Vec<(ErosionKind, u32)> = plan
             .compiled
             .erosions
@@ -754,9 +792,11 @@ pub fn burysu_repl(line: &str) -> String {
                 }
             }
             burysu_muse::Repl::Plan(text) => {
-                let plan = burysu_muse::plan(&text, &app.doc.scene);
+                let plan =
+                    burysu_muse::plan_with(&text, &app.doc.scene, app.terrain_pick.as_ref());
                 let mut created = Vec::new();
                 let mut applied = 0usize;
+                app.doc.begin_group();
                 for c in &plan.compiled.commands {
                     if let Ok(events) = app.commit(c.clone()) {
                         applied += 1;
@@ -771,6 +811,7 @@ pub fn burysu_repl(line: &str) -> String {
                         }
                     }
                 }
+                app.doc.end_group();
                 erosions = plan
                     .compiled
                     .erosions

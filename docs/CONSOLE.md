@@ -44,7 +44,12 @@ Every discrete edit — whether you typed it, clicked a palette, or applied a la
 
 - **`save .muse`** downloads the whole transcript as `scene.muse`.
 - **`load`** picks a `.muse` file and replays it line by line.
-- **`reset`** clears the transcript and scrollback to start a fresh recording.
+- **`reset`**, **`clear`** and **`cls`** clear the transcript and scrollback to
+  start a fresh recording. All three are console-local and touch nothing in the
+  scene: terminal words mean terminal things at a terminal prompt. The
+  scene-clearing verb below is spelled the same as one of them, so it is
+  reachable from the Muse bar (`/`) and the external `?repl=` bridge but
+  deliberately **not** from this prompt, where people type `clear` by reflex.
 
 Because the transcript is deterministic DSL, a saved script rebuilds the same
 scene every time — which also makes it a free scene-construction test.

@@ -93,7 +93,11 @@ pub fn parse_line(line: &str) -> Result<Option<Action>, ParseError> {
                 .ok_or_else(|| err(usize::MAX, "expected a new name".into()))?;
             Action::Rename { id, name }
         }
-        "clear" | "reset" => Action::Clear,
+        // Not `reset`: the console binds that (and `cls`) to clearing the
+        // scrollback, which is what a terminal word should mean and what
+        // docs/CONSOLE.md promises. Aliasing it to a scene wipe made the
+        // safe-sounding word the destructive one.
+        "clear" => Action::Clear,
         "flyby" | "orbit" => parse_flyby(&head_l, rest)?,
         other => {
             // A bare shape word, optionally preceded by a count we already

@@ -4,9 +4,12 @@
 //! preset author writes down — a material layer, a sky palette, an object
 //! tint — is an sRGB value, because that is what a hex code means, what
 //! `<input type="color">` hands back, and what a colour picked off a
-//! photograph is. Every colour the shaders work with is linear, because the
-//! render target is `Rgba8UnormSrgb`: the hardware encodes on write, so a
-//! fragment shader's output is already in linear light.
+//! photograph is. Every colour the shaders work with is linear, because every
+//! render target is sRGB: the hardware encodes on write, so a fragment
+//! shader's output is already in linear light. "Every" is load-bearing, and
+//! was briefly untrue — the offscreen path picks an sRGB format outright, but
+//! a browser surface is only ever *offered* non-sRGB formats and has to be
+//! rendered through an sRGB view of itself (`burysu_gpu::present_format`).
 //!
 //! Conversion happens exactly once, where the renderer uploads a colour to the
 //! GPU. Not in the palette literals — those stay readable as hex — and not in

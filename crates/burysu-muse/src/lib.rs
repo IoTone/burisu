@@ -18,13 +18,13 @@ pub mod echo;
 pub mod interpret;
 pub mod parse;
 
-pub use compile::{compile, Compiled};
+pub use compile::{compile, compile_with, Compiled};
 pub use dsl::{Action, DSL_VERSION};
 pub use echo::echo;
 pub use interpret::{interpret, Interpretation};
 pub use parse::{parse_line, parse_program, ParseError};
 
-use burysu_core::Scene;
+use burysu_core::{Heightmap, Scene};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -50,12 +50,20 @@ pub struct Plan {
 /// parse failure falls through to the Tier-0 interpreter (so free text like
 /// "mountains and a lake" just works).
 pub fn plan(text: &str, scene: &Scene) -> Plan {
+    plan_with(text, scene, None)
+}
+
+/// [`plan`], but with the terrain **as displayed** — the heights read back off
+/// the GPU. Scene-relative vocabulary ("valley_floor", "deep") is a percentile
+/// of the terrain, and the terrain the user is looking at has been through the
+/// erosion filter and the simulated passes. See [`compile_with`].
+pub fn plan_with(text: &str, scene: &Scene, displayed: Option<&Heightmap>) -> Plan {
     if let Ok(actions) = parse_program(text) {
         if !actions.is_empty() {
             let matched = actions.iter().map(Action::describe).collect();
             return Plan {
                 source: Source::Dsl,
-                compiled: compile(&actions, scene),
+                compiled: compile_with(&actions, scene, displayed),
                 matched,
                 understood: true,
                 actions,
@@ -65,7 +73,7 @@ pub fn plan(text: &str, scene: &Scene) -> Plan {
     let interp = interpret(text);
     Plan {
         source: Source::Nl,
-        compiled: compile(&interp.actions, scene),
+        compiled: compile_with(&interp.actions, scene, displayed),
         actions: interp.actions,
         matched: interp.matched,
         understood: interp.understood,
@@ -125,7 +133,7 @@ natural:  or just describe it — \"mountains and a lake\", \"a moonscape at dus
 mod tests {
     use super::*;
     use crate::dsl::*;
-    use burysu_core::{Command, Document, ObjectKind, Transform};
+    use burysu_core::{Command, Document, Heightmap, ObjectKind, Transform};
 
     fn scene_with_default_terrain() -> Scene {
         // The app always boots with a terrain; mirror that for compile tests.
@@ -451,5 +459,79 @@ mod tests {
             r#"{"op":"terrain","style":"moonscape","scale":"large","seed":3}"#
         );
         assert_eq!(serde_json::from_str::<Action>(&json).unwrap(), a);
+    }
+
+    /// The level a compiled plan actually places its water at.
+    fn water_level(c: &Compiled) -> f32 {
+        c.commands
+            .iter()
+            .find_map(|cmd| match cmd {
+                Command::AddObject {
+                    kind: ObjectKind::WaterPlane { level },
+                    ..
+                } => Some(*level),
+                _ => None,
+            })
+            .expect("plan placed no water")
+    }
+
+    /// Stand-in for a GPU readback: the same landform after erosion has cut
+    /// the valleys down into it. Squaring a [0,1] map moves mass downward
+    /// without reordering anything, which is the shape of what erosion and
+    /// hydraulic transport do to the low end of the histogram.
+    fn as_displayed() -> Heightmap {
+        let mut hm = Heightmap::generate(128, &Default::default());
+        for h in &mut hm.data {
+            *h *= *h;
+        }
+        hm
+    }
+
+    /// "valley_floor" is a percentile of *the terrain*, and the terrain is
+    /// whatever is on screen — the generator's output after the erosion
+    /// filter, the thermal and hydraulic passes, and any brush work. Resolving
+    /// against a freshly generated heightmap instead puts the lake at the
+    /// valley floor of a landscape nobody is looking at, which on eroded
+    /// terrain leaves it visibly hanging above the valleys it was asked to
+    /// fill.
+    #[test]
+    fn a_lake_fills_the_valleys_that_are_actually_there() {
+        let scene = scene_with_default_terrain();
+        let actions = [Action::Water {
+            level: Level::ValleyFloor,
+        }];
+
+        let from_generator = water_level(&compile(&actions, &scene));
+        let from_screen = water_level(&compile_with(&actions, &scene, Some(&as_displayed())));
+
+        assert!(
+            from_screen < from_generator - 0.05,
+            "the lake ignored the eroded terrain: {from_screen:.3} vs {from_generator:.3}"
+        );
+    }
+
+    /// …but only while those heights still describe the scene. "mountains and
+    /// a lake" replaces the terrain and *then* places water, so by the time
+    /// the lake is resolved the readback is of a landform that no longer
+    /// exists, and it has to be withdrawn.
+    #[test]
+    fn rebuilding_the_terrain_withdraws_the_readback() {
+        let scene = scene_with_default_terrain();
+        let actions = [
+            Action::Terrain {
+                style: Style::Mountains,
+                scale: Scale::Medium,
+                seed: Some(7),
+            },
+            Action::Water {
+                level: Level::ValleyFloor,
+            },
+        ];
+
+        assert_eq!(
+            water_level(&compile_with(&actions, &scene, Some(&as_displayed()))),
+            water_level(&compile(&actions, &scene)),
+            "the lake was placed at a percentile of the terrain it just replaced"
+        );
     }
 }

@@ -27,11 +27,37 @@ pub struct Compiled {
     pub notes: Vec<String>,
 }
 
+/// Compile against the scene alone. Scene-relative levels then resolve
+/// against a *freshly generated* heightmap, which is the generator's raw
+/// output — before the erosion filter, before the simulated passes, before any
+/// brush work. Prefer [`compile_with`] wherever the finished heights are on
+/// hand; this exists for callers that have no renderer (tests, the CLI-shaped
+/// paths) and for the moment before the first readback lands.
 pub fn compile(actions: &[Action], scene: &Scene) -> Compiled {
+    compile_with(actions, scene, None)
+}
+
+/// Compile with the terrain **as displayed** — the heights read back off the
+/// GPU, carrying the erosion filter, the thermal and hydraulic passes and
+/// every brush stroke.
+///
+/// This is what "valley_floor" has to mean. A percentile of the generator's
+/// output is a percentile of a landscape nobody is looking at: erosion cuts
+/// gullies tens of percent deep and hydraulic transport fills the basins back
+/// in, so a lake placed at the 30th percentile of the raw fBm sits well above
+/// the valleys it was asked to fill — visibly, on any eroded terrain.
+pub fn compile_with(actions: &[Action], scene: &Scene, displayed: Option<&Heightmap>) -> Compiled {
     let mut doc = Document::new(scene.clone());
+    // Those heights describe the scene we were handed. A plan is free to
+    // reshape the terrain partway through ("mountains and a lake" does exactly
+    // that), and from that point on the readback is of a landscape that no
+    // longer exists — so it is withdrawn, and levels fall back to generating.
+    let as_given = terrain_kind(scene).map(|(_, kind)| kind);
     let mut out = Compiled::default();
     for action in actions {
-        match lower(action, &doc.scene) {
+        let current =
+            displayed.filter(|_| terrain_kind(&doc.scene).map(|(_, kind)| kind) == as_given);
+        match lower(action, &doc.scene, current) {
             Ok(lowered) => {
                 for c in &lowered.commands {
                     let _ = doc.dispatch(c.clone());
@@ -58,7 +84,7 @@ impl Lowered {
     }
 }
 
-fn lower(action: &Action, scene: &Scene) -> Result<Lowered, String> {
+fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Result<Lowered, String> {
     Ok(match action {
         Action::Terrain { style, scale, seed } => {
             let (size, height_scale) = scale_size_height(*scale);
@@ -102,18 +128,25 @@ fn lower(action: &Action, scene: &Scene) -> Result<Lowered, String> {
                     transform: Transform::default(),
                 }],
             };
-            // A style may carry an atmosphere (moonscape → night); a later
-            // explicit Sky action still wins by dispatch order.
+            // A style may carry an atmosphere (moonscape → night) — but only
+            // as a default. A sky the user has customised is theirs: detaching
+            // it as a side effect of a *terrain* line would throw away Sky Lab
+            // work they never asked to change, the same way rebuilding the
+            // terrain kind used to throw away their erosion settings. An
+            // explicit `sky <preset>` still detaches, because that is what
+            // asking for a preset means.
             if let Some(preset) = style_sky(*style) {
-                commands.push(Command::SetSky {
-                    sky: sky_with_preset(scene, preset),
-                });
+                if scene.sky.is_linked() {
+                    commands.push(Command::SetSky {
+                        sky: sky_with_preset(scene, preset),
+                    });
+                }
             }
             Lowered::cmds(commands)
         }
 
         Action::Water { level } => {
-            let l = resolve_level(scene, *level);
+            let l = resolve_level(scene, displayed, *level);
             Lowered::cmds(vec![Command::AddObject {
                 name: "water".into(),
                 kind: ObjectKind::WaterPlane { level: l },
@@ -308,28 +341,41 @@ fn sky_with_preset(scene: &Scene, preset: &str) -> Sky {
 /// Resolve a water level against the first terrain's heights (the semantic
 /// judgment that keeps the DSL relative). Percentile of the normalized
 /// heightmap; falls back to a fixed level when there's nothing to sample.
-fn resolve_level(scene: &Scene, level: Level) -> f32 {
+fn resolve_level(scene: &Scene, displayed: Option<&Heightmap>, level: Level) -> f32 {
     let pct = match level {
         Level::Absolute(f) => return f.clamp(0.0, 1.0),
         Level::ValleyFloor => 0.30,
         Level::Shallow => 0.15,
         Level::Deep => 0.45,
     };
-    let heights = scene.objects.iter().find_map(|o| match &o.kind {
-        ObjectKind::Terrain {
-            source: TerrainSource::Procedural(params),
-            size,
-            ..
-        } => Some(Heightmap::generate(*size, params)),
-        _ => None,
+    // The displayed heights if we have them; otherwise re-derive what we can.
+    // An imported PNG has no generator to re-derive from, so without a
+    // readback there is nothing to take a percentile of and the level falls
+    // back to a constant — which is exactly the case `compile_with` fixes.
+    let generated = displayed.is_none().then(|| {
+        scene.objects.iter().find_map(|o| match &o.kind {
+            ObjectKind::Terrain {
+                source: TerrainSource::Procedural(params),
+                size,
+                ..
+            } if !o.hidden => Some(Heightmap::generate(*size, params)),
+            _ => None,
+        })
     });
-    match heights {
-        Some(hm) => {
-            let mut v = hm.data;
-            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            let i = ((pct * v.len() as f32) as usize).min(v.len() - 1);
-            v[i]
-        }
-        None => 0.30,
+    let Some(heights) = displayed.or(generated.as_ref().and_then(Option::as_ref)) else {
+        return 0.30;
+    };
+    percentile(&heights.data, pct)
+}
+
+/// The value below which `pct` of the map lies. Partial sort would be faster;
+/// at 512² this is a few milliseconds on one line of input, which is not where
+/// the time goes.
+fn percentile(data: &[f32], pct: f32) -> f32 {
+    if data.is_empty() {
+        return 0.30;
     }
+    let mut v = data.to_vec();
+    v.sort_by(|a, b| a.total_cmp(b));
+    v[((pct * v.len() as f32) as usize).min(v.len() - 1)]
 }

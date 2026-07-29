@@ -1,7 +1,10 @@
 <script>
   // Terrain Lab (UX §5.1): generator stack + filters. The main viewport is
   // the live preview; sliders dispatch debounced set_kind commands.
-  import { snapshot, editTerrain, exportHeightmap, importHeightmapFile } from '../engine.js';
+  import {
+    snapshot, editTerrain, exportHeightmap, importHeightmapFile,
+    beginGesture, endGesture, captureCoalesce,
+  } from '../engine.js';
   import { burysu_erosion_defaults, burysu_max_erosion_passes } from '../../pkg/burysu.js';
 
   // The engine owns both, so the shell can't drift from what it enforces.
@@ -29,21 +32,26 @@
   );
   let imported = $derived(terrain && !terrain.source?.Procedural);
 
+  // Every edit below debounces, so `captureCoalesce` is asked here — while
+  // the pointer is still down — rather than inside the timeout, which fires
+  // after the drag has ended and would open a fresh undo step for it.
   let timer;
   function edit(mutate) {
     clearTimeout(timer);
+    const coalesce = captureCoalesce();
     timer = setTimeout(() => {
       editTerrain($snapshot, (k) => {
         const params = k.source?.Procedural ?? { ...p };
         mutate(params, k);
         k.source = { Procedural: params };
-      });
+      }, coalesce);
     }, 150);
   }
   function editMeta(mutate) {
     // size / height_scale changes that must keep an imported source intact.
     clearTimeout(timer);
-    timer = setTimeout(() => editTerrain($snapshot, mutate), 150);
+    const coalesce = captureCoalesce();
+    timer = setTimeout(() => editTerrain($snapshot, mutate, coalesce), 150);
   }
 
   function dice() {
@@ -56,13 +64,14 @@
   let erosion = $derived(terrain?.erosion ?? null);
   function editErosion(mutate) {
     clearTimeout(timer);
+    const coalesce = captureCoalesce();
     timer = setTimeout(
       () =>
         editTerrain($snapshot, (k) => {
           const e = { ...(k.erosion ?? EROSION_DEFAULTS) };
           mutate(e);
           k.erosion = e;
-        }),
+        }, coalesce),
       150
     );
   }

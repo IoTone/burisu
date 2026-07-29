@@ -63,7 +63,7 @@ fn fbm(x: f32, y: f32) -> f32 {
   return sum;
 }
 
-@compute @workgroup_size(16, 16)
+@compute @workgroup_size(8, 8)
 fn noise_main(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.x >= P.size || gid.y >= P.size) { return; }
   let inv = 1.0 / f32(P.size);
@@ -72,11 +72,11 @@ fn noise_main(@builtin(global_invocation_id) gid: vec3u) {
 
 // ---- min/max reduction (feeds the normalization uniform) ----
 
-const WGS: u32 = 256u;
+const WGS: u32 = 128u;
 const NUM_GROUPS: u32 = 64u;
 var<workgroup> sh: array<vec2f, WGS>;
 
-@compute @workgroup_size(256)
+@compute @workgroup_size(128)
 fn reduce_pass1(@builtin(local_invocation_index) li: u32,
                 @builtin(workgroup_id) wg: vec3u) {
   let count = P.size * P.size;
@@ -147,10 +147,10 @@ fn erode_xfer(h_from: f32, h_to: f32) -> f32 {
   if (EP.mode == 0u) {
     return max(d - EP.talus, 0.0) * EP.rate * 0.25;
   }
-  return pow(max(d, 0.0), 1.5) * EP.rate * 0.25;
+  return pow(max(d, 1e-8), 1.5) * EP.rate * 0.25;
 }
 
-@compute @workgroup_size(16, 16)
+@compute @workgroup_size(8, 8)
 fn erode_main(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.x >= EP.size || gid.y >= EP.size) { return; }
   let x = i32(gid.x);
@@ -179,7 +179,7 @@ struct BrushParams {
 
 @group(0) @binding(6) var<storage, read> BP: BrushParams;
 
-@compute @workgroup_size(16, 16)
+@compute @workgroup_size(8, 8)
 fn brush_main(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.x >= BP.size || gid.y >= BP.size) { return; }
   let inv = 1.0 / f32(BP.size - 1u);

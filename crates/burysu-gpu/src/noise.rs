@@ -432,13 +432,13 @@ impl NoiseGen {
                 mode,
                 _a: 0,
                 _b: 0,
-                talus: burysu_core::terrain::EROSION_TALUS,
+                talus: burysu_core::terrain::talus_for(self.size),
                 rate,
                 _c: 0.0,
                 _d: 0.0,
             }),
         );
-        let groups = self.size.div_ceil(16);
+        let groups = self.size.div_ceil(8);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("erode"),
         });
@@ -588,7 +588,7 @@ impl NoiseGen {
                 amount,
             }),
         );
-        let groups = self.size.div_ceil(16);
+        let groups = self.size.div_ceil(8);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("brush"),
         });
@@ -750,7 +750,7 @@ impl NoiseGen {
             });
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_pipeline(&self.noise_pipeline);
-            let groups = self.size.div_ceil(16);
+            let groups = self.size.div_ceil(8);
             pass.dispatch_workgroups(groups, groups, 1);
             pass.set_pipeline(&self.reduce1);
             pass.dispatch_workgroups(NUM_GROUPS as u32, 1, 1);

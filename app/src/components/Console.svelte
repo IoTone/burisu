@@ -38,7 +38,13 @@
   function submit() {
     const line = input.trim();
     if (!line) return;
-    if (line === 'clear' || line === 'cls') {
+    // Terminal words mean terminal things here. `reset` in particular used to
+    // fall through to the parser, which aliased it to a scene wipe — the
+    // safe-sounding word was the destructive one, and the button labelled
+    // reset did the harmless thing. All three clear the scrollback here;
+    // the scene-clearing verb reaches the engine from the Muse bar and the
+    // `?repl=` bridge, where nobody types it out of terminal reflex.
+    if (line === 'clear' || line === 'cls' || line === 'reset') {
       entries = [];
       input = '';
       return;

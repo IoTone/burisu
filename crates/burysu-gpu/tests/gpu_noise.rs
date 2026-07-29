@@ -10,7 +10,16 @@ const SIZE: u32 = 256;
 /// multiply-adds; allow a small absolute tolerance on [0, ~2] values.
 const TOLERANCE: f32 = 2e-4;
 
-fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+/// The lock comes back with the device: it has to outlive it, or two
+/// tests build devices concurrently and the driver falls over.
+type Gpu = (
+    std::sync::MutexGuard<'static, ()>,
+    wgpu::Device,
+    wgpu::Queue,
+);
+
+fn gpu_device() -> Option<Gpu> {
+    let gpu = burysu_gpu::gpu_test_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -22,18 +31,21 @@ fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         &wgpu::DeviceDescriptor {
             label: Some("gpu_noise test"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults(),
+            // The app's limits, so a kernel that would fail to create
+            // its pipeline on the Pi fails here too.
+            required_limits: burysu_gpu::compat_limits(),
             memory_hints: wgpu::MemoryHints::default(),
         },
         None,
     ))
     .ok()
+    .map(|(device, queue)| (gpu, device, queue))
 }
 
 #[test]
 fn gpu_matches_cpu_reference() {
-    let Some((device, queue)) = gpu_device() else {
-        eprintln!("gpu_noise: no GPU adapter available, skipping");
+    let Some((_gpu, device, queue)) = gpu_device() else {
+        burysu_gpu::no_adapter("gpu_noise");
         return;
     };
     let mut gen = NoiseGen::new(&device, SIZE);
@@ -79,8 +91,8 @@ fn gpu_matches_cpu_reference() {
 
 #[test]
 fn gpu_erosion_matches_cpu_reference() {
-    let Some((device, queue)) = gpu_device() else {
-        eprintln!("gpu_noise: no GPU adapter available, skipping");
+    let Some((_gpu, device, queue)) = gpu_device() else {
+        burysu_gpu::no_adapter("gpu_noise");
         return;
     };
     let gen = NoiseGen::new(&device, 128);
@@ -108,8 +120,8 @@ fn gpu_erosion_matches_cpu_reference() {
 
 #[test]
 fn gpu_brush_raises_center() {
-    let Some((device, queue)) = gpu_device() else {
-        eprintln!("gpu_noise: no GPU adapter available, skipping");
+    let Some((_gpu, device, queue)) = gpu_device() else {
+        burysu_gpu::no_adapter("gpu_noise");
         return;
     };
     let gen = NoiseGen::new(&device, 128);
@@ -137,8 +149,8 @@ fn gpu_brush_raises_center() {
 
 #[test]
 fn gpu_minmax_reduction_matches_cpu() {
-    let Some((device, queue)) = gpu_device() else {
-        eprintln!("gpu_noise: no GPU adapter available, skipping");
+    let Some((_gpu, device, queue)) = gpu_device() else {
+        burysu_gpu::no_adapter("gpu_noise");
         return;
     };
     let gen = NoiseGen::new(&device, SIZE);
