@@ -65,7 +65,9 @@ struct VegParams {
     bare_flats: f32,
     // Multiplier on every species' own steepness limit. 1 = as designed.
     steep_limit: f32,
-    _pad4: f32,
+    // Shore width, as a multiple of BEACH_ABOVE. Plants stay off the strand,
+    // so a wider beach is a wider bare band — see `Sea` in the Rust reference.
+    shore: f32,
     // How much of each species this palette grows: grass, shrub, tree.
     mix: vec4<f32>,
     // The material's own layer windows: [alt0, alt1, slope0, slope1] each.
@@ -159,11 +161,11 @@ const BEACH_ABOVE: f32 = 0.030;
 // How much of this texel is *not* strand. Nothing takes root on a beach: it is
 // salt, it is sand, and it is rearranged by every tide.
 fn off_the_beach(alt: f32, slope: f32) -> f32 {
-    if (V.water_level < 0.0) {
+    if (V.water_level < 0.0 || V.shore <= 0.0) {
         return 1.0;   // a dry scene has no shore to keep off
     }
     let gentle = 1.0 - smoothstep(0.14, 0.34, slope);
-    let shelf = BEACH_ABOVE * (0.35 + 1.35 * gentle);
+    let shelf = BEACH_ABOVE * V.shore * (0.35 + 1.35 * gentle);
     let above = alt - V.water_level;
     let sand = (1.0 - smoothstep(0.0, max(shelf, 1e-5), above)) * gentle;
     return 1.0 - clamp(sand, 0.0, 1.0);

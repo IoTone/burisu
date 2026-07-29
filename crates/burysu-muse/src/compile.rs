@@ -215,19 +215,29 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
         // "a lake" on a scene that already has one means *that* lake, not a
         // second sheet of water floating through the first. Three `water`
         // lines used to leave three stacked planes.
-        Action::Water { level } => {
+        Action::Water { level, shore } => {
             let l = resolve_level(scene, displayed, *level);
+            // An unstated shore comes along unchanged. `set_kind` replaces the
+            // whole kind, so lowering `water level=0.4` as a bare level would
+            // reset a beach the user had widened — a line that says nothing
+            // about the shore must not move it.
             match scene.objects.iter().find_map(|o| match o.kind {
-                ObjectKind::WaterPlane { .. } => Some(o.id),
+                ObjectKind::WaterPlane { shore, .. } => Some((o.id, shore)),
                 _ => None,
             }) {
-                Some(id) => Lowered::cmds(vec![Command::SetKind {
+                Some((id, was)) => Lowered::cmds(vec![Command::SetKind {
                     id,
-                    kind: ObjectKind::WaterPlane { level: l },
+                    kind: ObjectKind::WaterPlane {
+                        level: l,
+                        shore: shore.unwrap_or(was),
+                    },
                 }]),
                 None => Lowered::cmds(vec![Command::AddObject {
                     name: "water".into(),
-                    kind: ObjectKind::WaterPlane { level: l },
+                    kind: ObjectKind::WaterPlane {
+                        level: l,
+                        shore: shore.unwrap_or(1.0),
+                    },
                     transform: Transform::default(),
                 }]),
             }
@@ -572,20 +582,30 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
         // Move the water that is there. `Action::Water` adds one; conflating
         // the two is how a sequence of level changes ends up as a stack of
         // planes, one per line.
-        Action::SetWater { level } => {
+        Action::SetWater { level, shore } => {
             let l = resolve_level(scene, displayed, *level);
+            // An unstated shore comes along unchanged. `set_kind` replaces the
+            // whole kind, so lowering `water level=0.4` as a bare level would
+            // reset a beach the user had widened — a line that says nothing
+            // about the shore must not move it.
             match scene.objects.iter().find_map(|o| match o.kind {
-                ObjectKind::WaterPlane { .. } => Some(o.id),
+                ObjectKind::WaterPlane { shore, .. } => Some((o.id, shore)),
                 _ => None,
             }) {
-                Some(id) => Lowered::cmds(vec![Command::SetKind {
+                Some((id, was)) => Lowered::cmds(vec![Command::SetKind {
                     id,
-                    kind: ObjectKind::WaterPlane { level: l },
+                    kind: ObjectKind::WaterPlane {
+                        level: l,
+                        shore: shore.unwrap_or(was),
+                    },
                 }]),
                 // Nothing to move: do the obvious thing rather than complain.
                 None => Lowered::cmds(vec![Command::AddObject {
                     name: "water".into(),
-                    kind: ObjectKind::WaterPlane { level: l },
+                    kind: ObjectKind::WaterPlane {
+                        level: l,
+                        shore: shore.unwrap_or(1.0),
+                    },
                     transform: Transform::default(),
                 }]),
             }

@@ -76,15 +76,17 @@ pub fn print_action_with(a: &Action, p: Precision) -> String {
             }
             w.opt_num("height", *height);
         }
-        Action::Water { level } => {
+        Action::Water { level, shore } => {
             w.word("water");
             w.level(*level);
+            w.opt_num("shore", *shore);
         }
-        Action::SetWater { level } => {
+        Action::SetWater { level, shore } => {
             // `level` is the verb that moves the water already there; `water`
             // adds a sheet. Same argument, two different acts.
             w.word("level");
             w.level(*level);
+            w.opt_num("shore", *shore);
         }
         Action::Object { shape, count } => {
             w.word(shape.word());
@@ -466,8 +468,11 @@ mod tests {
         "water shallow",
         "water deep",
         "water level=0.375",
+        "water shore=1.750",
+        "water deep shore=0.000",
         "level deep",
         "level level=0.125",
+        "level shallow shore=2.400",
         "sphere",
         "cube count=12",
         "torus x3",

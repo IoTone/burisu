@@ -254,7 +254,9 @@ struct ErodeParams {
   // Where the water sits, in normalized height units, or −1 for no water.
   // Only the beach pass reads it.
   water: f32,
-  _d: f32,
+  // Shore width, as a multiple of the built-in beach band. Only the beach pass
+  // reads it too.
+  shore: f32,
 };
 
 @group(0) @binding(3) var<storage, read> EP: ErodeParams;
@@ -311,16 +313,19 @@ const BEACH_FLAT: f32 = 0.040;
 // replaces.
 const BEACH_LIP: f32 = 0.0050;
 
-fn terrace(h: f32, water: f32) -> f32 {
+fn terrace(h: f32, water: f32, shore: f32) -> f32 {
+  let flat = BEACH_FLAT * shore;
   let above = h - water;
-  if (above <= 0.0 || above >= BEACH_FLAT * 2.0) {
+  if (above <= 0.0 || above >= flat * 2.0 || flat <= 0.0) {
     return h;
   }
   // The apron: measured from the waterline, so it meets the water at exactly
-  // the water's own height and there is no step where the two join.
-  let apron = water + BEACH_LIP * clamp(above / BEACH_FLAT, 0.0, 1.0);
+  // the water's own height and there is no step where the two join. The lip
+  // scales with the width so a wide strand stays as gently graded as a narrow
+  // one rather than becoming a table.
+  let apron = water + BEACH_LIP * shore * clamp(above / flat, 0.0, 1.0);
   // …and hand back to the real terrain across the inland half.
-  return mix(apron, h, sstep(BEACH_FLAT, BEACH_FLAT * 2.0, above));
+  return mix(apron, h, sstep(flat, flat * 2.0, above));
 }
 
 @compute @workgroup_size(8, 8)
@@ -335,7 +340,7 @@ fn beach_main(@builtin(global_invocation_id) gid: vec3u) {
   // consumer downstream (the drawn surface, the water's idea of the bed, the
   // scatter, the picker) sees one shoreline rather than four.
   let unit = (heights[i] - range.x) / span;
-  heights[i] = range.x + terrace(unit, EP.water) * span;
+  heights[i] = range.x + terrace(unit, EP.water, EP.shore) * span;
 }
 
 // ---- painted masks ----

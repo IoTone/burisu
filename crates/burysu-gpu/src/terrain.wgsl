@@ -390,10 +390,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // exactly where the carving does.
         let treeline = textureLoad(env, vec2<i32>(6, 0), 0).r;
         let snow_blend = textureLoad(env, vec2<i32>(7, 0), 0).gb;
-        // `in.height`, not `land_alt`: the filter banded on the raw normalized
-        // relief, and the tone has to change where the carving did. The
-        // palette's own windows rescale above the waterline; these do not.
-        let bw = zone_weights(in.height, treeline, snow_blend.x, snow_blend.y);
+        // `land_alt`, the same quantity the filter bands on — height above the
+        // waterline, rescaled. This read `in.height` for as long as the filter
+        // did, and kept reading it after the filter moved: on a scene with
+        // water the two then disagree by the whole waterline. Measured on the
+        // island preset — water at 0.40, lines at 0.55/0.74 — the carving
+        // changes at a raw height of 0.73 and the tone changed at 0.55, which
+        // is 0.30 of land altitude away, nearly two full crossfades. The
+        // result is a second contour line halfway down the hill where the
+        // alluvium changes shade and nothing else changes at all.
+        let bw = zone_weights(land_alt, treeline, snow_blend.x, snow_blend.y);
         let sediment = textureLoad(material_tex, vec2<i32>(9, 0), 0).rgb * bw.x
             + textureLoad(material_tex, vec2<i32>(10, 0), 0).rgb * bw.y
             + textureLoad(material_tex, vec2<i32>(11, 0), 0).rgb * bw.z;
@@ -461,6 +467,24 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var strand = 0.0;
     // How much water stands over this fragment, in world units.
     var under = 0.0;
+    // Shore width, as a multiple of the bands below. A multiplier rather than a
+    // width, so the steepness gate still decides how much of it any given piece
+    // of coast gets: a cliff at shore 3 is still bare rock, it is a *gentle*
+    // shore that grows.
+    //
+    // Two derived numbers rather than one gate on the whole block. `under` —
+    // how much water stands over a submerged fragment — has nothing to do with
+    // how wide the beach is, and putting it behind the shore's own branch is a
+    // trap for whoever next touches the depth model. Not covered by a test:
+    // the ground where `under` is visible is the shallow ground the sand also
+    // covers, and where the sand is gone the water is already opaque, so every
+    // frame measurement came out the same either way.
+    let shore = textureLoad(env, vec2<i32>(7, 0), 0).a;
+    // Width, floored away from zero — `smoothstep` with equal edges divides by
+    // zero — and an amount that reaches it, so shore 0 is sand nowhere rather
+    // than a one-texel stripe on the waterline itself.
+    let shore_w = max(shore, 0.01);
+    let shore_a = smoothstep(0.0, 0.01, shore);
     if (water_level >= 0.0) {
         let above = in.height - water_level;
         // Normalized height → world distance. The height scale rides in the
@@ -477,7 +501,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // shore in one place and leaves a narrow reflective one, or bare rock.
         // The slope here is already measured over five points a few vertices
         // apart, so it is a shelf-scale number rather than a surface one.
-        let shelf = 0.35 + 1.35 * gentle;
+        let shelf = shore_w * (0.35 + 1.35 * gentle);
         // Sand reaches a little way up the shore and a long way down it: the
         // bed under shallow water is the same sorted material, and painting
         // grass down there is visible straight through the surface.
@@ -486,16 +510,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             1.0 - smoothstep(0.0, BEACH_BELOW * shelf, -above),
             above < 0.0,
         );
-        let beach = clamp(band * gentle, 0.0, 1.0);
+        let beach = clamp(band * gentle, 0.0, 1.0) * shore_a;
         let sand = textureLoad(material_tex, vec2<i32>(8, 0), 0).rgb;
         albedo = mix(albedo, sand, beach);
 
         // Wet ground is darker, because water fills the pores and light that
         // would have scattered straight back out is absorbed instead. It is
         // also smoother, hence the sheen added below.
-        wet = clamp((1.0 - smoothstep(-WET_BELOW, WET_ABOVE, above)) * gentle, 0.0, 1.0);
+        // The strand widens with the beach it sits on: a wide dissipative
+        // shore has a wide swash zone, and a hairline of wet sand across a
+        // hundred metres of dry beach reads as a seam rather than as a tide.
+        wet = clamp((1.0 - smoothstep(-WET_BELOW * shore_w, WET_ABOVE * shore_w, above)) * gentle, 0.0, 1.0)
+            * shore_a;
         albedo = albedo * mix(1.0, 0.55, wet);
-        strand = wet * smoothstep(-WET_BELOW, 0.0, above);
+        strand = wet * smoothstep(-WET_BELOW * shore_w, 0.0, above);
     }
 
     // Ambient comes from the *sky*, not from a fraction of the sun.

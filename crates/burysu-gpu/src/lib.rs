@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use burysu_core::srgb_to_linear;
 use burysu_core::{
-    ErosionFilter, ErosionKind, Heightmap, Masks, NoiseParams, ObjectKind, Scene, Sky, Strata,
+    ErosionFilter, ErosionKind, Heightmap, Masks, NoiseParams, ObjectKind, Scene, Sea, Sky, Strata,
     Stroke, TerrainSource,
 };
 use glam::{EulerRot, Mat4, Quat, Vec3};
@@ -31,8 +31,9 @@ use mesh::{MeshData, MeshKind};
 /// a stroke list per frame is a few thousand floats — bounded by
 /// `paint::MAX_STROKES` — against a key that already carries an embedded PNG.
 ///
-/// The last member is the quantised water level: the beach terrace is part of
-/// the chain, so moving the water re-planes the strand.
+/// The quantised (water level, shore width) pair is in here because the beach
+/// terrace is part of the chain: moving the water re-planes the strand, and so
+/// does widening it.
 type TerrainKey = (
     TerrainSource,
     u32,
@@ -40,7 +41,7 @@ type TerrainKey = (
     Option<ErosionFilter>,
     u32,
     u32,
-    i32,
+    (i32, i32),
     Vec<Stroke>,
 );
 
@@ -197,6 +198,11 @@ pub struct Renderer {
     /// Level of the first visible water plane, in normalized height units, or
     /// −1 when the scene is dry.
     water_level: f32,
+    /// How far the shore reaches, as a multiple of the built-in beach band —
+    /// `ObjectKind::WaterPlane::shore`. Held next to the level rather than
+    /// re-read from the scene, because four passes want it and only one of them
+    /// runs on a scene sync.
+    shore: f32,
     noise: NoiseGen,
     depth_view: wgpu::TextureView,
     aspect: f32,
@@ -1027,6 +1033,7 @@ impl Renderer {
             ridge_texture,
             sediment_bands: [0.55, 0.74, 0.08],
             water_level: -1.0,
+            shore: 1.0,
             noise,
             depth_view,
             aspect: width as f32 / height as f32,
@@ -1080,7 +1087,7 @@ impl Renderer {
         // Read before the terrain, because the material needs it: the shore is
         // painted by the *ground*, so the terrain shader has to know where the
         // waterline is even though it cannot see the water object.
-        self.water_level = scene
+        let sea = scene
             .objects
             .iter()
             .filter(|o| !o.hidden)
@@ -1088,12 +1095,16 @@ impl Renderer {
                 // The plane's own transform counts. Dragging the water up with
                 // the gizmo moved the surface and left the beach, the wet
                 // strand and the vegetation cutoff at the old contour.
-                ObjectKind::WaterPlane { level } => {
-                    Some(level + o.transform.translation[1] / HEIGHT_SCALE.max(1e-3))
-                }
+                ObjectKind::WaterPlane { level, shore } => Some(Sea {
+                    level: level + o.transform.translation[1] / HEIGHT_SCALE.max(1e-3),
+                    shore,
+                }),
                 _ => None,
             })
-            .unwrap_or(-1.0);
+            .unwrap_or(Sea::DRY)
+            .sanitized();
+        self.water_level = sea.level;
+        self.shore = sea.shore;
         let terrain = scene
             .objects
             .iter()
@@ -1133,7 +1144,10 @@ impl Renderer {
             // the chain: moving the water re-planes the strand, which is the
             // whole point of a beach that belongs to the land. Quantised, so a
             // slider drag is a handful of rebuilds rather than one per frame.
-            let water_key = (self.water_level * 4096.0) as i32;
+            let water_key = (
+                (self.water_level * 4096.0) as i32,
+                (self.shore * 4096.0) as i32,
+            );
             let cache_key = (
                 source.clone(),
                 *size,
@@ -1240,6 +1254,7 @@ impl Renderer {
                             water_level: water,
                             bare_flats: v.bare_flats,
                             steep_limit: v.steep_limit,
+                            shore: self.shore,
                             mix: veg::mix_for(material),
                             windows: veg::windows_for(material),
                         },
@@ -1515,14 +1530,8 @@ impl Renderer {
     /// is re-applied from the document's parameters after every regenerate,
     /// so undo is just the ordinary `SetKind` that changed them.
     pub fn apply_erosion_filter(&mut self, filter: &ErosionFilter, strata: &Strata, seed: u32) {
-        self.noise.erosion_filter(
-            &self.device,
-            &self.queue,
-            filter,
-            strata,
-            self.water_level,
-            seed,
-        );
+        self.noise
+            .erosion_filter(&self.device, &self.queue, filter, strata, self.sea(), seed);
         self.sync_to_texture();
     }
 
@@ -1535,10 +1544,18 @@ impl Renderer {
     }
 
     /// Plane the strand flat against the current water level. See
+    /// Where the water stands and how far its shore reaches, as the terrain
+    /// passes want it.
+    fn sea(&self) -> Sea {
+        Sea {
+            level: self.water_level,
+            shore: self.shore,
+        }
+    }
+
     /// `noise.wgsl`'s `beach_main`; a no-op when the scene has no water.
     pub fn beach(&mut self) {
-        self.noise
-            .beach(&self.device, &self.queue, self.water_level);
+        self.noise.beach(&self.device, &self.queue, self.sea());
         self.sync_to_texture();
     }
 
@@ -1800,7 +1817,7 @@ impl Renderer {
     /// | 4     | sun color rgb                             | on sky change |
     /// | 5     | time + cloud coverage / scale / softness  | **every frame** |
     /// | 6     | erosion treeline + water/terrain/scale    | on scene sync |
-    /// | 7     | 1 if the shaders must gamma-encode        | on scene sync |
+    /// | 7     | gamma-encode flag + snowline/blend/shore  | on scene sync |
     ///
     /// Texel 5 is rewritten by `write_frame_uniforms` on every frame, so
     /// anything else parked there is overwritten within a frame of being set.
@@ -1873,6 +1890,10 @@ impl Renderer {
             // g, b: the erosion filter's snowline and band blend width, which
             // ride along with the treeline in texel 6 for want of anywhere
             // cheaper to put them.
+            // a: the shore width multiplier. The sand is painted by the
+            // material, so the fragment stage has to be told how far it runs;
+            // the terrace under it, the gullies kept out of it and the plants
+            // kept off it are three other passes reading the same number.
             [
                 if shader_must_encode(self.color_format) {
                     1.0
@@ -1881,7 +1902,7 @@ impl Renderer {
                 },
                 self.sediment_bands[1],
                 self.sediment_bands[2],
-                0.0,
+                self.shore,
             ],
         ];
         self.queue.write_texture(

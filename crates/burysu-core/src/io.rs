@@ -208,7 +208,7 @@ mod tests {
                 hydraulic_passes: 0,
                 paint: Vec::new(),
             },
-            1 => ObjectKind::WaterPlane { level: rng.f32() },
+            1 => ObjectKind::water(rng.f32()),
             2 => ObjectKind::GroundPlane,
             3 => ObjectKind::Sphere,
             4 => ObjectKind::Cube,

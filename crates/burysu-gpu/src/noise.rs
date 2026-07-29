@@ -6,7 +6,7 @@
 use burysu_core::paint::{
     Masks, CHANNELS, CHANNEL_LEN, GROUND_DEPTH, PAINT_RES, SMOOTH_PASSES, SMOOTH_RATE,
 };
-use burysu_core::{ErosionFilter, ErosionKind, NoiseKind, NoiseParams, Strata};
+use burysu_core::{ErosionFilter, ErosionKind, NoiseKind, NoiseParams, Sea, Strata};
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -89,6 +89,14 @@ struct FilterUniforms {
     /// the parity suite reports that as a large height difference rather than
     /// as a layout error.
     water_level: f32,
+    /// Shore width, as a multiple of the built-in beach band — see
+    /// `ObjectKind::WaterPlane::shore`. It brought three pad words with it: the
+    /// scalar count above `zones` has to stay a multiple of four (below), and
+    /// there was no free slot left to take.
+    shore: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
     zones: [ZoneUniforms; 3],
 }
 
@@ -104,15 +112,15 @@ const FILTER_HEADER_BYTES: u64 = std::mem::size_of::<FilterUniforms>() as u64;
 //
 // Both halves are pinned, because they fail differently. Changing the scalar
 // *count* changes the size, and wgpu's minimum-binding-size validation
-// happens to reject that. *Reordering* keeps the size at 160 and sails
+// happens to reject that. *Reordering* keeps the size the same and sails
 // through validation, so only the offset check sees it.
 const _: () = assert!(
-    std::mem::offset_of!(FilterUniforms, zones) == 64,
+    std::mem::offset_of!(FilterUniforms, zones) == 80,
     "FilterUniforms::zones is no longer on a 16-byte boundary — the WGSL will \
      read the per-region settings from the wrong place"
 );
 const _: () = assert!(
-    std::mem::size_of::<FilterUniforms>() == 160,
+    std::mem::size_of::<FilterUniforms>() == 176,
     "FilterUniforms changed size — erosion.wgsl's FilterParams must match"
 );
 /// Both painted channels, read by the kernels in noise.wgsl.
@@ -182,7 +190,11 @@ struct Ep {
     rate: f32,
     /// Normalized water level for the beach pass; negative means no water.
     water: f32,
-    _d: f32,
+    /// Shore width, as a multiple of the built-in beach band. The terrace is
+    /// the *geometry* half of the shore — widen the sand without widening the
+    /// apron it lies on and the material paints a stripe across a hillside,
+    /// which is the exact failure `terrace` was written to remove.
+    shore: f32,
 }
 
 impl NoiseGen {
@@ -660,7 +672,7 @@ impl NoiseGen {
                 talus: burysu_core::terrain::talus_for(self.size),
                 rate,
                 water: -1.0,
-                _d: 0.0,
+                shore: 1.0,
             }),
         );
         let groups = self.size.div_ceil(8);
@@ -711,7 +723,8 @@ impl NoiseGen {
     /// In place on the heights buffer, so the shoreline the terrain draws, the
     /// shoreline the water shades against, the one the scatter avoids and the
     /// one the picker reports are all the same shoreline.
-    pub fn beach(&self, device: &wgpu::Device, queue: &wgpu::Queue, water: f32) {
+    pub fn beach(&self, device: &wgpu::Device, queue: &wgpu::Queue, sea: Sea) {
+        let sea = sea.sanitized();
         queue.write_buffer(
             &self.ep_buf,
             0,
@@ -722,8 +735,8 @@ impl NoiseGen {
                 _b: 0,
                 talus: 0.0,
                 rate: 0.0,
-                water,
-                _d: 0.0,
+                water: sea.level,
+                shore: sea.shore,
             }),
         );
         let groups = self.size.div_ceil(8);
@@ -755,13 +768,15 @@ impl NoiseGen {
         queue: &wgpu::Queue,
         params: &ErosionFilter,
         strata: &Strata,
-        // Normalized water height, or −1 when the scene is dry. The regions
+        // Where the water stands and how far its shore reaches. The regions
         // band on altitude *above the waterline*, as the material and the
-        // plant scatter already do.
-        water: f32,
+        // plant scatter already do, and the strand is ground the filter
+        // refuses to cut.
+        sea: Sea,
         seed: u32,
     ) {
         let p = params.sanitized();
+        let sea = sea.sanitized();
         let st = strata.sanitized();
         // The pass carries two operators now — the bedding and the gullies —
         // and either one alone is reason to run it.
@@ -796,7 +811,11 @@ impl NoiseGen {
                 strata_amount: st.amount,
                 strata_steps: st.steps,
                 strata_tilt: st.tilt,
-                water_level: water,
+                water_level: sea.level,
+                shore: sea.shore,
+                _pad0: 0.0,
+                _pad1: 0.0,
+                _pad2: 0.0,
                 zones: std::array::from_fn(|b| (&p.zones[b]).into()),
             }),
         );

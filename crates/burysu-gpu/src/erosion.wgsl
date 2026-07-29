@@ -68,7 +68,12 @@ struct FilterParams {
   // `zones` still starts on a 16-byte boundary — this took the pad's slot
   // rather than adding one.
   water_level: f32,
-  // Sixteen scalars above, so `zones` starts at a 16-byte boundary. Plain
+  // Shore width, as a multiple of BEACH_ABOVE — see the Rust reference's `Sea`.
+  shore: f32,
+  _pad0: f32,
+  _pad1: f32,
+  _pad2: f32,
+  // Twenty scalars above, so `zones` starts at a 16-byte boundary. Plain
   // scalars only, here and in `Zone`: a `vec2f` or `vec3f` padding member
   // imposes an alignment `#[repr(C)]` does not, and the dispatch refuses the
   // buffer with a size that is four bytes short.
@@ -94,6 +99,8 @@ const RIDGE_INPUT_ONSET: f32 = 2.24;
 const RIDGE_OCTAVE_ONSET: f32 = 1.5;
 // Half-width of the flat guard's rounded corner, as a fraction of the guard.
 const FLAT_GUARD_SOFT: f32 = 0.5;
+// Carving strength below which the ridge map fades out.
+const RIDGE_ONSET: f32 = 0.05;
 // Hand-maintained against terrain.wgsl's own beach band.
 const BEACH_ABOVE: f32 = 0.030;
 
@@ -109,9 +116,9 @@ fn land_altitude(h: f32) -> f32 {
 // reference: nothing erodes a beach, and the ridge map it would otherwise leave
 // there gets painted as alluvium on ground with no gullies in it.
 fn off_the_beach(h: f32, slope: f32) -> f32 {
-  if (F.water_level < 0.0) { return 1.0; }
+  if (F.water_level < 0.0 || F.shore <= 0.0) { return 1.0; }
   let gentle = 1.0 - smoothstep(0.14, 0.34, slope);
-  let shelf = BEACH_ABOVE * (0.35 + 1.35 * gentle);
+  let shelf = BEACH_ABOVE * F.shore * (0.35 + 1.35 * gentle);
   let sand = (1.0 - smoothstep(0.0, max(shelf, 1e-5), h - F.water_level)) * gentle;
   return 1.0 - clamp(sand, 0.0, 1.0);
 }
@@ -262,7 +269,12 @@ fn erosion_at(Z: Zone, uv: vec2f, height: f32, grad: vec2f) -> vec2f {
   }
 
   // Sediment opacity is folded into the ridge map — see the Rust reference.
-  return vec2f(carved, ridge * (1.0 - ridge_mask) * Z.sediment);
+  // `ridge_gate` in the Rust reference, which carries the reasoning: the ridge
+  // map is otherwise independent of strength, so without this it steps from
+  // full to nothing the instant a region's carving reaches zero — and because
+  // the regions crossfade by altitude, that step is a contour line.
+  let gate = smoothstep(0.0, RIDGE_ONSET, Z.strength);
+  return vec2f(carved, ridge * (1.0 - ridge_mask) * Z.sediment * gate);
 }
 
 fn f_at(x: i32, y: i32) -> f32 {

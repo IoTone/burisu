@@ -109,6 +109,26 @@ pub enum ObjectKind {
     WaterPlane {
         /// Water level in normalized [0,1] terrain-height units.
         level: f32,
+        /// How far the shore reaches, as a multiple of the built-in beach
+        /// width. 1 is the width every scene had before this existed; 0 takes
+        /// the sand away entirely and leaves the hillside running into the
+        /// water.
+        ///
+        /// **One number, four passes.** A beach is not a colour: it is a flat
+        /// apron the swash has planed level (`noise.wgsl`'s `terrace`), sand
+        /// painted on it (`terrain.wgsl`), ground the erosion filter refuses to
+        /// cut gullies into (`erosion::off_the_beach`), and ground nothing
+        /// grows on (`veg_place.wgsl`). Widening any one of those alone is
+        /// visibly wrong — sand painted across a slope, or gullies running
+        /// through the strand — so this scales all four together.
+        ///
+        /// It lives on the water rather than on the terrain because it is the
+        /// water that decides there is a shore at all, and because the control
+        /// belongs next to the level in the panel and in the document. What it
+        /// *acts on* is the ground, which is why every consumer is a terrain
+        /// pass.
+        #[serde(default = "one")]
+        shore: f32,
     },
     GroundPlane,
     Sphere,
@@ -128,7 +148,20 @@ pub enum ObjectKind {
 /// Height scale assumed for water levels when no terrain is in the scene.
 pub const DEFAULT_TERRAIN_HEIGHT_SCALE: f32 = 0.55;
 
+/// The widest a shore may be set, as a multiple of the built-in beach width.
+/// Three is where the strand stops reading as a beach and starts reading as a
+/// tidal flat — still a look worth being able to reach, and past it the apron
+/// swallows enough of the hillside that the island loses its shape.
+pub const MAX_SHORE: f32 = 3.0;
+
 impl ObjectKind {
+    /// A water plane with the default shore. Every construction site that has
+    /// no opinion about the beach uses this, so adding another shore-side
+    /// setting later is one signature rather than fifteen literals.
+    pub fn water(level: f32) -> Self {
+        ObjectKind::WaterPlane { level, shore: 1.0 }
+    }
+
     /// Viewport placement defaults: (base scale, extra translation). Shared
     /// by the renderer and the picker so clicks always match pixels.
     /// `terrain_height_scale` anchors water levels to the terrain.
@@ -140,7 +173,7 @@ impl ObjectKind {
             // the horizon, the same object is a lake when the level is below
             // the ridges and a sea when it is above them, which is the one
             // control Bryce gave it too.
-            ObjectKind::WaterPlane { level } => {
+            ObjectKind::WaterPlane { level, .. } => {
                 ([6.0, 1.0, 6.0], [0.0, level * terrain_height_scale, 0.0])
             }
             ObjectKind::GroundPlane => ([4.0, 1.0, 4.0], [0.0; 3]),

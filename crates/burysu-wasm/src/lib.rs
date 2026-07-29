@@ -1546,11 +1546,7 @@ pub async fn run(canvas_id: String) -> Result<(), JsValue> {
                 ("cube", ObjectKind::Cube, [-0.6, 0.75, 0.2]),
                 ("sphere", ObjectKind::Sphere, [0.5, 0.85, -0.3]),
                 ("torus", ObjectKind::Torus, [0.1, 0.95, 0.55]),
-                (
-                    "water",
-                    ObjectKind::WaterPlane { level: 0.3 },
-                    [0.0, 0.0, 0.0],
-                ),
+                ("water", ObjectKind::water(0.3), [0.0, 0.0, 0.0]),
                 (
                     "light",
                     ObjectKind::PointLight {

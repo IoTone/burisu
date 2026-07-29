@@ -465,7 +465,7 @@ mod tests {
     #[test]
     fn water_is_never_selectable() {
         let mut doc = Document::default();
-        add_obj(&mut doc, ObjectKind::WaterPlane { level: 0.5 }, [0.0; 3]);
+        add_obj(&mut doc, ObjectKind::water(0.5), [0.0; 3]);
         assert!(
             pick_scene(&doc.scene, &ray([0.0, 2.0, 0.0], [0.0, -1.0, 0.0]), None).is_none(),
             "a ray straight down onto the sea selected it"
