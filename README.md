@@ -1,5 +1,7 @@
 # burysu
 
+![Example scene](docs/img/erosion-island.jpg)
+
 A remake of the spirit of **KPT Bryce** — the beloved 1990s 3D landscape
 generator — built in Rust, compiled to WASM, rendered with WebGPU, and
 running entirely in the browser. A Raspberry Pi 5 with 4 GB of RAM is a
