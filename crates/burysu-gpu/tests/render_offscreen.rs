@@ -77,6 +77,9 @@ fn scene_mirror_renders_objects() {
             size: 128,
             height_scale: 0.55,
             material: String::new(),
+            erosion: None,
+            thermal_passes: 0,
+            hydraulic_passes: 0,
         },
         0.0,
     );
@@ -107,4 +110,225 @@ fn scene_mirror_renders_objects() {
     renderer.sync_scene(&doc.scene).unwrap();
     let hidden = pollster::block_on(renderer.render_offscreen(&camera, 0.0, false)).unwrap();
     assert_ne!(hidden, with_objects);
+}
+
+/// The sediment overlay and the simulated-erosion amounts are both driven
+/// from the document through channels that are easy to break silently: the
+/// sediment opacity rides in the environment texture, which a per-frame write
+/// also touches (it did overwrite it once — see `write_environment`), and the
+/// passes are re-derived rather than accumulated. Both are invisible to the
+/// CPU-side unit tests, so they are pinned here, in rendered pixels.
+#[test]
+fn sediment_and_erosion_amounts_reach_the_frame() {
+    use burysu_core::{
+        Command, Document, ErosionFilter, NoiseParams, ObjectKind, TerrainSource, Transform,
+    };
+
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let Some(mut renderer) =
+        pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
+    else {
+        eprintln!("render_offscreen: no GPU adapter available, skipping");
+        return;
+    };
+    let camera = OrbitCamera::default();
+
+    let mut doc = Document::default();
+    let terrain = |sediment: f32, thermal: u32, hydraulic: u32| ObjectKind::Terrain {
+        source: TerrainSource::Procedural(NoiseParams::default()),
+        size: 128,
+        height_scale: 0.55,
+        material: String::new(),
+        erosion: Some(ErosionFilter {
+            sediment,
+            ..ErosionFilter::default()
+        }),
+        thermal_passes: thermal,
+        hydraulic_passes: hydraulic,
+    };
+    doc.dispatch(Command::AddObject {
+        name: "terrain".into(),
+        kind: terrain(0.0, 0, 0),
+        transform: Transform::default(),
+    })
+    .unwrap();
+    let id = doc.scene.objects[0].id;
+    let render = |renderer: &mut Renderer, doc: &Document| {
+        renderer.sync_scene(&doc.scene).unwrap();
+        pollster::block_on(renderer.render_offscreen(&camera, 0.0, false)).unwrap()
+    };
+    let plain = render(&mut renderer, &doc);
+
+    // Sediment at full opacity must be visible, not just stored.
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: terrain(1.0, 0, 0),
+    })
+    .unwrap();
+    let sedimented = render(&mut renderer, &doc);
+    assert_ne!(
+        sedimented, plain,
+        "sediment opacity changed no pixels — it is not reaching the material"
+    );
+
+    // Passes are an amount: dialling them up and back down returns the same
+    // terrain, rather than compounding on the eroded result.
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: terrain(0.0, 40, 20),
+    })
+    .unwrap();
+    let eroded = render(&mut renderer, &doc);
+    assert_ne!(eroded, plain, "simulated erosion passes changed no pixels");
+
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: terrain(0.0, 0, 0),
+    })
+    .unwrap();
+    assert_eq!(
+        render(&mut renderer, &doc),
+        plain,
+        "returning the passes to zero did not restore the terrain"
+    );
+}
+
+/// Turning the erosion strength down to zero has to take the sediment with
+/// it. The ridge map lives in its own buffer and the filter kernel returns
+/// early when there is nothing to carve, so the previous run's ridges used to
+/// survive and the material kept painting alluvium down gullies that no
+/// longer existed.
+#[test]
+fn zero_strength_erases_the_sediment_it_drew() {
+    use burysu_core::{
+        Command, Document, ErosionFilter, NoiseParams, ObjectKind, TerrainSource, Transform,
+    };
+
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let Some(mut renderer) =
+        pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
+    else {
+        eprintln!("render_offscreen: no GPU adapter available, skipping");
+        return;
+    };
+    let camera = OrbitCamera::default();
+
+    let terrain = |erosion: Option<ErosionFilter>| ObjectKind::Terrain {
+        source: TerrainSource::Procedural(NoiseParams::default()),
+        size: 128,
+        height_scale: 0.55,
+        material: String::new(),
+        erosion,
+        thermal_passes: 0,
+        hydraulic_passes: 0,
+    };
+    let mut doc = Document::default();
+    doc.dispatch(Command::AddObject {
+        name: "terrain".into(),
+        kind: terrain(None),
+        transform: Transform::default(),
+    })
+    .unwrap();
+    let id = doc.scene.objects[0].id;
+    let render = |renderer: &mut Renderer, doc: &Document| {
+        renderer.sync_scene(&doc.scene).unwrap();
+        pollster::block_on(renderer.render_offscreen(&camera, 0.0, false)).unwrap()
+    };
+    let bare = render(&mut renderer, &doc);
+
+    // Draw plenty of sediment...
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: terrain(Some(ErosionFilter {
+            sediment: 1.0,
+            ..ErosionFilter::default()
+        })),
+    })
+    .unwrap();
+    assert_ne!(render(&mut renderer, &doc), bare);
+
+    // ...then take the strength away. Sediment opacity is still 1: the point
+    // is that there is nothing left for it to paint.
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: terrain(Some(ErosionFilter {
+            strength: 0.0,
+            sediment: 1.0,
+            ..ErosionFilter::default()
+        })),
+    })
+    .unwrap();
+    assert_eq!(
+        render(&mut renderer, &doc),
+        bare,
+        "sediment survived the erosion that placed it"
+    );
+}
+
+/// Water sits at `level x terrain height scale`, and the picker falls back to
+/// the default scale when no terrain is visible. The renderer has to fall back
+/// to the same one, or hiding a terrain draws water at one height and picks it
+/// at another.
+#[test]
+fn hidden_terrain_does_not_move_the_water() {
+    use burysu_core::{Command, Document, NoiseParams, ObjectKind, TerrainSource, Transform};
+
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let Some(mut renderer) =
+        pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
+    else {
+        eprintln!("render_offscreen: no GPU adapter available, skipping");
+        return;
+    };
+    let camera = OrbitCamera::default();
+    let water = |doc: &mut Document| {
+        doc.dispatch(Command::AddObject {
+            name: "water".into(),
+            kind: ObjectKind::WaterPlane { level: 0.4 },
+            transform: Transform::default(),
+        })
+        .unwrap();
+    };
+    let render = |renderer: &mut Renderer, doc: &Document| {
+        renderer.sync_scene(&doc.scene).unwrap();
+        pollster::block_on(renderer.render_offscreen(&camera, 0.0, false)).unwrap()
+    };
+
+    // A scene whose only terrain is hidden, and one with no terrain at all.
+    let mut hidden = Document::default();
+    hidden
+        .dispatch(Command::AddObject {
+            name: "terrain".into(),
+            kind: ObjectKind::Terrain {
+                source: TerrainSource::Procedural(NoiseParams::default()),
+                size: 128,
+                // Deliberately not the default: a stale value would show.
+                height_scale: 1.1,
+                material: String::new(),
+                erosion: None,
+                thermal_passes: 0,
+                hydraulic_passes: 0,
+            },
+            transform: Transform::default(),
+        })
+        .unwrap();
+    let terrain_id = hidden.scene.objects[0].id;
+    water(&mut hidden);
+    // Render once visible, so a stale scale would have something to go stale from.
+    let _ = render(&mut renderer, &hidden);
+    hidden
+        .dispatch(Command::SetHidden {
+            id: terrain_id,
+            hidden: true,
+        })
+        .unwrap();
+    let with_hidden_terrain = render(&mut renderer, &hidden);
+
+    let mut bare = Document::default();
+    water(&mut bare);
+    assert_eq!(
+        with_hidden_terrain,
+        render(&mut renderer, &bare),
+        "a hidden terrain still moved the water"
+    );
 }

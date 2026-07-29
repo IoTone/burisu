@@ -2,7 +2,14 @@
   // Terrain Lab (UX §5.1): generator stack + filters. The main viewport is
   // the live preview; sliders dispatch debounced set_kind commands.
   import { snapshot, editTerrain, exportHeightmap, importHeightmapFile } from '../engine.js';
-  import { burysu_erode } from '../../pkg/burysu.js';
+  import { burysu_erosion_defaults, burysu_max_erosion_passes } from '../../pkg/burysu.js';
+
+  // The engine owns both, so the shell can't drift from what it enforces.
+  const MAX_PASSES = burysu_max_erosion_passes();
+
+  // The engine owns the defaults so the two can't drift (see
+  // burysu_erosion_defaults / ErosionFilter::default).
+  const EROSION_DEFAULTS = JSON.parse(burysu_erosion_defaults());
 
   const STYLES = [
     ['ridged', 'Ridged'],
@@ -42,6 +49,38 @@
   function dice() {
     edit((params) => (params.seed = (Math.random() * 0xffffffff) >>> 0));
   }
+
+  // --- Erosion filter. Non-destructive: it lives in the terrain's document
+  // fields and is re-applied after every regenerate, so every slider is a
+  // normal undoable edit and nothing compounds.
+  let erosion = $derived(terrain?.erosion ?? null);
+  function editErosion(mutate) {
+    clearTimeout(timer);
+    timer = setTimeout(
+      () =>
+        editTerrain($snapshot, (k) => {
+          const e = { ...(k.erosion ?? EROSION_DEFAULTS) };
+          mutate(e);
+          k.erosion = e;
+        }),
+      150
+    );
+  }
+  function toggleErosion() {
+    // Not debounced — a toggle should feel immediate.
+    clearTimeout(timer);
+    editTerrain($snapshot, (k) => {
+      k.erosion = k.erosion ? null : { ...EROSION_DEFAULTS };
+    });
+  }
+  // --- Simulated erosion. Also non-destructive: the passes live in the
+  // document and the renderer re-runs them over a freshly generated base, so
+  // these are amounts you can take back down, not a count of button presses.
+  function editPasses(field, value) {
+    const n = Math.max(0, Math.min(MAX_PASSES, Math.round(+value) || 0));
+    editMeta((k) => (k[field] = n));
+  }
+
   function onImportFile(e) {
     const f = e.target.files?.[0];
     if (f) importHeightmapFile(f);
@@ -97,11 +136,74 @@
   </section>
 
   <section>
-    <h3>Filters</h3>
+    <h3>Erosion filter</h3>
     <div class="chips">
-      <button onclick={() => burysu_erode('thermal')}>thermal erode</button>
-      <button onclick={() => burysu_erode('hydraulic')}>hydraulic erode</button>
+      <button class={erosion ? 'active' : ''} onclick={toggleErosion}>
+        {erosion ? 'on' : 'off'}
+      </button>
+      {#if erosion}
+        <button onclick={() => editErosion((e) => Object.assign(e, EROSION_DEFAULTS))}>reset</button>
+      {/if}
     </div>
+    {#if erosion}
+      <label>strength <b>{erosion.strength.toFixed(2)}</b>
+        <input type="range" min="0" max="1.6" step="0.01" value={erosion.strength}
+          oninput={(e) => editErosion((q) => (q.strength = +e.target.value))} />
+      </label>
+      <label>gully size <b>{erosion.scale.toFixed(3)}</b>
+        <input type="range" min="0.03" max="0.5" step="0.005" value={erosion.scale}
+          oninput={(e) => editErosion((q) => (q.scale = +e.target.value))} />
+      </label>
+      <label>coverage <b>{erosion.slope_onset.toFixed(2)}</b>
+        <input type="range" min="0.05" max="2" step="0.01" value={erosion.slope_onset}
+          oninput={(e) => editErosion((q) => (q.slope_onset = +e.target.value))} />
+      </label>
+      <label>detail spread <b>{erosion.detail.toFixed(2)}</b>
+        <input type="range" min="0.2" max="4" step="0.05" value={erosion.detail}
+          oninput={(e) => editErosion((q) => (q.detail = +e.target.value))} />
+      </label>
+      <label>gully weight <b>{erosion.gully_weight.toFixed(2)}</b>
+        <input type="range" min="0" max="1" step="0.01" value={erosion.gully_weight}
+          oninput={(e) => editErosion((q) => (q.gully_weight = +e.target.value))} />
+      </label>
+      <label>rounding <b>{erosion.rounding.toFixed(2)}</b>
+        <input type="range" min="0" max="0.6" step="0.01" value={erosion.rounding}
+          oninput={(e) => editErosion((q) => (q.rounding = +e.target.value))} />
+      </label>
+      <label>sediment <b>{erosion.sediment.toFixed(2)}</b>
+        <input type="range" min="0" max="1" step="0.01" value={erosion.sediment}
+          oninput={(e) => editErosion((q) => (q.sediment = +e.target.value))} />
+      </label>
+      <p class="muted small">
+        Gullies read best over a smooth base — try 3–4 generator octaves.
+        Gully octaves follow the map size, so 512² carries finer branches than
+        256². Sediment paints the material's own alluvium down the floors.
+      </p>
+      <p class="muted small">
+        Technique: <a
+          href="https://blog.runevision.com/2026/03/fast-and-gorgeous-erosion-filter.html"
+          target="_blank" rel="noreferrer">Fast and Gorgeous Erosion Filter</a>
+        — Rune Skovbo Johansen, after Clay John and Felix Westin.
+      </p>
+    {:else}
+      <p class="muted small">Branching gullies and ridges, laid over the generator. Non-destructive.</p>
+    {/if}
+  </section>
+
+  <section>
+    <h3>Simulated erosion</h3>
+    <label>thermal <b>{terrain.thermal_passes}</b>
+      <input type="range" min="0" max={MAX_PASSES} step="5" value={terrain.thermal_passes}
+        oninput={(e) => editPasses('thermal_passes', e.target.value)} />
+    </label>
+    <label>hydraulic <b>{terrain.hydraulic_passes}</b>
+      <input type="range" min="0" max={MAX_PASSES} step="5" value={terrain.hydraulic_passes}
+        oninput={(e) => editPasses('hydraulic_passes', e.target.value)} />
+    </label>
+    <p class="muted small">
+      Talus relaxation then transport, in passes — an amount, not a tally: both
+      re-run over a fresh base, so dialling back down restores the terrain.
+    </p>
     <p class="muted small">Brush directly in the viewport: shift+click raises, ctrl+click carves.</p>
   </section>
 
@@ -138,4 +240,5 @@
     display: inline-block;
   }
   .filebtn input { display: none; }
+  a { color: var(--accent); }
 </style>

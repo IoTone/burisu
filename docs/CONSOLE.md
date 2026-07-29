@@ -52,8 +52,8 @@ scene every time — which also makes it a free scene-construction test.
 Continuous gestures (dragging the gizmo, sweeping a lab slider) deliberately
 *don't* record every intermediate frame — only the discrete result lands in the
 transcript, so scripts stay clean. Terrain erosion records a faithful
-`erode <kind> <amount>` line rather than the raw heightmap it produced, so it
-replays as intent.
+`erode <kind> <amount>` line, which is also all the document holds — the passes
+are re-derived, never baked — so it replays as intent.
 
 ---
 
@@ -111,8 +111,9 @@ golden) · `night` (midnight, dark, starry) · `overcast` (cloudy, storm, grey).
 the current terrain.
 
 **Erosion** kinds: `thermal` (default) · `hydraulic` (also `water`). Amounts:
-`light` (20 passes) · `medium` (40) · `heavy` (80). Runs on the GPU and
-snapshots back as an undoable edit.
+`light` (20 passes) · `medium` (40) · `heavy` (80). Adds that many passes to
+the terrain's stored amount, so repeated lines still compound the way they read
+— and the Terrain Lab's sliders set the same number directly.
 
 **Shapes**: `sphere` (ball, orb) · `cube` (box, block) · `cylinder` (pillar,
 column) · `cone` · `torus` (donut, ring). Add several with `x3` or `count=3` —

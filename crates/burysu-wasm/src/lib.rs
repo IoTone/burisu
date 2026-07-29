@@ -13,10 +13,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use burysu_core::{
-    io, Command, Document, ErosionKind, Heightmap, NoiseKind, NoiseParams, ObjectId, ObjectKind,
-    Query, Sky, TerrainPick, TerrainSource, Transform,
+    io, Command, Document, ErosionFilter, ErosionKind, Heightmap, NoiseKind, NoiseParams, ObjectId,
+    ObjectKind, Query, Sky, TerrainPick, TerrainSource, Transform,
 };
-use burysu_gpu::{OrbitCamera, Renderer};
+use burysu_gpu::{OrbitCamera, Renderer, MAX_SIM_PASSES};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
@@ -36,13 +36,10 @@ fn init() {
     console_error_panic_hook::set_once();
 }
 
-/// CPU heightfield mirror of the first visible terrain, for picking.
-struct TerrainPickCache {
-    source: TerrainSource,
-    size: u32,
-    height_scale: f32,
-    heights: Heightmap,
-}
+/// Everything that changes the terrain's heights. Picking has to follow all
+/// of it — a ray that misses the eroded surface by half a gully is a bug the
+/// user experiences as "clicking does nothing".
+type PickKey = (TerrainSource, u32, Option<ErosionFilter>, u32, u32);
 
 struct App {
     renderer: Renderer,
@@ -50,7 +47,12 @@ struct App {
     doc: Document,
     wireframe: bool,
     selected: Option<ObjectId>,
-    terrain_pick: Option<TerrainPickCache>,
+    /// CPU heightfield mirror of the first visible terrain, for picking, and
+    /// the key it was read back for. `pick_key` is set the moment a readback
+    /// is issued, so a slider drag queues one request per distinct terrain
+    /// rather than one per event, and a stale reply can be discarded.
+    terrain_pick: Option<Heightmap>,
+    pick_key: Option<PickKey>,
     /// Auto-orbit until the user grabs the camera.
     interacted: bool,
     dragging: bool,
@@ -108,11 +110,13 @@ impl App {
                 self.selected = None;
             }
         }
-        self.refresh_terrain_pick();
         self.renderer.set_selected(self.selected);
         if let Err(e) = self.renderer.sync_scene(&self.doc.scene) {
             web_sys::console::error_1(&format!("sync failed: {e}").into());
         }
+        // After the sync, never before: the pick mirror is read back off the
+        // GPU, so it has to see the heights this change produced.
+        self.refresh_terrain_pick();
         self.notify(None);
     }
 
@@ -143,46 +147,65 @@ impl App {
         }
     }
 
-    /// Keep a CPU copy of the terrain heights for picking; regenerate only
-    /// when the terrain source changes.
+    /// Keep a CPU copy of the terrain heights for picking. It comes off the
+    /// GPU rather than being re-derived on the CPU: the heights the renderer
+    /// holds have been through the erosion filter, the simulated passes, and
+    /// any brush strokes, and re-running all of that in wasm would both cost
+    /// tens of milliseconds per slider tick and have to be kept in step with
+    /// the kernels forever. A readback is free and can't drift.
     fn refresh_terrain_pick(&mut self) {
-        let terrain = self.doc.scene.objects.iter().find_map(|o| match &o.kind {
+        let key = self.doc.scene.objects.iter().find_map(|o| match &o.kind {
             ObjectKind::Terrain {
                 source,
                 size,
-                height_scale,
+                erosion,
+                thermal_passes,
+                hydraulic_passes,
                 ..
-            } if !o.hidden => Some((source.clone(), *size, *height_scale)),
+            } if !o.hidden => Some((
+                source.clone(),
+                *size,
+                *erosion,
+                *thermal_passes,
+                *hydraulic_passes,
+            )),
             _ => None,
         });
-        let Some((source, size, height_scale)) = terrain else {
+        let Some(key) = key else {
             self.terrain_pick = None;
+            self.pick_key = None;
             return;
         };
-        let up_to_date = self.terrain_pick.as_ref().is_some_and(|c| {
-            c.source == source && c.size == size && c.height_scale == height_scale
-        });
-        if up_to_date {
+        if self.pick_key.as_ref() == Some(&key) {
             return;
         }
-        let heights = match &source {
-            TerrainSource::Procedural(params) => Some(Heightmap::generate(size, params)),
-            TerrainSource::ImportedPng { base64 } => {
-                io::base64_decode(base64).and_then(|bytes| Heightmap::from_png(&bytes).ok())
-            }
-        };
-        self.terrain_pick = heights.map(|heights| TerrainPickCache {
-            source,
-            size,
-            height_scale,
-            heights,
+        self.pick_key = Some(key.clone());
+        let fut = self.renderer.export_heightmap();
+        spawn_local(async move {
+            let Ok(heights) = fut.await else { return };
+            APP.with(|slot| {
+                let Some(app) = slot.borrow().clone() else {
+                    return;
+                };
+                let mut app = app.borrow_mut();
+                // Drop replies overtaken by a newer terrain.
+                if app.pick_key.as_ref() == Some(&key) {
+                    app.terrain_pick = Some(heights);
+                }
+            });
         });
     }
 
     fn terrain_pick_ref(&self) -> Option<TerrainPick<'_>> {
-        self.terrain_pick.as_ref().map(|c| TerrainPick {
-            heights: &c.heights,
-            height_scale: c.height_scale,
+        // Height scale is read live rather than cached: it scales the world,
+        // not the heightmap, so dragging it must not cost a readback.
+        let height_scale = self.first_terrain().map(|(_, k)| match k {
+            ObjectKind::Terrain { height_scale, .. } => *height_scale,
+            _ => unreachable!(),
+        })?;
+        self.terrain_pick.as_ref().map(|heights| TerrainPick {
+            heights,
+            height_scale,
         })
     }
 
@@ -277,6 +300,9 @@ fn default_terrain() -> Command {
             size: burysu_gpu::DEFAULT_HM_SIZE,
             height_scale: 0.55,
             material: String::new(),
+            erosion: None,
+            thermal_passes: 0,
+            hydraulic_passes: 0,
         },
         transform: Transform::default(),
     }
@@ -468,6 +494,11 @@ pub fn burysu_import_heightmap(bytes: &[u8]) -> Result<(), JsValue> {
                 size,
                 height_scale,
                 material,
+                // Baked into the pixels now — leaving the filter on would
+                // erode the already-eroded heights a second time.
+                erosion: None,
+                thermal_passes: 0,
+                hydraulic_passes: 0,
             },
         });
         Ok(())
@@ -493,51 +524,54 @@ pub fn burysu_export_heightmap() {
     });
 }
 
-/// Run erosion on the GPU and snapshot the result into the document as an
-/// undoable SetKind (shared by the t/h shortcuts and `burysu_erode`).
-fn erode_and_snapshot(a: &SharedApp, kind: ErosionKind, passes: u32) {
+/// Add simulated-erosion passes to the terrain — shared by the t/h shortcuts,
+/// `burysu_erode`, and the `erode <kind> <amount>` DSL line.
+///
+/// The passes live in the document and the renderer re-runs them over a
+/// freshly generated base, so this is an ordinary undoable `SetKind` on a
+/// couple of integers: no heightmap PNG in the undo stack, and the Terrain
+/// Lab's sliders can dial the same numbers *down* again. `add` is signed so
+/// the keys and the DSL can keep meaning "erode some more" while the sliders
+/// set an absolute amount.
+fn erode_by(a: &SharedApp, kind: ErosionKind, add: i64) {
     let mut app = a.borrow_mut();
-    app.renderer.erode(kind, passes);
-    let Some((id, size, height_scale, material, fut)) = app.snapshot_terrain() else {
+    let Some((id, terrain)) = app.first_terrain() else {
         return;
     };
-    drop(app);
-    let a2 = a.clone();
-    spawn_local(async move {
-        match fut.await.and_then(|hm| hm.to_png16()) {
-            Ok(png) => {
-                let mut app = a2.borrow_mut();
-                // Dispatch the snapshot directly (bypassing commit's echo): the
-                // imported-heightmap SetKind isn't re-derivable, so instead we
-                // record a faithful `erode <kind> <amount>` line that replays.
-                let result = app.doc.dispatch(Command::SetKind {
-                    id,
-                    kind: ObjectKind::Terrain {
-                        source: TerrainSource::ImportedPng {
-                            base64: io::base64_encode(&png),
-                        },
-                        size,
-                        height_scale,
-                        material,
-                    },
-                });
-                match result {
-                    Ok(_) => {
-                        app.record([format!(
-                            "erode {} {}",
-                            erosion_word(kind),
-                            amount_word(passes)
-                        )]);
-                        app.after_change();
-                    }
-                    Err(e) => app.notify(Some(&e.to_string())),
-                }
-            }
-            Err(e) => a2
-                .borrow()
-                .notify(Some(&format!("erosion snapshot failed: {e}"))),
-        }
-    });
+    let ObjectKind::Terrain {
+        source,
+        size,
+        height_scale,
+        material,
+        erosion,
+        thermal_passes,
+        hydraulic_passes,
+    } = terrain
+    else {
+        unreachable!()
+    };
+    let bump = |n: u32| (n as i64 + add).clamp(0, MAX_SIM_PASSES as i64) as u32;
+    let (thermal, hydraulic) = match kind {
+        ErosionKind::Thermal => (bump(*thermal_passes), *hydraulic_passes),
+        ErosionKind::Hydraulic => (*thermal_passes, bump(*hydraulic_passes)),
+    };
+    let kind_out = ObjectKind::Terrain {
+        source: source.clone(),
+        size: *size,
+        height_scale: *height_scale,
+        material: material.clone(),
+        erosion: *erosion,
+        thermal_passes: thermal,
+        hydraulic_passes: hydraulic,
+    };
+    app.dispatch(Command::SetKind { id, kind: kind_out });
+    if add > 0 {
+        app.record([format!(
+            "erode {} {}",
+            erosion_word(kind),
+            amount_word(add as u32)
+        )]);
+    }
 }
 
 /// Erosion kind → DSL word.
@@ -559,7 +593,21 @@ fn amount_word(passes: u32) -> &'static str {
     }
 }
 
-/// Run 40 erosion passes ("thermal" or "hydraulic") — same as the t/h keys.
+/// The erosion filter's default parameters as JSON — the UI's "on" state, so
+/// engine and shell can't drift apart on what a fresh filter looks like.
+#[wasm_bindgen]
+pub fn burysu_erosion_defaults() -> String {
+    serde_json::to_string(&burysu_core::ErosionFilter::default()).unwrap_or_default()
+}
+
+/// The ceiling on simulated-erosion passes, so the UI's slider range comes
+/// from the engine that enforces it rather than a second copy of the number.
+#[wasm_bindgen]
+pub fn burysu_max_erosion_passes() -> u32 {
+    MAX_SIM_PASSES
+}
+
+/// Add 40 erosion passes ("thermal" or "hydraulic") — same as the t/h keys.
 #[wasm_bindgen]
 pub fn burysu_erode(kind: &str) {
     let kind = if kind == "thermal" {
@@ -569,7 +617,7 @@ pub fn burysu_erode(kind: &str) {
     };
     APP.with(|slot| {
         if let Some(app) = slot.borrow().clone() {
-            erode_and_snapshot(&app, kind, 40);
+            erode_by(&app, kind, 40);
         }
     });
 }
@@ -624,7 +672,7 @@ pub fn burysu_muse(text: &str) -> String {
         APP.with(|slot| {
             if let Some(app) = slot.borrow().clone() {
                 for (kind, passes) in erosions {
-                    erode_and_snapshot(&app, kind, passes);
+                    erode_by(&app, kind, passes as i64);
                 }
             }
         });
@@ -757,7 +805,7 @@ pub fn burysu_repl(line: &str) -> String {
         APP.with(|slot| {
             if let Some(app) = slot.borrow().clone() {
                 for (kind, passes) in erosions {
-                    erode_and_snapshot(&app, kind, passes);
+                    erode_by(&app, kind, passes as i64);
                 }
             }
         });
@@ -869,6 +917,7 @@ pub async fn run(canvas_id: String) -> Result<(), JsValue> {
         wireframe: false,
         selected: None,
         terrain_pick: None,
+        pick_key: None,
         interacted: false,
         dragging: false,
         last_pointer: (0.0, 0.0),
@@ -1138,6 +1187,9 @@ fn attach_input(
                                     size,
                                     height_scale,
                                     material,
+                                    erosion: None,
+                                    thermal_passes: 0,
+                                    hydraulic_passes: 0,
                                 },
                             });
                         }
@@ -1187,6 +1239,9 @@ fn attach_input(
                     size,
                     height_scale,
                     material,
+                    erosion,
+                    thermal_passes,
+                    hydraulic_passes,
                 } = kind
                 else {
                     unreachable!()
@@ -1205,6 +1260,9 @@ fn attach_input(
                         size: new_size,
                         height_scale: *height_scale,
                         material: new_material,
+                        erosion: *erosion,
+                        thermal_passes: *thermal_passes,
+                        hydraulic_passes: *hydraulic_passes,
                     },
                 })
             };
@@ -1287,7 +1345,7 @@ fn attach_input(
                     ErosionKind::Hydraulic
                 };
                 drop(app);
-                erode_and_snapshot(&a, kind, 40);
+                erode_by(&a, kind, 40);
                 return;
             }
             "d" => {

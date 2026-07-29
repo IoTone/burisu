@@ -23,21 +23,7 @@ struct NoiseParams {
 // [i] = (min, max) per workgroup after reduce_pass1; [0] = global after pass2.
 @group(0) @binding(2) var<storage, read_write> minmax: array<vec2f>;
 
-// ---- lattice hash, identical to terrain.rs::lattice ----
-// NB: WGSL requires parentheses when mixing '*' with '^'. naga (native)
-// accepts the unparenthesized form but Dawn (every browser) rejects it —
-// keep this file strict-parseable.
-fn lattice(x: i32, y: i32, seed: u32) -> f32 {
-  var h: u32 = (bitcast<u32>(x) * 0x8da6b343u)
-             ^ (bitcast<u32>(y) * 0xd8163841u)
-             ^ (seed * 0xcb1ab31fu);
-  h ^= h >> 13u;
-  h *= 0x7feb352du;
-  h ^= h >> 15u;
-  h *= 0x846ca68bu;
-  h ^= h >> 16u;
-  return f32(h & 0x00ffffffu) / f32(0x01000000u);
-}
+// `lattice` comes from lattice.wgsl, prepended by noise.rs.
 
 fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
   let xi = i32(floor(x));

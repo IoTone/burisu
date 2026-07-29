@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::erosion::ErosionFilter;
 use crate::terrain::NoiseParams;
 
 /// Stable per-document object identity. Never reused within a document —
@@ -54,6 +55,20 @@ pub enum ObjectKind {
         /// serde default keeps pre-material `.burysu` files loading.
         #[serde(default)]
         material: String,
+        /// Non-destructive erosion filter, re-applied after every generate or
+        /// import (`erosion::ErosionFilter`). `None` = off, which is also what
+        /// documents written before the filter existed deserialize to.
+        #[serde(default)]
+        erosion: Option<ErosionFilter>,
+        /// Simulated-erosion passes, likewise non-destructive: the renderer
+        /// re-runs them over a freshly generated base whenever they change,
+        /// so these are *amounts* you can dial down again, not a tally of how
+        /// many times a button was pressed. Applied after the filter, thermal
+        /// before hydraulic — talus relaxation first, then transport.
+        #[serde(default)]
+        thermal_passes: u32,
+        #[serde(default)]
+        hydraulic_passes: u32,
     },
     WaterPlane {
         /// Water level in normalized [0,1] terrain-height units.

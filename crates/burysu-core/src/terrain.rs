@@ -145,7 +145,7 @@ fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
 }
 
 /// Deterministic lattice hash -> [0, 1]. (Wang/PCG-style integer mix.)
-fn lattice(x: i32, y: i32, seed: u32) -> f32 {
+pub(crate) fn lattice(x: i32, y: i32, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x8da6b343)
         ^ (y as u32).wrapping_mul(0xd8163841)
         ^ seed.wrapping_mul(0xcb1ab31f);
@@ -154,7 +154,11 @@ fn lattice(x: i32, y: i32, seed: u32) -> f32 {
     h ^= h >> 15;
     h = h.wrapping_mul(0x846ca68b);
     h ^= h >> 16;
-    (h & 0x00ff_ffff) as f32 / 0x0100_0000 as f32
+    // Multiply by the reciprocal rather than divide: 2⁻²⁴ is exactly
+    // representable, so this is exact in both languages by definition. WGSL
+    // only guarantees division to 2.5 ULP, which would make CPU/GPU
+    // bit-identity a property we happen to get rather than one we are owed.
+    (h & 0x00ff_ffff) as f32 * (1.0 / 16_777_216.0)
 }
 
 /// Diamond-square (midpoint displacement) on a wrapping lattice, so `size`

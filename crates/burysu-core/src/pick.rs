@@ -476,6 +476,9 @@ mod tests {
                 size: 64,
                 height_scale: 0.6,
                 material: String::new(),
+                erosion: None,
+                thermal_passes: 0,
+                hydraulic_passes: 0,
             },
             [0.0; 3],
         );

@@ -3,7 +3,7 @@
 //! tests can validate GPU output against the burysu-core CPU reference
 //! without a window (FSD §7).
 
-use burysu_core::{ErosionKind, NoiseKind, NoiseParams};
+use burysu_core::{ErosionFilter, ErosionKind, NoiseKind, NoiseParams};
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -16,6 +16,26 @@ struct NoiseUniforms {
     lacunarity: f32,
     gain: f32,
     _pad: f32,
+}
+
+/// Mirrors `FilterParams` in erosion.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct FilterUniforms {
+    size: u32,
+    /// Derived from the map size, not dialled — see `erosion::effective_octaves`.
+    octaves: u32,
+    seed: u32,
+    stencil: u32,
+    strength: f32,
+    scale: f32,
+    detail: f32,
+    gully_weight: f32,
+    rounding: f32,
+    slope_onset: f32,
+    /// Filled on the GPU from the reduction buffer, not by the host. Ten
+    /// 4-byte scalars precede it, so its offset is already vec2f-aligned.
+    range: [f32; 2],
 }
 
 const NUM_GROUPS: u64 = 64;
@@ -42,13 +62,21 @@ pub struct NoiseGen {
     erode_ab: wgpu::BindGroup,
     erode_ba: wgpu::BindGroup,
     brush_bg: wgpu::BindGroup,
+    // --- erosion filter ---
+    filter_pipeline: wgpu::ComputePipeline,
+    filter_bgl: wgpu::BindGroupLayout,
+    fp_buf: wgpu::Buffer,
+    ridge_buf: wgpu::Buffer,
+    filter_bg: wgpu::BindGroup,
 }
 
 impl NoiseGen {
     pub fn new(device: &wgpu::Device, size: u32) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("noise"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("noise.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("lattice.wgsl"), include_str!("noise.wgsl")).into(),
+            ),
         });
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("noise bgl"),
@@ -171,7 +199,55 @@ impl NoiseGen {
         };
         let ep_buf = small_storage("erode params");
         let bp_buf = small_storage("brush params");
+
+        // --- erosion filter: its own module (sharing the lattice hash) and
+        // its own bind group, reading the reduced range so it knows where the
+        // peaks and valleys are.
+        let filter_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("erosion filter"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("lattice.wgsl"), include_str!("erosion.wgsl")).into(),
+            ),
+        });
+        let filter_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("erosion filter bgl"),
+            entries: &[
+                storage_entry(0, true),
+                storage_entry(1, true),
+                storage_entry(2, false),
+                storage_entry(3, false),
+            ],
+        });
+        let filter_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("erosion filter"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("erosion filter layout"),
+                    bind_group_layouts: &[&filter_bgl],
+                    push_constant_ranges: &[],
+                }),
+            ),
+            module: &filter_shader,
+            entry_point: Some("erosion_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+        let fp_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("erosion filter params"),
+            size: std::mem::size_of::<FilterUniforms>() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let heights_b = Self::scratch_buffer(device, size);
+        let ridge_buf = Self::ridge_buffer(device, size);
+        let filter_bg = Self::make_filter_group(
+            device,
+            &filter_bgl,
+            &fp_buf,
+            &heights_buf,
+            &heights_b,
+            &ridge_buf,
+        );
         let (erode_ab, erode_ba, brush_bg) = Self::make_erode_groups(
             device,
             &erode_bgl,
@@ -202,7 +278,65 @@ impl NoiseGen {
             erode_ab,
             erode_ba,
             brush_bg,
+            filter_pipeline,
+            filter_bgl,
+            fp_buf,
+            ridge_buf,
+            filter_bg,
         }
+    }
+
+    /// Ridge map companion to the heights buffer (−1 crease … +1 ridge).
+    fn ridge_buffer(device: &wgpu::Device, size: u32) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ridge map"),
+            size: (size as u64 * size as u64) * 4,
+            // COPY_DST so a filter with nothing to carve can clear it — see
+            // the zero-strength path in `erosion_filter`.
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// The ridge map from the last filter run, or zeros if the last run had no
+    /// strength. Unread when the terrain has no erosion filter at all — the
+    /// material's sediment opacity is zero then, so nothing samples it.
+    pub fn ridge_buf(&self) -> &wgpu::Buffer {
+        &self.ridge_buf
+    }
+
+    fn make_filter_group(
+        device: &wgpu::Device,
+        bgl: &wgpu::BindGroupLayout,
+        params: &wgpu::Buffer,
+        src: &wgpu::Buffer,
+        dst: &wgpu::Buffer,
+        ridge: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("erosion filter bg"),
+            layout: bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: src.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: dst.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: ridge.as_entire_binding(),
+                },
+            ],
+        })
     }
 
     fn scratch_buffer(device: &wgpu::Device, size: u32) -> wgpu::Buffer {
@@ -337,6 +471,84 @@ impl NoiseGen {
                 self.heights_buf.size(),
             );
         }
+        self.encode_reduce(&mut encoder);
+        queue.submit(Some(encoder.finish()));
+    }
+
+    /// Run the erosion filter over the heights buffer once: gullies and
+    /// ridges laid on top of whatever is already there (see
+    /// `burysu_core::erosion`). Reads the reduced (min, max) pair, so the
+    /// caller must have generated or uploaded heights first; leaves the result
+    /// in `heights_buf` with min/max refreshed.
+    pub fn erosion_filter(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        params: &ErosionFilter,
+        seed: u32,
+    ) {
+        let p = params.sanitized();
+        if p.strength <= 0.0 {
+            // No gullies means no ridge map. Returning without saying so would
+            // leave the previous run's ridges in the buffer, and the material
+            // would keep painting sediment down gullies that are no longer
+            // there — visible the moment the strength slider reaches zero.
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("erosion filter (off)"),
+            });
+            encoder.clear_buffer(&self.ridge_buf, 0, None);
+            queue.submit(Some(encoder.finish()));
+            return;
+        }
+        queue.write_buffer(
+            &self.fp_buf,
+            0,
+            bytemuck::bytes_of(&FilterUniforms {
+                size: self.size,
+                octaves: burysu_core::erosion::effective_octaves(self.size, &p),
+                seed,
+                stencil: burysu_core::erosion::stencil_radius(self.size, &p),
+                strength: p.strength,
+                scale: p.scale,
+                detail: p.detail,
+                gully_weight: p.gully_weight,
+                rounding: p.rounding,
+                slope_onset: p.slope_onset,
+                range: [0.0, 1.0],
+            }),
+        );
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("erosion filter"),
+        });
+        // The reduced range lands in the params struct's tail on the GPU, so
+        // the kernel can normalize without a readback and without spending a
+        // fifth storage binding (compat mode allows four).
+        encoder.copy_buffer_to_buffer(
+            &self.minmax_buf,
+            0,
+            &self.fp_buf,
+            std::mem::offset_of!(FilterUniforms, range) as u64,
+            8,
+        );
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("erosion filter pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.filter_pipeline);
+            pass.set_bind_group(0, &self.filter_bg, &[]);
+            let groups = self.size.div_ceil(8);
+            pass.dispatch_workgroups(groups, groups, 1);
+        }
+        // The kernel reads the whole neighbourhood, so it can't write in
+        // place; bring the result home and re-reduce (it rescaled to [0,1]).
+        encoder.copy_buffer_to_buffer(
+            &self.heights_b,
+            0,
+            &self.heights_buf,
+            0,
+            self.heights_buf.size(),
+        );
         self.encode_reduce(&mut encoder);
         queue.submit(Some(encoder.finish()));
     }
@@ -485,6 +697,15 @@ impl NoiseGen {
         self.erode_ab = ab;
         self.erode_ba = ba;
         self.brush_bg = brush;
+        self.ridge_buf = Self::ridge_buffer(device, size);
+        self.filter_bg = Self::make_filter_group(
+            device,
+            &self.filter_bgl,
+            &self.fp_buf,
+            &heights,
+            &self.heights_b,
+            &self.ridge_buf,
+        );
         self.heights_buf = heights;
         self.minmax_buf = minmax;
         self.size = size;
@@ -639,6 +860,15 @@ impl NoiseGen {
         }
     }
 
+    /// Read the ridge map back to the CPU (parity tests).
+    pub fn read_ridge(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> impl std::future::Future<Output = Result<Vec<f32>, String>> + 'static {
+        Self::read_buffer(device, queue, &self.ridge_buf)
+    }
+
     /// Read the raw heights back to the CPU (PNG export, tests).
     /// Returns an owned (`'static`) future so web callers can release any
     /// `RefCell` borrow before awaiting (the rAF loop re-borrows per frame).
@@ -647,16 +877,24 @@ impl NoiseGen {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> impl std::future::Future<Output = Result<Vec<f32>, String>> + 'static {
+        Self::read_buffer(device, queue, &self.heights_buf)
+    }
+
+    fn read_buffer(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        src: &wgpu::Buffer,
+    ) -> impl std::future::Future<Output = Result<Vec<f32>, String>> + 'static {
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
-            size: self.heights_buf.size(),
+            size: src.size(),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("readback"),
         });
-        encoder.copy_buffer_to_buffer(&self.heights_buf, 0, &staging, 0, staging.size());
+        encoder.copy_buffer_to_buffer(src, 0, &staging, 0, staging.size());
         queue.submit(Some(encoder.finish()));
 
         let (tx, rx) = futures_channel::oneshot::channel();

@@ -131,6 +131,43 @@ snapshot size becomes a problem at 1024²+.
 - Exit: the three headline phrases work end-to-end on Tier 0 alone, offline,
   on the Pi 5 ✅; flyby export ≥ 1× real time at 720p30 on the Pi 5 (NFR-11).
 
+### M4.5 — Erosion filter ✅ (2026-07-26)
+Technique: Rune Skovbo Johansen, [Fast and Gorgeous Erosion Filter](https://blog.runevision.com/2026/03/fast-and-gorgeous-erosion-filter.html)
+(2026), descended from Clay John's *Eroded Terrain Noise* and Felix Westin's
+fork. Implemented from the published description, not from anyone's source —
+the structure, naming and constants are ours, and the deviations are listed in
+the `burysu-core/src/erosion.rs` header.
+- Per-point erosion filter (`burysu-core/src/erosion.rs` + `erosion.wgsl`,
+  GPU/CPU parity tested) over the heights buffer: directional stripe waves
+  blended from jittered cell pivots, octaves that branch off each other, and
+  a mask that closes on flat ground and on already-cut ridges and floors.
+- Non-destructive — parameters live in `ObjectKind::Terrain::erosion` and
+  re-run after every generate, so undo is the ordinary `SetKind`.
+- Two additions the original technique doesn't need, both because we filter a
+  grid rather than differentiate an analytic function: the slope is read over
+  a stencil sized to the gully wavelength, and `effective_octaves` drops
+  octaves that fall under Nyquist for the map size.
+- The control set was cut from thirteen parameters to seven by measurement:
+  each was swept over its slider range and scored by mean per-channel
+  difference in a rendered frame. Octave count was the clearest cut — past
+  the Nyquist limit it changed nothing, which at the default gully scale was
+  five eighths of its travel, a control that goes dead with no indication.
+  Lacunarity, gain, flow persistence and flow reach became constants at their
+  best-measured values; ridge and crease rounding, the two weakest controls,
+  became one `rounding`. `ErosionFilter` carries `#[serde(default)]` so
+  documents from either side of the change still load.
+- Ridge map output places sediment in the gully floors: each material preset
+  carries its own alluvium tone (`material_sediment`), deposited where the
+  crease is deep and the landform has flattened, at a user-set opacity.
+- Material layer selection reads a slope averaged over five points rather than
+  one. Gullies are a few texels wide, so a single-point slope crosses the
+  grass/rock/snow windows within one valley and scatters the material into
+  random patches; the lighting normal is still the one-step difference.
+- Simulated erosion (thermal, hydraulic) became non-destructive the same way:
+  `ObjectKind::Terrain::{thermal_passes, hydraulic_passes}` are amounts the
+  renderer re-runs over a fresh base, so the Lab shows sliders instead of
+  apply-again buttons and undo no longer carries a heightmap PNG.
+
 ### M5 — Final renderer
 - Progressive tracer: heightfield ray-march + analytic primitives, shadows,
   reflection/refraction, sky lighting; tile-based dispatch; pause/resume/cancel;

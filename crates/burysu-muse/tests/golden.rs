@@ -100,6 +100,9 @@ fn boot_scene() -> Scene {
             size: 256,
             height_scale: 0.55,
             material: "verdant".into(),
+            erosion: None,
+            thermal_passes: 0,
+            hydraulic_passes: 0,
         },
         transform: Default::default(),
     })
@@ -315,4 +318,57 @@ fn nonsense_is_not_understood() {
             "should not have understood: {text:?}"
         );
     }
+}
+
+/// A style owns the generator, the size and the palette. It does not own the
+/// erosion settings — reshaping a terrain that has been tuned in the Erosion
+/// panel must not throw that tuning away, the same rule `material` follows.
+#[test]
+fn reshaping_a_terrain_keeps_its_erosion() {
+    use burysu_core::{ErosionFilter, TerrainSource};
+
+    let mut scene = boot_scene();
+    let id = scene.objects[0].id;
+    let tuned = ErosionFilter {
+        strength: 1.2,
+        ..ErosionFilter::default()
+    };
+    if let ObjectKind::Terrain {
+        erosion,
+        thermal_passes,
+        ..
+    } = &mut scene.objects[0].kind
+    {
+        *erosion = Some(tuned);
+        *thermal_passes = 60;
+    }
+
+    let plan = burysu_muse::plan("mountains", &scene);
+    let commands = &plan.compiled.commands;
+    assert!(!commands.is_empty(), "no commands for `mountains`");
+    let mut saw_terrain = false;
+    for c in commands {
+        let Command::SetKind {
+            id: cid,
+            kind:
+                ObjectKind::Terrain {
+                    source,
+                    erosion,
+                    thermal_passes,
+                    ..
+                },
+        } = c
+        else {
+            continue;
+        };
+        assert_eq!(*cid, id);
+        saw_terrain = true;
+        assert!(
+            matches!(source, TerrainSource::Procedural(_)),
+            "the style should still have reshaped the generator"
+        );
+        assert_eq!(*erosion, Some(tuned), "the erosion filter was discarded");
+        assert_eq!(*thermal_passes, 60, "the erosion passes were discarded");
+    }
+    assert!(saw_terrain, "`mountains` reshaped no terrain");
 }

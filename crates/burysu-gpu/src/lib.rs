@@ -12,15 +12,27 @@ pub use noise::NoiseGen;
 
 use std::collections::HashMap;
 
-use burysu_core::{ErosionKind, Heightmap, NoiseParams, ObjectKind, Scene, Sky, TerrainSource};
+use burysu_core::srgb_to_linear;
+use burysu_core::{
+    ErosionFilter, ErosionKind, Heightmap, NoiseParams, ObjectKind, Scene, Sky, TerrainSource,
+};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use mesh::{MeshData, MeshKind};
 
 const GRID_N: u32 = 256;
+/// Ceiling on simulated-erosion passes. The document holds an amount, not a
+/// click count, so a hand-edited file (or a stray REPL line) could otherwise
+/// ask for an arbitrarily long dispatch loop on every scene sync.
+pub const MAX_SIM_PASSES: u32 = 240;
+/// Width of the terrain material lookup: 4 layers × 2 texels + 1 sediment tone.
+const MATERIAL_TEXELS: u32 = 10;
 /// FSD §5 device-tier default (Pi keeps 1024²).
 const SHADOW_MAP_SIZE: u32 = 1024;
 const EXTENT: f32 = 2.0;
-const HEIGHT_SCALE: f32 = 0.55;
+/// Height scale to draw water and objects against when no terrain is visible.
+/// Shared with the picker rather than copied, so a click always lands where
+/// the pixel is (`pick_scene` falls back to the same constant).
+use burysu_core::scene::DEFAULT_TERRAIN_HEIGHT_SCALE as HEIGHT_SCALE;
 pub const DEFAULT_HM_SIZE: u32 = 256;
 
 // Matches terrain.wgsl `Params` — a single vec4. The mvp travels in a 4×1
@@ -87,6 +99,9 @@ pub struct Renderer {
     wire_index_buf: wgpu::Buffer,
     wire_index_count: u32,
     hm_texture: wgpu::Texture,
+    /// Ridge map companion to `hm_texture`; only read when `sediment` > 0.
+    ridge_texture: wgpu::Texture,
+    sediment: f32,
     noise: NoiseGen,
     depth_view: wgpu::TextureView,
     aspect: f32,
@@ -97,7 +112,7 @@ pub struct Renderer {
     meshes: HashMap<MeshKind, GpuMesh>,
     object_draws: Vec<ObjectDraw>,
     /// (source, size) of the currently mirrored terrain, to skip regens.
-    terrain_cache: Option<(TerrainSource, u32)>,
+    terrain_cache: Option<(TerrainSource, u32, Option<ErosionFilter>, u32, u32)>,
     terrain_visible: bool,
     terrain_height_scale: f32,
     selected: Option<burysu_core::ObjectId>,
@@ -229,6 +244,7 @@ impl Renderer {
 
         let noise = NoiseGen::new(&device, DEFAULT_HM_SIZE);
         let hm_texture = create_hm_texture(&device, DEFAULT_HM_SIZE);
+        let ridge_texture = create_hm_texture(&device, DEFAULT_HM_SIZE);
 
         // Environment + inverse-VP textures (M3 sky/fog; V3D-safe fs inputs).
         let small_tex = |label: &str, w: u32, h: u32| {
@@ -250,7 +266,7 @@ impl Renderer {
         let env_tex = small_tex("environment", 8, 1);
         let invvp_tex = small_tex("inverse vp", 4, 1);
         // Terrain material layers: 2 texels per layer × 4 (material.rs).
-        let material_tex = small_tex("material", 8, 1);
+        let material_tex = small_tex("material", MATERIAL_TEXELS, 1);
 
         // Sun-depth shadow map: r32float color target sampled with
         // textureLoad — comparison samplers stay off the V3D risk list.
@@ -357,6 +373,16 @@ impl Renderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let bind_group = make_bind_group(
@@ -369,6 +395,7 @@ impl Renderer {
             &shadow_map,
             &material_tex,
             &hm_texture,
+            &ridge_texture,
         );
 
         // --- Index buffers (vertices are synthesized from vertex_index)
@@ -745,6 +772,8 @@ impl Renderer {
             wire_index_buf,
             wire_index_count: wire.len() as u32,
             hm_texture,
+            ridge_texture,
+            sediment: 0.0,
             noise,
             depth_view,
             aspect: width as f32 / height as f32,
@@ -785,39 +814,71 @@ impl Renderer {
     /// list (transforms, colors, visibility). Cheap when nothing changed
     /// except transforms.
     pub fn sync_scene(&mut self, scene: &Scene) -> Result<(), String> {
-        self.write_environment(&scene.sky);
         // --- Terrain: mirror the first visible terrain object.
+        self.sediment = 0.0;
         let terrain = scene
             .objects
             .iter()
             .find(|o| !o.hidden && matches!(o.kind, ObjectKind::Terrain { .. }));
         self.terrain_visible = terrain.is_some();
+        // Reset rather than retain: water level and object placement are
+        // expressed in terrain-height units, and the picker falls back to this
+        // same constant when no terrain is visible. Keeping the hidden
+        // terrain's scale would draw water at one height and pick it at another.
+        self.terrain_height_scale = HEIGHT_SCALE;
         if let Some(obj) = terrain {
             let ObjectKind::Terrain {
                 source,
                 size,
                 height_scale,
                 material,
+                erosion,
+                thermal_passes,
+                hydraulic_passes,
             } = &obj.kind
             else {
                 unreachable!()
             };
             self.write_material(material);
             self.terrain_height_scale = *height_scale;
-            let cache_key = (source.clone(), *size);
+            let thermal = (*thermal_passes).min(MAX_SIM_PASSES);
+            let hydraulic = (*hydraulic_passes).min(MAX_SIM_PASSES);
+            let cache_key = (source.clone(), *size, *erosion, thermal, hydraulic);
             if self.terrain_cache.as_ref() != Some(&cache_key) {
-                match source {
-                    TerrainSource::Procedural(params) => self.regenerate(params, *size),
+                // Everything downstream of the generator is non-destructive:
+                // the whole chain re-runs over a freshly generated base every
+                // time any part of the key changes, so dragging a slider
+                // re-derives the terrain instead of compounding on it.
+                let seed = match source {
+                    TerrainSource::Procedural(params) => {
+                        self.regenerate(params, *size);
+                        params.seed
+                    }
                     TerrainSource::ImportedPng { base64 } => {
                         let bytes = burysu_core::io::base64_decode(base64)
                             .ok_or_else(|| "invalid base64 heightmap".to_string())?;
                         let hm = Heightmap::from_png(&bytes)?;
                         self.import_heightmap(&hm)?;
+                        0
                     }
+                };
+                if let Some(filter) = erosion {
+                    self.apply_erosion_filter(filter, seed);
+                }
+                // Talus relaxation before transport: thermal decides where the
+                // loose material is, hydraulic decides where it goes.
+                if thermal > 0 {
+                    self.erode(ErosionKind::Thermal, thermal);
+                }
+                if hydraulic > 0 {
+                    self.erode(ErosionKind::Hydraulic, hydraulic);
                 }
                 self.terrain_cache = Some(cache_key);
             }
+            self.sediment = erosion.map_or(0.0, |e| e.sanitized().sediment);
         }
+        // After the terrain, which is where the sediment opacity comes from.
+        self.write_environment(&scene.sky);
 
         // --- Everything else becomes an ObjectDraw.
         self.object_draws.clear();
@@ -963,6 +1024,16 @@ impl Renderer {
         Ok(())
     }
 
+    /// Lay the erosion filter over the current heights and refresh the render
+    /// texture. Unlike `erode`, this is *not* an edit the user snapshots — it
+    /// is re-applied from the document's parameters after every regenerate,
+    /// so undo is just the ordinary `SetKind` that changed them.
+    pub fn apply_erosion_filter(&mut self, filter: &ErosionFilter, seed: u32) {
+        self.noise
+            .erosion_filter(&self.device, &self.queue, filter, seed);
+        self.sync_to_texture();
+    }
+
     /// Run erosion on the GPU heights and refresh the render texture.
     /// The caller is responsible for snapshotting the result into the
     /// document (SetKind with an embedded PNG) to make it undoable.
@@ -1053,6 +1124,7 @@ impl Renderer {
         if size != self.noise.size() {
             self.noise.resize(&self.device, size);
             self.hm_texture = create_hm_texture(&self.device, size);
+            self.ridge_texture = create_hm_texture(&self.device, size);
             self.bind_group = make_bind_group(
                 &self.device,
                 &self.bgl,
@@ -1063,6 +1135,7 @@ impl Renderer {
                 &self.shadow_map,
                 &self.material_tex,
                 &self.hm_texture,
+                &self.ridge_texture,
             );
             self.terrain_shadow_bind_group = make_terrain_shadow_bind_group(
                 &self.device,
@@ -1111,19 +1184,46 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: self.noise.ridge_buf(),
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(size * 4),
+                    rows_per_image: Some(size),
+                },
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.ridge_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+        );
         // Global (min, max) pair → norm uniform (x, y).
         encoder.copy_buffer_to_buffer(self.noise.minmax_buf(), 0, &self.norm_buf, 0, 8);
         self.queue.submit(Some(encoder.finish()));
     }
 
-    /// Terrain material layers → 8×1 texture (2 texels per layer).
+    /// Terrain material layers → 10×1 texture: 2 texels per layer, then the
+    /// sediment tone the erosion filter deposits in gully floors (texel 8).
     fn write_material(&self, preset: &str) {
         let layers = burysu_core::material_layers(preset);
-        let mut texels = [[0.0f32; 4]; 8];
+        let mut texels = [[0.0f32; 4]; MATERIAL_TEXELS as usize];
         for (i, l) in layers.iter().enumerate() {
-            texels[i * 2] = [l.color[0], l.color[1], l.color[2], 0.0];
+            // Palettes are written in sRGB; the shaders work in linear light.
+            // See burysu_core::color for why this is the only place it changes.
+            let c = srgb_to_linear(l.color);
+            texels[i * 2] = [c[0], c[1], c[2], 0.0];
             texels[i * 2 + 1] = [l.alt[0], l.alt[1], l.slope[0], l.slope[1]];
         }
+        let s = srgb_to_linear(burysu_core::material_sediment(preset));
+        texels[8] = [s[0], s[1], s[2], 0.0];
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.material_tex,
@@ -1134,20 +1234,42 @@ impl Renderer {
             bytemuck::cast_slice(&texels),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(128),
+                bytes_per_row: Some(MATERIAL_TEXELS * 16),
                 rows_per_image: Some(1),
             },
             wgpu::Extent3d {
-                width: 8,
+                width: MATERIAL_TEXELS,
                 height: 1,
                 depth_or_array_layers: 1,
             },
         );
     }
 
-    /// Environment texture (sky.wgsl layout) from the document sky.
+    /// Environment texture — the one small table every shading stage reads.
+    /// This function owns its layout; nothing else may claim a texel without
+    /// adding it here:
+    ///
+    /// | texel | contents                                  | written |
+    /// |-------|-------------------------------------------|---------|
+    /// | 0     | sun direction xyz + intensity             | on sky change |
+    /// | 1     | fog rgb + density                         | on sky change |
+    /// | 2     | horizon rgb                               | on sky change |
+    /// | 3     | zenith rgb                                | on sky change |
+    /// | 4     | sun color rgb                             | on sky change |
+    /// | 5     | time + cloud coverage / scale / softness  | **every frame** |
+    /// | 6     | erosion sediment opacity                  | on scene sync |
+    /// | 7     | spare                                     | — |
+    ///
+    /// Texel 5 is rewritten by `write_frame_uniforms` on every frame, so
+    /// anything else parked there is overwritten within a frame of being set.
     fn write_environment(&mut self, sky: &Sky) {
         let p = sky.palette();
+        // Colours cross into linear here; intensities and densities are
+        // already linear quantities and must not.
+        let horizon = srgb_to_linear(p.horizon);
+        let zenith = srgb_to_linear(p.zenith);
+        let sun_color = srgb_to_linear(p.sun_color);
+        let fog_color = srgb_to_linear(p.fog_color);
         let sun = sky.sun_direction();
         self.sun_dir = Vec3::from(sun).normalize_or(Vec3::Y);
         self.cloud_coverage = p.cloud_coverage;
@@ -1155,17 +1277,18 @@ impl Renderer {
         self.cloud_softness = p.cloud_softness;
         let texels: [[f32; 4]; 8] = [
             [sun[0], sun[1], sun[2], p.sun_intensity],
-            [
-                p.fog_color[0],
-                p.fog_color[1],
-                p.fog_color[2],
-                p.fog_density,
-            ],
-            [p.horizon[0], p.horizon[1], p.horizon[2], 0.0],
-            [p.zenith[0], p.zenith[1], p.zenith[2], 0.0],
-            [p.sun_color[0], p.sun_color[1], p.sun_color[2], 0.0],
+            [fog_color[0], fog_color[1], fog_color[2], p.fog_density],
+            [horizon[0], horizon[1], horizon[2], 0.0],
+            [zenith[0], zenith[1], zenith[2], 0.0],
+            [sun_color[0], sun_color[1], sun_color[2], 0.0],
+            // Texel 5 belongs to the per-frame write; whatever goes here is
+            // replaced before the first draw.
             [0.0; 4],
-            [0.0; 4],
+            // Sediment opacity comes from the erosion filter rather than the
+            // sky, but it rides along: this is the only texture the terrain's
+            // fragment stage is allowed to bind (see terrain.wgsl's layout
+            // rules), and the two are written from the same sync.
+            [self.sediment, 0.0, 0.0, 0.0],
             [0.0; 4],
         ];
         self.queue.write_texture(
@@ -1498,7 +1621,15 @@ fn write_matrix_row(queue: &wgpu::Queue, tex: &wgpu::Texture, row: u32, mat: &Ma
 /// translation). Alpha < 1 routes the draw through the blending pipeline.
 /// Viewport color per object kind (placement geometry lives in
 /// burysu-core `ObjectKind::placement` so picking always matches pixels).
+/// Object tint, converted to the linear light the mesh shader works in.
+/// The literals stay sRGB so they read as the colours they name.
 fn object_color(kind: &ObjectKind) -> [f32; 4] {
+    let c = object_color_srgb(kind);
+    let l = srgb_to_linear([c[0], c[1], c[2]]);
+    [l[0], l[1], l[2], c[3]]
+}
+
+fn object_color_srgb(kind: &ObjectKind) -> [f32; 4] {
     match kind {
         ObjectKind::Terrain { .. } => unreachable!("terrain has its own pipeline"),
         ObjectKind::WaterPlane { .. } => [0.25, 0.45, 0.65, 0.55],
@@ -1612,9 +1743,11 @@ fn make_bind_group(
     shadow_map: &wgpu::Texture,
     material_tex: &wgpu::Texture,
     hm_texture: &wgpu::Texture,
+    ridge_texture: &wgpu::Texture,
 ) -> wgpu::BindGroup {
     let material_view = material_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let hm_view = hm_texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let ridge_view = ridge_texture.create_view(&wgpu::TextureViewDescriptor::default());
     let mvp_view = mvp_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let env_view = env_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let shadow_view = shadow_map.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1649,6 +1782,10 @@ fn make_bind_group(
             wgpu::BindGroupEntry {
                 binding: 6,
                 resource: wgpu::BindingResource::TextureView(&material_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(&ridge_view),
             },
         ],
     })
