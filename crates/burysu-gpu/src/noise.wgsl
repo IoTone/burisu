@@ -77,6 +77,17 @@ const WARP_REACH: f32 = 0.18;
 const RELIEF: f32 = 1.6;
 const SHORE: f32 = 0.42;
 const SEABED: f32 = 0.34;
+// How much of the land's texture survives out at sea.
+const SEA_DETAIL: f32 = 0.25;
+
+// Sink the ground toward the sea without flattening it. Mirrors
+// `landform::sink` in the Rust reference, which carries the reasoning: a mask
+// multiplied into the height is a gain control on the whole octave stack, and
+// a mask spends most of its area inside its own transition.
+fn sink(h: f32, mask: f32, drop: f32) -> f32 {
+  let relief = SEA_DETAIL + (1.0 - SEA_DETAIL) * sqrt(max(mask, 0.0));
+  return h * relief - (1.0 - mask) * drop;
+}
 const KEEP: f32 = 0.46;
 const BORDER: f32 = 0.46;
 const CORNER: f32 = 0.55;
@@ -140,14 +151,16 @@ fn shape_height(h: f32, x: f32, y: f32) -> f32 {
     let d = cont * border - t;
     let mask = sstep(0.0, 0.07, d);
     let bed = (1.0 - sstep(-0.34, 0.0, d)) * SEABED * RELIEF;
-    return h * (1.0 - P.land_amount) + (h * mask - bed) * P.land_amount;
+    let shaped = sink(h, mask, KEEP * RELIEF) - bed;
+    return h * (1.0 - P.land_amount) + shaped * P.land_amount;
   }
   if (P.shape == 2u) {
     let d = px * 0.83 + py * 0.56 + (cont - 0.5) * 1.5 + wob * 0.15
       - (P.land_radius - 0.7) * 2.0;
     let mask = sstep(-SHORE, SHORE, d);
     let bed = (1.0 - sstep(-SHORE * 2.4, -SHORE * 0.2, d)) * SEABED * RELIEF;
-    return h * (1.0 - P.land_amount) + (h * mask - bed) * P.land_amount;
+    let shaped = sink(h, mask, KEEP * RELIEF) - bed;
+    return h * (1.0 - P.land_amount) + shaped * P.land_amount;
   }
   if (P.shape == 3u) {
     let d = abs(px * -0.56 + py * 0.83 + wob * 0.35);

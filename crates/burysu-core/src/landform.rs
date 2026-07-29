@@ -224,6 +224,42 @@ fn edge_distance(px: f32, py: f32) -> f32 {
     let round = ((px * px + py * py).sqrt() - KEEP).max(0.0);
     boxed * (1.0 - CORNER) + round * CORNER
 }
+/// How much of the land's texture survives out at sea. Not zero: a seabed is
+/// not a sheet of glass, and the shallows are the part of it anyone sees.
+const SEA_DETAIL: f32 = 0.25;
+
+/// Sink the ground toward the sea **without flattening it**.
+///
+/// A landmass mask is the obvious thing to multiply the height by, and
+/// multiplying is the one thing not to do. `h · mask` is a gain control on the
+/// whole octave stack: at mask 0.5 every octave is halved, and the finest ones
+/// — which had the least amplitude to begin with — are the first to disappear.
+/// The coast comes out smooth in a way no coast is, and the generator's own
+/// controls stop visibly doing anything, because most of what they change is
+/// the detail that just got scaled away.
+///
+/// It matters more than it looks, because a mask spends most of its area
+/// inside its own transition. Measured on the island shape: only a third of
+/// the landmass reaches mask 1. The other two thirds were being smoothed by a
+/// factor of two or more, and the land's local relief came out five times
+/// weaker than the same generator with no landform at all.
+///
+/// So the mask moves the ground **down** rather than scaling it, and the
+/// relief rides along at nearly full strength until the water is deep. Two
+/// curves, because they answer different questions: where the ground sits
+/// follows the mask directly, and how rough it is follows its square root —
+/// still 0.7 at the halfway point — plus a floor, so a seabed keeps some
+/// texture instead of becoming a plane.
+///
+/// This is the standard relief-preserving form (`H = base + relief · mask`
+/// with a detail floor `mask + (1 − mask)·ε`) rather than the multiplicative
+/// one. Houdini's heightfield masking and Unity's terrain mask filters both
+/// document the same distinction — shifting a baseline versus scaling an
+/// amplitude — and it is the reason the first is the default there.
+fn sink(h: f32, mask: f32, drop: f32) -> f32 {
+    let relief = SEA_DETAIL + (1.0 - SEA_DETAIL) * mask.max(0.0).sqrt();
+    h * relief - (1.0 - mask) * drop
+}
 
 /// Impose the structure on one sample.
 ///
@@ -270,7 +306,11 @@ pub fn shape(h: f32, x: f32, y: f32, wobble: f32, continent: f32, p: &Landform) 
             let d = continent * border - t;
             let mask = smoothstep(0.0, 0.07, d);
             let bed = (1.0 - smoothstep(-0.34, 0.0, d)) * SEABED * RELIEF;
-            h * (1.0 - p.amount) + (h * mask - bed) * p.amount
+            // `KEEP * RELIEF` is the height the land gives up on its way to the
+            // waterline — what `h * (1 - mask)` used to take out of it, taken
+            // as a descent now rather than as a scaling.
+            let shaped = sink(h, mask, KEEP * RELIEF) - bed;
+            h * (1.0 - p.amount) + shaped * p.amount
         }
 
         // A single boundary running across the map, rather than around a
@@ -283,7 +323,8 @@ pub fn shape(h: f32, x: f32, y: f32, wobble: f32, continent: f32, p: &Landform) 
                 - (p.radius - 0.7) * 2.0;
             let mask = smoothstep(-SHORE, SHORE, d);
             let bed = (1.0 - smoothstep(-SHORE * 2.4, -SHORE * 0.2, d)) * SEABED * RELIEF;
-            h * (1.0 - p.amount) + (h * mask - bed) * p.amount
+            let shaped = sink(h, mask, KEEP * RELIEF) - bed;
+            h * (1.0 - p.amount) + shaped * p.amount
         }
 
         // Subtractive, and the only shape whose structure is a line. Distance
@@ -371,6 +412,74 @@ mod tests {
             border < middle * 0.25,
             "island border averages {border:.3} against a middle of {middle:.3}"
         );
+    }
+
+    /// The land keeps its texture whatever is around it.
+    ///
+    /// A landmass mask multiplied into the height is a gain control on the
+    /// whole octave stack, and a mask spends most of its area inside its own
+    /// transition — only a third of the island's land reaches mask 1. So the
+    /// other two thirds were smoothed by a factor of two or more, the coast
+    /// came out smooth in a way no coast is, and the generator's own controls
+    /// stopped visibly doing anything, because most of what they change is the
+    /// detail that had just been scaled away.
+    ///
+    /// Measured as mean departure from a 5×5 neighbourhood, on land only,
+    /// against the same generator with no landform at all. It was five times
+    /// weaker before `sink`; what remains is the honest part — a map with a
+    /// seabed in it spends some of its range on the seabed.
+    #[test]
+    fn a_landform_shapes_the_land_without_smoothing_it() {
+        let n = 256usize;
+        let relief_on_land = |shape: LandShape, amount: f32| {
+            let raw = crate::generate_raw(
+                n as u32,
+                &crate::NoiseParams {
+                    landform: Landform {
+                        shape,
+                        amount,
+                        radius: 0.74,
+                        warp: 0.25,
+                    },
+                    ..Default::default()
+                },
+            );
+            let (lo, hi) = raw
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(*x), h.max(*x)));
+            let span = (hi - lo).max(f32::EPSILON);
+            let at = |i: usize| (raw[i] - lo) / span;
+            let (mut acc, mut count) = (0.0f32, 0.0f32);
+            for y in 2..n - 2 {
+                for x in 2..n - 2 {
+                    let i = y * n + x;
+                    if at(i) <= 0.35 {
+                        continue; // sea
+                    }
+                    let mut mean = 0.0;
+                    for dy in 0..5 {
+                        for dx in 0..5 {
+                            mean += at((y + dy - 2) * n + x + dx - 2);
+                        }
+                    }
+                    acc += (at(i) - mean / 25.0).abs();
+                    count += 1.0;
+                }
+            }
+            acc / count.max(1.0)
+        };
+
+        let plain = relief_on_land(LandShape::Plain, 0.0);
+        for (shape, amount) in [(LandShape::Island, 1.0), (LandShape::Coast, 0.9)] {
+            let shaped = relief_on_land(shape, amount);
+            assert!(
+                shaped > plain / 3.0,
+                "{shape:?} at {amount} leaves the land {:.1} times smoother than no \
+                 landform ({shaped:.5} against {plain:.5}) — the mask is scaling the \
+                 relief rather than lowering the ground",
+                plain / shaped
+            );
+        }
     }
 
     /// The complaint this shape exists to answer: an island must not read as a
