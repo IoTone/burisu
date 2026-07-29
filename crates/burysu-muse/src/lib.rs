@@ -437,25 +437,25 @@ mod tests {
         );
         let e = filter(&scene);
         let d = burysu_core::ErosionShape::default();
-        assert_eq!(e.zones[burysu_core::CREST].shape.strength, 1.4);
-        assert_eq!(e.zones[burysu_core::CREST].shape.sediment, 0.1);
+        assert_eq!(e.zones[burysu_core::SUMMIT].shape.strength, 1.4);
+        assert_eq!(e.zones[burysu_core::SUMMIT].shape.sediment, 0.1);
         // …and the gully size, which is not a band setting, landed on the
         // filter regardless of the zone the line named.
         assert_eq!(e.scale, 0.05);
-        for b in [burysu_core::FLOOR, burysu_core::SLOPE_BAND] {
+        for b in [burysu_core::VALLEY, burysu_core::HILLSIDE] {
             assert_eq!(e.zones[b].shape.strength, d.strength, "band {b} moved");
             assert_eq!(e.zones[b].shape.sediment, d.sediment, "band {b} moved");
         }
 
         apply(&mut scene, "filter zone=lowland off");
-        assert!(!filter(&scene).zones[burysu_core::FLOOR].on);
+        assert!(!filter(&scene).zones[burysu_core::VALLEY].on);
         // …and it stays off through a retune of its own numbers.
         apply(&mut scene, "filter zone=lowland strength=0.2");
         let e = filter(&scene);
-        assert!(!e.zones[burysu_core::FLOOR].on, "retuning switched it on");
-        assert_eq!(e.zones[burysu_core::FLOOR].shape.strength, 0.2);
+        assert!(!e.zones[burysu_core::VALLEY].on, "retuning switched it on");
+        assert_eq!(e.zones[burysu_core::VALLEY].shape.strength, 0.2);
         apply(&mut scene, "filter zone=lowland on");
-        assert!(filter(&scene).zones[burysu_core::FLOOR].on);
+        assert!(filter(&scene).zones[burysu_core::VALLEY].on);
 
         // No zone: all three at once, and `off` means the whole filter.
         apply(&mut scene, "filter strength=0.9");

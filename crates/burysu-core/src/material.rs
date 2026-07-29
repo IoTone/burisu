@@ -113,7 +113,7 @@ pub fn material_bands(name: &str) -> [f32; 2] {
 /// drainage lines are where the ash has been scoured back to wet basalt.
 ///
 /// **Three tones, not one**, indexed by the erosion filter's own altitude
-/// bands (`erosion::FLOOR`, `SLOPE_BAND`, `CREST`). A deposit is sorted by
+/// bands (`erosion::VALLEY`, `HILLSIDE`, `SUMMIT`). A deposit is sorted by
 /// how far it has travelled: what lies in a summit couloir is angular frost
 /// debris off the face above it, what lies on a mid-slope is coarse washed
 /// grit, and what reaches a valley floor has been ground fine and mixed with

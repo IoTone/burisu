@@ -105,7 +105,7 @@
   // sediment budget rather than for climate: an arctic palette has no green
   // lowland and a desert has no treeline, and neither changes where debris
   // ends up.
-  const BANDS = ['floor', 'slope', 'crest'];
+  const BANDS = ['valley', 'hillside', 'summit'];
   let band = $state(1);
   let shape = $derived(erosion?.zones?.[band]?.shape ?? null);
   const editShape = (mutate) => editErosion((e) => mutate(e.zones[band].shape));
@@ -436,11 +436,11 @@
         <input type="range" min="0" max="0.6" step="0.01" value={erosion.rounding}
           oninput={(e) => editErosion((q) => (q.rounding = +e.target.value))} />
       </label>
-      <label>floor · slope <b>{(erosion.treeline * 100).toFixed(0)}%</b>
+      <label>valley · hillside <b>{(erosion.treeline * 100).toFixed(0)}%</b>
         <input type="range" min="0" max="1" step="0.01" value={erosion.treeline}
           oninput={(e) => editErosion((q) => (q.treeline = +e.target.value))} />
       </label>
-      <label>slope · crest <b>{(erosion.snowline * 100).toFixed(0)}%</b>
+      <label>hillside · summit <b>{(erosion.snowline * 100).toFixed(0)}%</b>
         <input type="range" min="0" max="1" step="0.01" value={erosion.snowline}
           oninput={(e) => editErosion((q) => (q.snowline = +e.target.value))} />
       </label>
@@ -449,12 +449,12 @@
           oninput={(e) => editErosion((q) => (q.altitude_bias = +e.target.value))} />
       </label>
       <p class="muted small">
-        Follow a grain of rock downhill and it is stripped from the
-        <em>crest</em>, carried down the <em>slope</em>, and dropped on the
-        <em>floor</em>. The three want different settings for that reason, and
-        the lines sit where the material changes colour, so the region you are
-        tuning is the one you can see. Settings interpolate across the lines:
-        one gully system, three characters, never a contour to end on.
+        Rock is stripped from the <em>summit</em>, carried down the
+        <em>hillside</em>, and dropped in the <em>valley</em> — which is why
+        the three want different settings. The two lines sit where the material
+        changes colour, so the region you are tuning is the one you can see.
+        Settings interpolate across them: one gully system, three characters,
+        never a contour to end on.
       </p>
       <p class="muted small">
         <em>Sediment</em> is per band because deposition does not follow the
@@ -470,7 +470,7 @@
       </p>
       <p class="muted small">
         Concentration decides which end of the hill the water works on: toward
-        <em>peaks</em> for crest-led relief, toward <em>lowlands</em> for badlands
+        <em>peaks</em> for summit-led relief, toward <em>lowlands</em> for badlands
         and retreating cliffs. Mid-slope keeps the strength either way.
       </p>
       <p class="muted small">

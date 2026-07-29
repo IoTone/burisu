@@ -171,7 +171,7 @@ pub fn print_action_with(a: &Action, p: Precision) -> String {
         } => {
             w.word("filter");
             // The region first: it is what `off`/`on` attach to, and reading
-            // `filter zone=crest off` left to right says what happened.
+            // `filter zone=summit off` left to right says what happened.
             if let Some(z) = zone {
                 w.pair("zone", z.word());
             }
@@ -488,11 +488,11 @@ mod tests {
         "plants density=2.5 size=1.25 bare=0.3 steep=1.1",
         "filter",
         "filter off",
-        "filter zone=crest on strength=1.5 protect=0.25 sediment=0.8",
+        "filter zone=summit on strength=1.5 protect=0.25 sediment=0.8",
         "filter gully=0.075 concentration=-0.7 lower=0.35 upper=0.68 blend=0.06",
         // The biome spellings this replaced still parse.
         "filter treeline=0.35 snowline=0.68",
-        "filter zone=floor off",
+        "filter zone=valley off",
         "paint clear",
         "paint clear smooth",
         "paint ground radius=0.08 hardness=0.4 flow=0.7 0.25,0.5",
@@ -714,7 +714,7 @@ mod tests {
             };
             assert_eq!(shape, s);
         }
-        for z in [Zone::Floor, Zone::Slope, Zone::Crest] {
+        for z in [Zone::Valley, Zone::Hillside, Zone::Summit] {
             let line = format!("filter zone={}", z.word());
             let Action::Filter { zone, .. } = parse_line(&line).unwrap().unwrap() else {
                 panic!("not a filter")

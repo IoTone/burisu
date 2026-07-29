@@ -23,9 +23,9 @@ Follow a grain of rock down a hillside and it passes through three places:
 
 | Region | What happens to material |
 |---|---|
-| **crest** | *Removed.* Bare rock sheds; nothing arrives to replace what leaves. |
-| **slope** | *In transit.* Flow concentrates into channels and incises them. |
-| **floor** | *Arrives and stays.* Grade drops, flow spreads, debris settles. |
+| **summit** | *Removed.* Bare rock sheds; nothing arrives to replace what leaves. |
+| **hillside** | *In transit.* Flow concentrates into channels and incises them. |
+| **valley** | *Arrives and stays.* Grade drops, flow spreads, debris settles. |
 
 That is why the three want different settings, why the deposited sediment is a
 different tone in each (`material_sediment` — dark organic alluvium in the
@@ -60,6 +60,15 @@ The language spells them `lower` and `upper`, with the old words still
 accepted.
 
 ## Alternatives considered
+
+**Name them for the process — source, transport, sink.** Exactly what they
+are, and nobody can picture them. The names have to survive being read as tab
+labels by someone who has not read this document.
+
+**Call the middle one `slope`.** The shortest word for the place, and already
+taken: the filter uses *slope* for steepness in `slope_onset` and
+`protect_flats`, and the material uses it for its own windows. One word meaning
+two things one panel apart is worse than a longer one that means one thing.
 
 **Name them for climate — treeline and snowline, lowland/montane/alpine.**
 This is the intuitive framing and it is what the words in the code said. It

@@ -28,12 +28,12 @@ Each action is an object with an "op" field:
 {"op":"bedding","off":<bool>,"amount":<0-1>,"steps":<2-48>,"tilt":<-1.5..1.5>}
 {"op":"plants","off":<bool>,"density":<0-5>,"size":<0.2-3>,"bare_flats":<0-1>,
    "steep_limit":<0.3-1.6>}
-{"op":"filter","off":<bool>,"on":<bool>,"zone":"floor"|"slope"|"crest",
+{"op":"filter","off":<bool>,"on":<bool>,"zone":"valley"|"hillside"|"summit",
    "strength":<0-2>,"protect_flats":<0-2>,"sediment":<0-1>,
    "gully_size":<0.01-1>,"concentration":<-1..1>,
    "treeline":<0-1>,"snowline":<0-1>,"blend":<0.005-0.4>}
-   The filter carves in three altitude regions, named for where on a hillside
-   they sit: valley floors, hillside slopes, and the crests above. strength,
+   The filter carves in three altitude regions, named for where on a hill
+   they sit: the valley floors, the hillsides above them, and the summits. strength,
    protect_flats and sediment are per region: with no "zone" they apply to all
    three and "off" removes the filter, with one they apply to that region and
    "off"/"on" switch it. gully_size, concentration and the two lines
@@ -391,29 +391,29 @@ impl Material {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Zone {
-    #[serde(alias = "lowland")]
-    Floor,
-    #[serde(alias = "montane")]
-    Slope,
-    #[serde(alias = "alpine")]
-    Crest,
+    #[serde(alias = "lowland", alias = "floor")]
+    Valley,
+    #[serde(alias = "montane", alias = "slope")]
+    Hillside,
+    #[serde(alias = "alpine", alias = "crest")]
+    Summit,
 }
 
 impl Zone {
     pub fn word(self) -> &'static str {
         match self {
-            Zone::Floor => "floor",
-            Zone::Slope => "slope",
-            Zone::Crest => "crest",
+            Zone::Valley => "valley",
+            Zone::Hillside => "hillside",
+            Zone::Summit => "summit",
         }
     }
 
     /// Index into `ErosionFilter::zones`.
     pub fn index(self) -> usize {
         match self {
-            Zone::Floor => burysu_core::FLOOR,
-            Zone::Slope => burysu_core::SLOPE_BAND,
-            Zone::Crest => burysu_core::CREST,
+            Zone::Valley => burysu_core::VALLEY,
+            Zone::Hillside => burysu_core::HILLSIDE,
+            Zone::Summit => burysu_core::SUMMIT,
         }
     }
 
@@ -421,14 +421,14 @@ impl Zone {
     /// that name it by where it sits rather than by what it is.
     pub fn from_word(w: &str) -> Option<Self> {
         Some(match w {
-            // The three regions, plus the words people reach for. The old
-            // biome spellings still parse: they named the same regions.
-            "floor" | "floors" | "bottom" | "bottoms" | "valley" | "valleys" | "low"
-            | "lowland" | "lowlands" | "below" => Zone::Floor,
-            "slope" | "slopes" | "side" | "sides" | "flank" | "flanks" | "mid" | "middle"
-            | "montane" => Zone::Slope,
-            "crest" | "crests" | "ridge" | "ridges" | "top" | "tops" | "peak" | "peaks"
-            | "summit" | "summits" | "high" | "above" | "alpine" => Zone::Crest,
+            // The three regions, plus the words people reach for. Earlier
+            // spellings still parse — they named the same three places.
+            "valley" | "valleys" | "floor" | "floors" | "bottom" | "bottoms" | "low"
+            | "lowland" | "lowlands" | "below" => Zone::Valley,
+            "hillside" | "hillsides" | "slope" | "slopes" | "side" | "sides" | "flank"
+            | "flanks" | "mid" | "middle" | "montane" => Zone::Hillside,
+            "summit" | "summits" | "crest" | "crests" | "ridge" | "ridges" | "top" | "tops"
+            | "peak" | "peaks" | "high" | "above" | "alpine" => Zone::Summit,
             _ => return None,
         })
     }

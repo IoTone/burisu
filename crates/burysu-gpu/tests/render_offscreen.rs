@@ -214,7 +214,7 @@ fn sediment_and_erosion_amounts_reach_the_frame() {
 fn the_erosion_bands_reach_the_frame_separately() {
     use burysu_core::{
         Command, Document, ErosionFilter, ErosionShape, NoiseParams, ObjectKind, TerrainSource,
-        Transform, CREST, FLOOR,
+        Transform, SUMMIT, VALLEY,
     };
 
     let _gpu = burysu_gpu::gpu_test_lock();
@@ -256,7 +256,7 @@ fn the_erosion_bands_reach_the_frame_separately() {
 
     // Retune one band hard. It has to move the picture.
     let mut split = ErosionFilter::default();
-    split.zones[CREST].shape = ErosionShape {
+    split.zones[SUMMIT].shape = ErosionShape {
         strength: 1.6,
         slope_onset: 1.2,
         ..ErosionShape::default()
@@ -277,7 +277,7 @@ fn the_erosion_bands_reach_the_frame_separately() {
     // must move the picture too — and if the bands were secretly one control,
     // this would land on the identical frame as the edit above.
     let mut off = ErosionFilter::default();
-    off.zones[FLOOR].on = false;
+    off.zones[VALLEY].on = false;
     doc.dispatch(Command::SetKind {
         id,
         kind: terrain(off),

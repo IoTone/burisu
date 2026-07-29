@@ -107,8 +107,8 @@ Requirements are numbered `FR-<area>-<n>`. "Shall" = required for v1.0.
 - **FR-TER-3a** The system shall provide a non-simulated **erosion filter** that
   adds branching gullies and ridges in a single compute pass over any heightmap,
   with its parameters held in the document and re-applied after every regenerate
-  (non-destructive). It shall carve in three altitude regions — **floor**,
-  **slope** and **crest**, the three stages of a sediment budget — whose
+  (non-destructive). It shall carve in three altitude regions — **valley**,
+  **hillside** and **summit**, the three stages of a sediment budget — whose
   boundaries default to the two altitudes the active material palette changes
   colour at, so the region being tuned is the region that can be seen. See
   [ADR 0004](adr/0004-erosion-regions-are-a-sediment-budget.md). It shall also emit a ridge map that places sediment in the
