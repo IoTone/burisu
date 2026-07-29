@@ -44,24 +44,26 @@ Bryce was an accessibility nightmare; we keep the mood *and* pass WCAG AA.
 
 ## 4. Application Anatomy
 
-Single window, three columns. Left is where you *say* what you want, centre is
-what you get, right is where you tune it. Nothing takes the screen over.
+Single window, two columns: the landscape, and the settings that shape it. The
+prompt bar floats over the first rather than owning a third. Nothing takes the
+screen over.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
 │ ◉ burysu  ↶ ↷ │ new save open script │ hm↓ hm↑    adapter · ?keys · ▶Render │  A
-├──────────────┬─────────────────────────────────┬─────────────────────────┤
-│              │                                 │ ▾ SCENE                 │
-│              │                                 │  [presets] [+ objects]  │
-│              │                                 │ ▾ LAND                  │
-│  ASSISTANT   │        3D VIEWPORT              │  generator · structure  │
-│              │   (canvas, engine-owned)        │  bedding · erosion      │  B
-│  ┌────────┐  │                                 │  plants · water         │
-│  │ plan   │  │              ┌────────┐         │ ▾ MATERIAL              │
-│  │ card   │  │              │ gizmo/ │         │ ▸ SKY & LIGHT           │
-│  └────────┘  │              │ sel HUD│         │ ▸ OBJECTS               │
-│  ✦ describe… │              └────────┘         │ ▸ CAMERA                │
-├──────────────┴─────────────────────────────────┴─────────────────────────┤
+├────────────────────────────────────────────────┬─────────────────────────┤
+│                                                │ ▾ SCENE                 │
+│                                                │  [presets] [+ objects]  │
+│                 3D VIEWPORT                    │ ▾ LAND                  │
+│            (canvas, engine-owned)              │  generator · structure  │
+│                                                │ ▾ PAINT                 │  B
+│                       ┌────────┐               │  height · relief        │
+│                       │ gizmo/ │               │ ▾ MATERIAL              │
+│                       │ sel HUD│               │ ▸ SKY & LIGHT           │
+│                       └────────┘               │ ▸ CAMERA                │
+│        ╭─── ✦ describe… ────────────╮          │                         │
+│        ╰────────────────────────────╯          │                         │
+├────────────────────────────────────────────────┴─────────────────────────┤
 │ 1 object · Ridged · seed 0 · 256² · undo 3   clear-day   ▸ terrain   60fps │  C
 └──────────────────────────────────────────────────────────────────────────┘
 ```
@@ -71,11 +73,15 @@ what you get, right is where you tune it. Nothing takes the screen over.
   shortcut sheet, and Render. Nothing here shapes the landscape — that is the
   settings column's job, and a control in two places is a control you look for
   twice.
-- **B — Workspace.** Three columns. The **assistant** is a docked panel rather
-  than a bar floating over the picture: it is a place you work, with the
-  conversation growing upward from the input. The **viewport** takes the rest.
-  The **settings column** is every control that shapes the scene, in the order
-  the engine applies them — scene, land, material, sky, objects, camera.
+- **B — Workspace.** The **viewport** takes the width; the **settings column**
+  is every control that shapes the scene, in the order the engine applies
+  them — scene, land, paint, material, sky, camera.
+
+  The **assistant** floats over the viewport, centred, near the bottom, and the
+  console takes the same space so only one of the two is ever up. It had a
+  docked column of its own for a while and that was wrong twice over: a prompt
+  belongs over the thing it is about, and a control used in bursts should not
+  hold a fifth of the width permanently.
 
   Collapsible sections, not tabs. These are consecutive stages of one filter
   chain: bedding runs before the erosion filter, plants read the material, the
@@ -89,8 +95,8 @@ what you get, right is where you tune it. Nothing takes the screen over.
   selection, and the frame rate. A status line you can click is one you have to
   read twice to know whether you can.
 
-Below 900px the assistant folds away and the console (`` ` ``) reaches
-everything it does; the settings column stays, because it is what you came for.
+Below 900px the settings column narrows but stays, because it is what you came
+for; the prompt bar floats over the viewport at any width.
 
 **What this replaced.** Three full-screen Labs that slid over the workspace with
 Apply/Cancel, and a mode bar (*Create* / *Edit* / *Sky & Fog*) that swapped the
