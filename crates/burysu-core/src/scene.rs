@@ -148,6 +148,31 @@ pub enum ObjectKind {
 /// Height scale assumed for water levels when no terrain is in the scene.
 pub const DEFAULT_TERRAIN_HEIGHT_SCALE: f32 = 0.55;
 
+/// Half-width of the sea, in world units — the terrain's own footprint is 2.
+///
+/// **"Out to the horizon" has to be far enough to mean it.** At six the plane's
+/// far rim was inside the frame: from any raised camera you saw a trapezoid of
+/// water with hard diagonal corners and flat sky beyond, and the line the eye
+/// read as a horizon was the edge of a quad. Nothing about the shading was
+/// wrong; there simply was no more sea.
+///
+/// Two things have to be true of the number, and the second is the load-bearing
+/// one. The rim has to sit within about a pixel of the true horizon at every
+/// zoom the camera allows — at the farthest, the eye is twelve units up, so a
+/// pixel of the 50° field over a 600-line frame puts the requirement near eight
+/// thousand. And it has to be past the distance at which the *air* has already
+/// taken the water: haze reaches 99.9% by twenty-seven units on the clearest
+/// sky, so beyond that the sea is exactly the colour of the sky above it and
+/// the join cannot be seen wherever it falls. Two thousand clears the second by
+/// two orders of magnitude and leaves the rim four pixels low at the extreme of
+/// a zoom nobody uses, under a haze that erased it long before.
+///
+/// Bigger is not free: the plane is two triangles, and the fragment's world
+/// position is interpolated across them, so its absolute precision degrades in
+/// proportion to the reach. At two thousand that is about a ten-thousandth of a
+/// world unit — a fortieth of a foam cell, and a five-hundredth of a ripple.
+pub const SEA_REACH: f32 = 2000.0;
+
 /// The widest a shore may be set, as a multiple of the built-in beach width.
 /// Three is where the strand stops reading as a beach and starts reading as a
 /// tidal flat — still a look worth being able to reach, and past it the apron
@@ -173,9 +198,10 @@ impl ObjectKind {
             // the horizon, the same object is a lake when the level is below
             // the ridges and a sea when it is above them, which is the one
             // control Bryce gave it too.
-            ObjectKind::WaterPlane { level, .. } => {
-                ([6.0, 1.0, 6.0], [0.0, level * terrain_height_scale, 0.0])
-            }
+            ObjectKind::WaterPlane { level, .. } => (
+                [SEA_REACH, 1.0, SEA_REACH],
+                [0.0, level * terrain_height_scale, 0.0],
+            ),
             ObjectKind::GroundPlane => ([4.0, 1.0, 4.0], [0.0; 3]),
             ObjectKind::Sphere => ([0.25; 3], [0.0; 3]),
             ObjectKind::Cube => ([0.22; 3], [0.0; 3]),

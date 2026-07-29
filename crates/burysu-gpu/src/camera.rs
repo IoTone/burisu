@@ -3,6 +3,24 @@
 
 use glam::{Mat4, Vec3};
 
+/// Where the near plane sits. There is no far one.
+///
+/// **Reversed-Z, and therefore no far plane at all.** A standard projection
+/// spends almost all of its depth precision within a few near-planes of the
+/// camera, because it stores something proportional to 1/z; reversing the range
+/// so the near plane maps to 1 and infinity to 0 puts the *dense* end of a
+/// float's exponent where the sparse end of 1/z was, and the two nonlinearities
+/// cancel. Precision comes out near-uniform across the whole view, and the far
+/// plane stops mattering enough to need choosing — so it is dropped, which also
+/// removes the one thing that could clip the sea short of the horizon.
+///
+/// This is not a tuning change; it is the fix for two nearly-coplanar surfaces
+/// at the shoreline having no reliable depth order. It requires a float depth
+/// buffer (`DEPTH_FORMAT`), a `Greater` comparison in every camera-facing
+/// pipeline, and a depth clear of 0 rather than 1. The sun's shadow pass is
+/// orthographic and stays as it was.
+const NEAR: f32 = 0.05;
+
 #[derive(Clone, Copy, Debug)]
 pub struct OrbitCamera {
     pub yaw: f32,
@@ -68,7 +86,7 @@ impl OrbitCamera {
 
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
         let view = Mat4::look_at_rh(self.eye(), self.target, Vec3::Y);
-        let proj = Mat4::perspective_rh(50f32.to_radians(), aspect, 0.05, 50.0);
+        let proj = Mat4::perspective_infinite_reverse_rh(50f32.to_radians(), aspect, NEAR);
         proj * view
     }
 
@@ -88,10 +106,15 @@ impl OrbitCamera {
     /// y up). Origin is the eye; direction spans near→far plane
     /// (unnormalized, as `pick_scene` expects).
     pub fn screen_ray(&self, aspect: f32, ndc_x: f32, ndc_y: f32) -> ([f32; 3], [f32; 3]) {
+        // Reversed-Z: the near plane is at ndc z = 1 and z = 0 is infinity, so
+        // the two ends are the other way round from the usual unprojection —
+        // and the far one cannot be used at all, because unprojecting z = 0
+        // divides by zero. A point partway along does just as well: `pick_scene`
+        // wants a direction, not a distance.
         let inv = self.view_proj(aspect).inverse();
-        let near = inv.project_point3(glam::Vec3::new(ndc_x, ndc_y, 0.0));
-        let far = inv.project_point3(glam::Vec3::new(ndc_x, ndc_y, 1.0));
-        (near.to_array(), (far - near).to_array())
+        let near = inv.project_point3(glam::Vec3::new(ndc_x, ndc_y, 1.0));
+        let out = inv.project_point3(glam::Vec3::new(ndc_x, ndc_y, 0.5));
+        (near.to_array(), (out - near).to_array())
     }
 }
 

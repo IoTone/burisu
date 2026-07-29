@@ -725,13 +725,44 @@ fn water_reads_its_colour_from_the_terrain_beneath_it() {
     // would do that on its own — but whether water that was *already there*
     // changed colour. Under a flat tint it cannot; shaded against the bed it
     // must, because there is now more bed above it to look through.
+    // Over the *map*, not over the whole frame. The sea runs to the horizon
+    // (`scene::SEA_REACH`), and open ocean has no bed to be deeper over — it
+    // cannot change when the level moves and must not, so counting it only
+    // dilutes the thing being measured. The window is the map's own footprint,
+    // projected: the four corners of the terrain at the waterline.
+    let (x0, x1, y0, y1) = {
+        let aspect = 320.0 / 240.0;
+        let (mut lo_x, mut hi_x, mut lo_y, mut hi_y) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for c in [
+            [-1.0f32, 0.0, -1.0],
+            [1.0, 0.0, -1.0],
+            [-1.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+        ] {
+            let ndc = camera.project(aspect, [c[0], 0.30 * 0.55, c[2]]);
+            let (px, py) = ((ndc[0] * 0.5 + 0.5) * 320.0, (0.5 - ndc[1] * 0.5) * 240.0);
+            lo_x = lo_x.min(px);
+            hi_x = hi_x.max(px);
+            lo_y = lo_y.min(py);
+            hi_y = hi_y.max(py);
+        }
+        (
+            lo_x.max(0.0) as usize,
+            (hi_x.min(319.0) as usize).max(1),
+            lo_y.max(0.0) as usize,
+            (hi_y.min(239.0) as usize).max(1),
+        )
+    };
     let water_mean = |img: &[u8]| -> (f64, usize) {
         let mut sum = 0.0;
         let mut n = 0;
-        for px in img.chunks_exact(4) {
-            if px[2] as i32 > px[0] as i32 + 12 {
-                sum += px[2] as f64;
-                n += 1;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let px = &img[(y * 320 + x) * 4..];
+                if px[2] as i32 > px[0] as i32 + 12 {
+                    sum += px[2] as f64;
+                    n += 1;
+                }
             }
         }
         (sum / n.max(1) as f64, n)
@@ -742,8 +773,14 @@ fn water_reads_its_colour_from_the_terrain_beneath_it() {
         n_shallow > 2000 && n_deep > 2000,
         "not enough water in frame to judge ({n_shallow}, {n_deep})"
     );
+    // 8 levels, against 15.4 as shipped. The threshold was 3 while this
+    // averaged the whole frame, and it very nearly caught nothing: with the sea
+    // running to the horizon the same measurement reads 129.0 → 126.8, because
+    // most of what it was averaging is open ocean with no bed under it and
+    // therefore nothing to say about depth. Windowing to the map is what turned
+    // a 2.2-level signal into a 15.4-level one.
     assert!(
-        dark < bright - 3.0,
+        dark < bright - 8.0,
         "deepening the water did not darken it: {bright:.1} → {dark:.1}"
     );
 
@@ -1653,5 +1690,101 @@ fn the_sediment_tone_bands_above_the_waterline() {
         "moving the erosion lines under the waterline repainted {moved} pixels — \
          the sediment tone is banding on raw height, so the lines land in the \
          sea and the tone boundary sits at some unrelated contour on the hill"
+    );
+}
+
+/// The sea has to end at the horizon, and nowhere nearer.
+///
+/// The water is a quad, and at six units across its far rim was inside the
+/// frame: from any raised camera you saw a trapezoid of water with hard
+/// diagonal corners, and above it the sky dome carried on downward — a flat
+/// band of sky sitting *below* the true horizon, between the water's edge and
+/// where the horizon actually is. Measured on a column of the island scene at
+/// a low pitch, that band held one colour, exactly, for thirty rows and then
+/// fell 64 levels into the sea. Nothing about the shading was wrong. There
+/// simply was no more sea.
+///
+/// So the assertion is geometric rather than pictorial: find the row where the
+/// frame steps from sky to water, and compare it with where a horizontal plane's
+/// vanishing line actually falls under this projection. A plane that stops short
+/// puts its edge *below* the vanishing line, by an angle that grows with the
+/// camera's height — which is why raising the camera made it worse.
+#[test]
+fn the_sea_runs_to_the_horizon() {
+    use burysu_core::{Command, Document, ObjectKind, Transform};
+
+    let _gpu = burysu_gpu::gpu_test_lock();
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    const W: usize = 320;
+    const H: usize = 240;
+    let Some(mut renderer) = pollster::block_on(async {
+        Renderer::new_offscreen(&instance, W as u32, H as u32)
+            .await
+            .ok()
+    }) else {
+        burysu_gpu::no_adapter("render_offscreen");
+        return;
+    };
+    // No terrain: nothing but sea and sky, so the only edge in the frame is the
+    // one under test. Pitched down enough that the horizon is well inside the
+    // frame and the camera is meaningfully above the surface — the defect
+    // scales with exactly that height.
+    let camera = OrbitCamera {
+        pitch: 0.30,
+        dist: 3.0,
+        ..OrbitCamera::default()
+    };
+    let mut doc = Document::default();
+    doc.dispatch(Command::AddObject {
+        name: "water".into(),
+        kind: ObjectKind::water(0.30),
+        transform: Transform::default(),
+    })
+    .unwrap();
+    renderer.sync_scene(&doc.scene).unwrap();
+    let frame = pollster::block_on(renderer.render_offscreen(&camera, 0.0, false)).unwrap();
+
+    // Where the vanishing line of a horizontal plane falls, in rows. Taken from
+    // the camera itself rather than from a remembered number, so it follows any
+    // later change to the field of view.
+    let aspect = W as f32 / H as f32;
+    let water_y = 0.30 * burysu_core::scene::DEFAULT_TERRAIN_HEIGHT_SCALE;
+    let far = camera.project(aspect, [0.0, water_y, -1.0e7]);
+    let horizon = (0.5 - far[1] * 0.5) * H as f32;
+    assert!(
+        (2.0..H as f32 - 2.0).contains(&horizon),
+        "the horizon is not in frame at all ({horizon:.1})"
+    );
+
+    // The largest vertical step in a column well away from the sun's glint.
+    let lum = |x: usize, y: usize| {
+        let p = &frame[(y * W + x) * 4..];
+        0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
+    };
+    let column = W / 6;
+    let (mut edge, mut best) = (0usize, 0.0f32);
+    for y in 1..H {
+        let step = (lum(column, y) - lum(column, y - 1)).abs();
+        if step > best {
+            best = step;
+            edge = y;
+        }
+    }
+    assert!(
+        best > 12.0,
+        "no sky/water edge found in the column at all (largest step {best:.1})"
+    );
+    // Eight rows, between the two behaviours. As shipped the steepest step lands
+    // 3.6 rows below the vanishing line — the last rows of sea are hazed to
+    // nearly the sky's own colour, so the sharpest change sits a little inside
+    // the water rather than exactly on the line. With the plane six units across
+    // it sat 26.6 rows low in this same frame, and further with every step the
+    // camera rises.
+    let off = edge as f32 - horizon;
+    assert!(
+        off.abs() < 8.0,
+        "the sky/water edge is at row {edge} and the horizon is at {horizon:.1} \
+         ({off:+.1} rows) — the sea stops short of the horizon and the sky is \
+         being drawn below it"
     );
 }
