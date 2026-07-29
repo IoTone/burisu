@@ -147,6 +147,28 @@ const TREE_CEILING: f32 = 0.275;
 // the bare zone becomes a visible contour line drawn across the hillside.
 const BARE_SOFT: f32 = 0.05;
 
+// The strand, mirroring `terrain.wgsl`'s own beach band so the plants stop
+// exactly where the sand starts rather than somewhere near it. Hand-maintained
+// against that file, like ABSORPTION and UNDERWATER — the numbers are the same
+// numbers and each site should name the other.
+//
+// Gated on steepness for the same reason the sand is: a cliff foot is not a
+// beach, and ground that steep gets no sand and should get its plants back.
+const BEACH_ABOVE: f32 = 0.030;
+
+// How much of this texel is *not* strand. Nothing takes root on a beach: it is
+// salt, it is sand, and it is rearranged by every tide.
+fn off_the_beach(alt: f32, slope: f32) -> f32 {
+    if (V.water_level < 0.0) {
+        return 1.0;   // a dry scene has no shore to keep off
+    }
+    let gentle = 1.0 - smoothstep(0.14, 0.34, slope);
+    let shelf = BEACH_ABOVE * (0.35 + 1.35 * gentle);
+    let above = alt - V.water_level;
+    let sand = (1.0 - smoothstep(0.0, max(shelf, 1e-5), above)) * gentle;
+    return 1.0 - clamp(sand, 0.0, 1.0);
+}
+
 // The steepness limit, sanitized. Every upper slope cutoff below is written as
 // its designed value times this, so the species keep their order — scrub holds
 // a bank a conifer slides off, at any setting of the slider.
@@ -249,11 +271,16 @@ fn place_main(@builtin(global_invocation_id) gid: vec3u) {
     // on the flats", and grass answering a question about trees would be the
     // scatter keeping two ideas of the same ground again.
     let flats = flats_kept(slope);
+    // …and off the strand, for every species. Nothing takes root on a beach:
+    // it is salt, it is sand, and the tide rearranges it. Measured against the
+    // *unremapped* altitude, because the beach is a fact about the waterline
+    // rather than about height above it.
+    let shore = off_the_beach(alt, slope);
     var acc = 0.0;
     var chosen = SPECIES;
     let want = roll * SLOT_NORM / max(V.density, 1e-6);
     for (var s = 0u; s < SPECIES; s++) {
-        acc += suitability(s, land_alt, slope, cover) * mix_of(s) * flats;
+        acc += suitability(s, land_alt, slope, cover) * mix_of(s) * flats * shore;
         if (chosen == SPECIES && want < acc) {
             chosen = s;
         }
