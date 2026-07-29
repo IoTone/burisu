@@ -11,7 +11,7 @@
 
 use burysu_core::{Command, Document, LandShape, ObjectKind, Scene};
 use burysu_muse::dsl::{Amount, Erosion, Level, Material, Scale, Shape, SkyPreset, Style};
-use burysu_muse::{interpret, plan, Action};
+use burysu_muse::{interpret, parse_line, plan, Action};
 
 /// One expected fact about an interpretation. A case lists the facts that must
 /// hold; matching is "contains" unless the case is marked exact.
@@ -67,7 +67,7 @@ fn satisfied_by(want: &Want, a: &Action) -> bool {
         (Want::Water(l), Action::Water { level }) => level == l,
         (Want::Sky(p), Action::Sky { preset }) => preset == p,
         (Want::Material(m), Action::Material { material }) => material == m,
-        (Want::Erode(k, am), Action::Erode { kind, amount }) => kind == k && amount == am,
+        (Want::Erode(k, am), Action::Erode { kind, amount, .. }) => kind == k && amount == am,
         (Want::Object(sh, n), Action::Object { shape, count }) => shape == sh && count == n,
         (Want::Flyby(k), Action::Flyby { kind, .. }) => kind == k,
         (Want::Clear, Action::Clear) => true,
@@ -121,6 +121,7 @@ fn boot_scene() -> Scene {
             vegetation: None,
             thermal_passes: 0,
             hydraulic_passes: 0,
+            paint: Vec::new(),
         },
         transform: Default::default(),
     })
@@ -352,6 +353,38 @@ fn golden_utterances_all_compile() {
             "plan() did not understand a golden phrase: {:?}",
             case.text
         );
+    }
+}
+
+/// Everything the *natural-language* side produces has to be writable in the
+/// typed language and readable back — the property `print`'s own corpus states
+/// over hand-written lines, widened to every phrase in this file.
+///
+/// It is the round trip that makes the two surfaces one language rather than
+/// two. It also means the console can answer "mountains and a lake" by showing
+/// what it understood as DSL, without that answer being a paraphrase: the line
+/// it prints is a line that would rebuild the same actions.
+#[test]
+fn every_golden_utterance_can_be_written_down_and_read_back() {
+    for case in corpus() {
+        for action in interpret(case.text).actions {
+            let line = burysu_muse::print_action(&action);
+            let back = parse_line(&line)
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "{:?} printed `{line}`, which does not parse: {e}",
+                        case.text
+                    )
+                })
+                .unwrap_or_else(|| {
+                    panic!("{:?} printed `{line}`, which parsed to nothing", case.text)
+                });
+            assert_eq!(
+                action, back,
+                "{:?} printed `{line}` and came back changed",
+                case.text
+            );
+        }
     }
 }
 

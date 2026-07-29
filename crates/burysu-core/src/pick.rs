@@ -481,6 +481,7 @@ mod tests {
                 vegetation: None,
                 thermal_passes: 0,
                 hydraulic_passes: 0,
+                paint: Vec::new(),
             },
             [0.0; 3],
         );

@@ -2,6 +2,7 @@
 //! (FSD §7) — same contract as the noise kernels. Needs any Vulkan/Metal/DX
 //! adapter; lavapipe is enough. Skips with a note when no adapter exists.
 
+use burysu_core::paint::{self, Brush, Masks, PaintTarget, Stroke};
 use burysu_core::{
     erosion, generate_raw, ErosionFilter, ErosionShape, ErosionZone, NoiseKind, NoiseParams, Strata,
 };
@@ -50,11 +51,25 @@ fn cpu_reference(
     params: &NoiseParams,
     strata: &Strata,
     filter: &ErosionFilter,
+    masks: &Masks,
     seed: u32,
 ) -> Vec<f32> {
     let mut data = generate_raw(SIZE, params);
-    erosion::apply(&mut data, SIZE, strata, filter, seed);
+    erosion::apply(&mut data, SIZE, strata, filter, masks, seed);
     data
+}
+
+/// A stroke on one band's mask, as a painted region the size of a valley.
+fn band_stroke(band: usize, flow: f32, points: &[[f32; 2]]) -> Stroke {
+    Stroke {
+        target: PaintTarget::Zone(band as u8),
+        brush: Brush {
+            radius: 0.18,
+            hardness: 0.35,
+            flow,
+        },
+        points: points.to_vec(),
+    }
 }
 
 fn no_beds() -> Strata {
@@ -101,12 +116,12 @@ fn gpu_filter_matches_cpu_reference() {
         burysu_gpu::no_adapter("erosion");
         return;
     };
-    let gen = NoiseGen::new(&device, SIZE);
+    let mut gen = NoiseGen::new(&device, SIZE);
 
     let shape = ErosionShape::default();
     let uniform = ErosionFilter::uniform;
-    let cases = [
-        ("default", no_beds(), ErosionFilter::default()),
+    let cases: [(&str, Strata, ErosionFilter, Vec<Stroke>); 15] = [
+        ("default", no_beds(), ErosionFilter::default(), vec![]),
         (
             "sharp",
             no_beds(),
@@ -120,6 +135,7 @@ fn gpu_filter_matches_cpu_reference() {
                     ..shape
                 })
             },
+            vec![],
         ),
         (
             "soft",
@@ -135,10 +151,16 @@ fn gpu_filter_matches_cpu_reference() {
                     ..shape
                 })
             },
+            vec![],
         ),
         // The two operators added after the filter: the bedding that shapes
         // the input, and the bias that decides which end of the hill it cuts.
-        ("bedded", Strata::default(), ErosionFilter::default()),
+        (
+            "bedded",
+            Strata::default(),
+            ErosionFilter::default(),
+            vec![],
+        ),
         (
             "biased",
             no_beds(),
@@ -146,6 +168,7 @@ fn gpu_filter_matches_cpu_reference() {
                 altitude_bias: 0.85,
                 ..ErosionFilter::default()
             },
+            vec![],
         ),
         (
             "guarded",
@@ -154,6 +177,7 @@ fn gpu_filter_matches_cpu_reference() {
                 flat_guard: 0.8,
                 ..shape
             }),
+            vec![],
         ),
         (
             "badlands",
@@ -166,6 +190,7 @@ fn gpu_filter_matches_cpu_reference() {
                 altitude_bias: -0.7,
                 ..ErosionFilter::default()
             },
+            vec![],
         ),
         // Three bands that disagree about everything a band can disagree
         // about, blended per texel — the case that catches a host struct
@@ -179,14 +204,20 @@ fn gpu_filter_matches_cpu_reference() {
                 blend: 0.06,
                 ..spread()
             },
+            vec![],
         ),
         // The same three shapes with the middle band switched off, so the
         // weights still cover the hillside but a stretch of it carves nothing.
-        ("one band off", no_beds(), {
-            let mut p = spread();
-            p.zones[burysu_core::MONTANE].on = false;
-            p
-        }),
+        (
+            "one band off",
+            no_beds(),
+            {
+                let mut p = spread();
+                p.zones[burysu_core::MONTANE].on = false;
+                p
+            },
+            vec![],
+        ),
         // Degenerate lines: no montane band at all, and a crossfade wider than
         // the gap between the two lines.
         (
@@ -198,13 +229,60 @@ fn gpu_filter_matches_cpu_reference() {
                 blend: 0.25,
                 ..spread()
             },
+            vec![],
         ),
         // Bedding under bands, since the band mask is read off the *bedded*
         // input and the two have to agree on which surface that is.
-        ("banded and bedded", Strata::default(), spread()),
+        ("banded and bedded", Strata::default(), spread(), vec![]),
+        // --- painted band masks. These are the cases that catch the mask
+        // riding in the tail of the parameter buffer: a stride, an offset or a
+        // texel-centre convention that disagrees between the two sides shows up
+        // here as a mask sampled somewhere else entirely.
+        (
+            "painted alpine over the lowlands",
+            no_beds(),
+            spread(),
+            vec![band_stroke(
+                burysu_core::ALPINE,
+                1.0,
+                &[[0.2, 0.3], [0.45, 0.55]],
+            )],
+        ),
+        (
+            "painted out",
+            no_beds(),
+            spread(),
+            vec![
+                band_stroke(burysu_core::LOWLAND, -1.0, &[[0.6, 0.4]]),
+                band_stroke(burysu_core::MONTANE, -1.0, &[[0.6, 0.4]]),
+                band_stroke(burysu_core::ALPINE, -1.0, &[[0.6, 0.4]]),
+            ],
+        ),
+        (
+            "two bands painted over each other",
+            no_beds(),
+            spread(),
+            vec![
+                band_stroke(burysu_core::LOWLAND, 0.8, &[[0.3, 0.7], [0.7, 0.7]]),
+                band_stroke(burysu_core::ALPINE, 0.5, &[[0.5, 0.7]]),
+            ],
+        ),
+        // A stroke that runs off the edge, since the rasterizer keeps such a
+        // path and the two samplers have to clamp the same way.
+        (
+            "painted off the edge",
+            no_beds(),
+            spread(),
+            vec![band_stroke(
+                burysu_core::ALPINE,
+                1.0,
+                &[[-0.05, 0.5], [0.1, 0.5]],
+            )],
+        ),
     ];
 
-    for (name, strata, filter) in cases {
+    for (name, strata, filter, strokes) in cases {
+        let masks = paint::rasterize(&strokes);
         for (kind, seed) in [(NoiseKind::Ridged, 0u32), (NoiseKind::Fbm, 7)] {
             let params = NoiseParams {
                 kind,
@@ -213,17 +291,130 @@ fn gpu_filter_matches_cpu_reference() {
                 ..NoiseParams::default()
             };
             gen.generate(&device, &queue, &params);
+            gen.upload_paint(&queue, &masks);
             gen.erosion_filter(&device, &queue, &filter, &strata, seed);
             let gpu = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
-            let cpu = cpu_reference(&params, &strata, &filter, seed);
+            let cpu = cpu_reference(&params, &strata, &filter, &masks, seed);
             check(name, kind, seed, "height", &gpu, &cpu);
 
             let gpu_ridge = pollster::block_on(gen.read_ridge(&device, &queue)).unwrap();
-            let cpu_ridge =
-                erosion::ridge_map(&generate_raw(SIZE, &params), SIZE, &strata, &filter, seed);
+            let cpu_ridge = erosion::ridge_map(
+                &generate_raw(SIZE, &params),
+                SIZE,
+                &strata,
+                &filter,
+                &masks,
+                seed,
+            );
             check(name, kind, seed, "ridge", &gpu_ridge, &cpu_ridge);
         }
     }
+}
+
+/// The two ground channels, which do not go through the filter at all — they
+/// are their own kernels over the raw heights, so they need their own parity.
+#[test]
+fn gpu_ground_paint_matches_cpu_reference() {
+    let Some((_gpu, device, queue)) = gpu_device() else {
+        burysu_gpu::no_adapter("erosion");
+        return;
+    };
+    let mut gen = NoiseGen::new(&device, SIZE);
+    let params = NoiseParams {
+        octaves: 4,
+        ..NoiseParams::default()
+    };
+    let dab = |target, flow, radius, points: &[[f32; 2]]| Stroke {
+        target,
+        brush: Brush {
+            radius,
+            hardness: 0.4,
+            flow,
+        },
+        points: points.to_vec(),
+    };
+    let cases = [
+        (
+            "raise",
+            vec![dab(
+                PaintTarget::Ground,
+                0.9,
+                0.15,
+                &[[0.3, 0.3], [0.6, 0.45]],
+            )],
+        ),
+        (
+            "carve",
+            vec![dab(PaintTarget::Ground, -0.7, 0.2, &[[0.5, 0.5]])],
+        ),
+        (
+            "raise and carve overlapping",
+            vec![
+                dab(PaintTarget::Ground, 0.8, 0.25, &[[0.4, 0.4]]),
+                dab(PaintTarget::Ground, -0.5, 0.1, &[[0.45, 0.42]]),
+            ],
+        ),
+        (
+            "smooth",
+            vec![dab(PaintTarget::Smooth, 1.0, 0.2, &[[0.5, 0.5]])],
+        ),
+        (
+            "both channels",
+            vec![
+                dab(PaintTarget::Ground, 0.9, 0.2, &[[0.35, 0.65]]),
+                dab(PaintTarget::Smooth, 0.8, 0.2, &[[0.35, 0.65]]),
+            ],
+        ),
+        (
+            "off the edge",
+            vec![dab(PaintTarget::Ground, 1.0, 0.12, &[[0.98, 0.02]])],
+        ),
+    ];
+
+    for (name, strokes) in cases {
+        let masks = paint::rasterize(&strokes);
+        gen.generate(&device, &queue, &params);
+        let base = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
+        gen.upload_paint(&queue, &masks);
+        if masks.has(0) {
+            gen.paint_ground(&device, &queue);
+        }
+        if masks.has(1) {
+            gen.paint_smooth(&device, &queue);
+        }
+        let gpu = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
+
+        // The CPU side works in the same raw units and scales by the same
+        // pre-paint relief the kernel reads out of the reduction buffer.
+        let mut cpu = base.clone();
+        let span = base.iter().copied().fold(f32::MIN, f32::max)
+            - base.iter().copied().fold(f32::MAX, f32::min);
+        paint::apply_ground(&mut cpu, SIZE, &masks, span);
+        paint::apply_smooth(&mut cpu, SIZE, &masks);
+        check(name, NoiseKind::Ridged, 0, "paint", &gpu, &cpu);
+        assert_ne!(base, gpu, "{name}: the paint did nothing");
+    }
+}
+
+/// And an unpainted map has to come out of the chain untouched, so that every
+/// scene made before this feature existed still renders as it did.
+#[test]
+fn an_unpainted_map_is_untouched_by_the_paint_path() {
+    let Some((_gpu, device, queue)) = gpu_device() else {
+        burysu_gpu::no_adapter("erosion");
+        return;
+    };
+    let mut gen = NoiseGen::new(&device, SIZE);
+    let params = NoiseParams::default();
+    gen.generate(&device, &queue, &params);
+    gen.upload_paint(&queue, &Masks::blank());
+    gen.erosion_filter(&device, &queue, &ErosionFilter::default(), &no_beds(), 0);
+    let with_blank = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
+
+    gen.generate(&device, &queue, &params);
+    gen.erosion_filter(&device, &queue, &ErosionFilter::default(), &no_beds(), 0);
+    let without = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
+    assert_eq!(with_blank, without);
 }
 
 fn check(name: &str, kind: NoiseKind, seed: u32, what: &str, gpu: &[f32], cpu: &[f32]) {
@@ -279,7 +470,7 @@ fn bedding_applies_without_any_erosion() {
     assert_ne!(before, after, "bedding did nothing without erosion");
 
     let mut cpu = generate_raw(SIZE, &params);
-    erosion::apply(&mut cpu, SIZE, &Strata::default(), &off, 0);
+    erosion::apply(&mut cpu, SIZE, &Strata::default(), &off, &Masks::blank(), 0);
     check(
         "bedding alone",
         NoiseKind::Ridged,

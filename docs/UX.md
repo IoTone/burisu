@@ -106,11 +106,16 @@ Formerly the Labs. Same controls, no takeover: they are sections of the right
 column, and the preview is the viewport that was always there.
 
 ### 5.1 Terrain Lab
-- Large 2D heightmap canvas (paint view) + 3D preview toggle.
-- Left: generator stack — algorithm picker (fBm / ridged / billow / diamond-square),
+- Generator stack — algorithm picker (fBm / ridged / billow / diamond-square),
   seed dice button, octaves/gain/lacunarity sliders; "New random" is one click.
-- Brushes: raise / lower / smooth / flatten / noise; size & strength; applied on
-  the 2D canvas with instant 3D update.
+- **No 2D heightmap paint view.** The original sketch had one, with a separate
+  canvas showing the mask as flat colour. It went, for the same reason the Labs
+  went: it is a second place to look at the thing you are already looking at.
+  You paint on the landscape and you watch the landscape change — a mask
+  rendered as a grey blob tells you where the brush went, which is what the
+  brush ring already tells you, and it does not tell you the one thing you
+  actually want to know, which is whether the result looks right. Sculpting and
+  masks live in **§5.5 Paint**.
 - Erosion filter block: on/off, then seven sliders — strength, gully size,
   coverage, detail spread, gully weight, rounding, sediment. No collapsed
   "advanced" drawer: a control worth shipping is worth showing, and one that
@@ -189,6 +194,54 @@ Flyby requests produce a plan card with a path overlay drawn in the viewport
 (waypoints are draggable pebbles), a ▶ preview-playback button, and an
 "Export video…" action wired to the render transport.
 
+### 5.5 Paint
+
+The one part of the document that is a decision rather than a rule. Everything
+else here is a generator, an operator or a threshold; this is where you point.
+
+- **Five targets, one list.** `ground` raises and carves. `smooth` softens.
+  `lowland` / `montane` / `alpine` are the three erosion bands' masks — painting
+  one says *this band's settings apply here*, which is a different and far more
+  useful thing than a brush that deposits gullies: the band's own parameters
+  still decide what the gullies look like, so a painted region reads as part of
+  the same landscape rather than as something dropped onto it.
+- **Three numbers and a polarity.** Strength, size, edge, and a ± toggle. There
+  is no fourth number: size, edge and amount are the whole of a radial brush,
+  and everything a paint program adds beyond them — texture, scatter, angle,
+  jitter — exists to imitate a physical tip, which a mask saying *where a rule
+  applies* has none of. The toggle is separate from the strength because a
+  slider running −1 → 1 would put the useless value in the middle, give every
+  magnitude two positions, and make "a bit stronger" mean two different drag
+  directions depending on which half you were in.
+- **The painted mask and the band's altitude window are one number.** A user has
+  no reason to think of "where the altitude puts this band" and "where I painted
+  it" as separate things, so they are resolved into the single weight the band
+  reads. Positive paint is an *override* — interpolated toward a normalized
+  target, so the three weights still sum to exactly one and no terrace appears
+  along the edge of a stroke. Negative paint is a *removal*: it takes weight
+  away without giving it to anyone, which the filter already reads as "less
+  erosion here". Painting all three away is an off switch you can draw.
+- **A tool, not a mode.** One toggle arms the brush; while armed the first mouse
+  button paints and every other button still orbits, so the camera never becomes
+  unreachable and there is nothing to escape from. A ring on the ground shows
+  the reach, computed from the ray and the terrain it hits rather than guessed
+  from the slider — a size indicator that is wrong at every angle but straight
+  down is worse than none. It turns red when the polarity is negative.
+- **Strokes, not pixels.** The document stores the path and the brush, never the
+  mask. Same choice the rest of the document makes, and the same four things
+  bought: a scene file stays kilobytes, a whole drag is one undo step, the
+  `.muse` transcript can print a stroke and read it back, and the mask is
+  resolution-independent — the 256² you tune at and the 2048² you render at get
+  the same painting rather than the same number of texels. A stroke is evaluated
+  as the brush falloff over the path's own distance field, so how fast the
+  pointer was sampled cannot change the result, and drawing slowly cannot dig
+  deeper than drawing quickly.
+- **Nothing is baked.** The generator, the beds, the gullies, the passes and the
+  plants all stay live underneath; reseeding keeps the painting, and the painting
+  survives a preset. This replaced a shift-click brush that wrote the heights and
+  then snapshotted the whole terrain into an embedded PNG — one click destroyed
+  every one of those.
+
 ## 6. Core Flows
 
 ### 6.1 First launch (the 30-second promise)
@@ -226,6 +279,8 @@ user steps up tiers in Settings.
 | MMB / Space+drag | Pan |
 | Wheel / pinch | Dolly |
 | LMB click | Select; drag gizmo handles to transform |
+| LMB drag (brush armed) | Paint the armed channel; a whole drag is one undo step |
+| Any other button (brush armed) | Still orbits — the brush takes one button, not the viewport |
 | G / R / S | Grab (move) / rotate / scale selected, axis keys X/Y/Z |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
 | Ctrl+D, Del | Duplicate, delete |

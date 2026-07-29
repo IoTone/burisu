@@ -9,6 +9,7 @@ pub mod flyby;
 pub mod io;
 pub mod landform;
 pub mod material;
+pub mod paint;
 pub mod pick;
 pub mod presets;
 pub mod query;
@@ -25,6 +26,7 @@ pub use material::{
     material_beach, material_layers, material_rock_detail, material_sediment, material_vegetation,
     MaterialLayer, GROUND_COVER, MATERIAL_PRESETS,
 };
+pub use paint::{Brush, Masks, PaintTarget, Stroke};
 pub use pick::{pick_scene, PickHit, Ray, TerrainPick};
 pub use presets::{scene_preset, ScenePreset, SCENE_PRESETS};
 pub use query::{Query, QueryResult};

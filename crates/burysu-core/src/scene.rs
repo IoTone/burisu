@@ -92,6 +92,19 @@ pub enum ObjectKind {
         thermal_passes: u32,
         #[serde(default)]
         hydraulic_passes: u32,
+        /// Painted masks, as the strokes that drew them (`paint::Stroke`) —
+        /// never as pixels. Two channels move the ground before the bedding
+        /// operator runs; three say where each erosion band applies.
+        ///
+        /// Like the erosion passes above, these are *non-destructive*: the
+        /// whole chain re-derives from a fresh base whenever anything changes,
+        /// so a stroke can be undone, a brush size can be reconsidered, and
+        /// regenerating with a new seed keeps the painting. That is the whole
+        /// difference from the brush this replaced, which baked the terrain to
+        /// a PNG and took the generator, the bedding, the filter, the passes
+        /// and the plants down with it.
+        #[serde(default)]
+        paint: Vec<crate::paint::Stroke>,
     },
     WaterPlane {
         /// Water level in normalized [0,1] terrain-height units.

@@ -132,31 +132,37 @@ fn gpu_erosion_matches_cpu_reference() {
 }
 
 #[test]
-fn gpu_brush_raises_center() {
+fn gpu_ground_paint_raises_under_the_stroke() {
     let Some((_gpu, device, queue)) = gpu_device() else {
         burysu_gpu::no_adapter("gpu_noise");
         return;
     };
-    let gen = NoiseGen::new(&device, 128);
+    let mut gen = NoiseGen::new(&device, 128);
     gen.generate(&device, &queue, &NoiseParams::default());
     let before = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
-    gen.brush(&device, &queue, [0.5, 0.5], 0.1, 0.2);
+    let masks = burysu_core::paint::rasterize(&[burysu_core::Stroke {
+        target: burysu_core::PaintTarget::Ground,
+        brush: burysu_core::Brush {
+            radius: 0.1,
+            hardness: 0.4,
+            flow: 1.0,
+        },
+        points: vec![[0.5, 0.5]],
+    }]);
+    gen.upload_paint(&queue, &masks);
+    gen.paint_ground(&device, &queue);
     let after = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
     let center = 64 * 128 + 64;
     let corner = 2 * 128 + 2;
-    // Pixel (64,64) sits at uv 64/127 ≈ 0.504, so the gaussian gives
-    // slightly under the full 0.2 amount.
-    let d = (64.0 / 127.0f32 - 0.5) / 0.1;
-    let expected = 0.2 * (-3.0 * 2.0 * d * d).exp();
     assert!(
-        (after[center] - before[center] - expected).abs() < 1e-3,
-        "center bump wrong: {} → {} (expected +{expected})",
+        after[center] > before[center],
+        "the ground under the stroke did not rise: {} → {}",
         before[center],
         after[center]
     );
     assert!(
         (after[corner] - before[corner]).abs() < 1e-6,
-        "corner should be untouched"
+        "a corner nobody painted moved"
     );
 }
 

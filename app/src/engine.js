@@ -30,6 +30,9 @@ import init, {
   burysu_repl,
   burysu_transcript,
   burysu_clear_transcript,
+  burysu_set_brush,
+  burysu_clear_paint,
+  burysu_brush_limits,
 } from '../pkg/burysu.js';
 
 /** Latest engine snapshot: { scene, selected, undo_depth, can_redo, status_line, error } */
@@ -264,6 +267,37 @@ export function flyby(kind, seconds = 12) {
 
 export function stopFlyby() {
   burysu_flyby_stop();
+}
+
+// ---- the brush -----------------------------------------------------------
+//
+// The brush lives in the engine, not in the panel, because the strokes are
+// captured in the viewport by the Rust side: it is the thing holding the
+// pointer, so it has to be the thing that knows what the brush is loaded with.
+// The panel sends settings down and reads the brush back off the snapshot, the
+// same one-way flow as everything else here.
+
+/** Radius bounds and the closed list of paint targets, from the rasterizer. */
+export function brushLimits() {
+  return JSON.parse(burysu_brush_limits());
+}
+
+/**
+ * Set any part of the brush. Fields left out are left alone.
+ *
+ * The panel presents a strength and a ± toggle; the document holds one signed
+ * number, because a signed number is what the mask multiplies by. Splitting it
+ * for display and joining it here keeps the toggle from being a second piece of
+ * state that could disagree with the slider.
+ */
+export function setBrush(patch) {
+  const error = burysu_set_brush(JSON.stringify(patch));
+  if (error) toast(error, 'error');
+}
+
+/** Erase one channel's strokes, or the whole painting. One undo step. */
+export function clearPaint(target) {
+  burysu_clear_paint(target ?? undefined);
 }
 
 /** The starter scenes the Create rail offers. */

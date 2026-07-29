@@ -4,7 +4,7 @@
 //! model — does the scene-relative resolution. Both the surface-syntax
 //! parser (typed DSL) and the Tier-0 NL interpreter produce these `Action`s.
 
-use burysu_core::LandShape;
+use burysu_core::{LandShape, PaintTarget};
 use serde::{Deserialize, Serialize};
 
 pub const DSL_VERSION: u32 = 1;
@@ -19,7 +19,8 @@ pub const DSL_VERSION: u32 = 1;
 /// unhelpful, never wrong about the scene.
 pub const VOCABULARY: &str = r#"Reply with ONLY a JSON array of actions. No prose, no code fence.
 Each action is an object with an "op" field:
-{"op":"terrain","style":S,"scale":"small"|"medium"|"large","seed":<int|null>}
+{"op":"terrain","style":S,"scale":"small"|"medium"|"large","seed":<int|null>,
+   "height":<0.05-2|null>}   "height" overrides the scale word's exaggeration
    S = mountains|hills|dunes|moonscape|volcano|snowy|plains|mesa|canyon
 {"op":"preset","name":P}   P = alpine|foothills|canyon|monument|island|fjord|ashfields|moonscape
 {"op":"structure","shape":"plain"|"island"|"coast"|"rift"|"dome"|"crater",
@@ -40,7 +41,17 @@ Each action is an object with an "op" field:
 {"op":"set_water","level":<same as water>}   moves the water instead of adding
 {"op":"sky","preset":"clear-day"|"dusk"|"night"|"overcast"}
 {"op":"material","material":"verdant"|"desert"|"volcanic"|"arctic"}
-{"op":"erode","kind":"thermal"|"hydraulic","amount":"light"|"medium"|"heavy"}
+{"op":"erode","kind":"thermal"|"hydraulic","amount":"light"|"medium"|"heavy",
+   "passes":<int|null>}   "passes" is an exact count and wins over "amount"
+{"op":"paint","target":"ground"|"smooth"|"lowland"|"montane"|"alpine",
+   "radius":<0.01-0.5>,"hardness":<0-1>,"flow":<-1..1>,"path":[[u,v],...]}
+{"op":"paint","clear":true,"target":<one of the above|null>}
+   Paint puts a brush stroke on the map. "ground" raises where flow is
+   positive and carves where it is negative; "smooth" softens and ignores the
+   sign; the three band names say *where that erosion band applies*, positive
+   claiming the ground for it and negative giving it up. u and v run 0-1 across
+   the map. Prefer a slider over a stroke unless the request is about a
+   *place* — "no gullies on the plateau" is paint, "deeper gullies" is not.
 {"op":"object","shape":"sphere"|"cube"|"cylinder"|"cone"|"torus","count":<1-32>}
 {"op":"flyby","kind":"orbit"|"flyover"|"through_valley","duration_s":<float>}
 {"op":"move","id":<int>,"to":[x,y,z]}   {"op":"move","id":<int>,"by":[x,y,z]}
@@ -64,6 +75,14 @@ pub enum Action {
         scale: Scale,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seed: Option<u32>,
+        /// Vertical exaggeration, overriding the one the scale word implies.
+        ///
+        /// A word cannot carry a number the Terrain Lab's slider can reach, so
+        /// without this the recorder wrote a `scale=` that rounded the height
+        /// back to one of three values — a transcript that replayed at a
+        /// different height than it recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<f32>,
     },
     Water {
         #[serde(default)]
@@ -85,6 +104,13 @@ pub enum Action {
         kind: Erosion,
         #[serde(default)]
         amount: Amount,
+        /// Exact pass count, overriding `amount`.
+        ///
+        /// Same reason as `Terrain::height`: light/medium/heavy is the right
+        /// vocabulary for someone describing what they want, and the wrong one
+        /// for recording what the slider was actually set to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        passes: Option<u32>,
     },
     /// Remove one object by id (control verb, for scripted/external use).
     Remove {
@@ -188,7 +214,11 @@ pub enum Action {
         /// across the bands, so a `zone` does not change where it lands.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         concentration: Option<f32>,
-        /// Likewise shared — a band that is off deposits nothing anyway.
+        /// Per band, like `strength` and `protect_flats`: deposition is the
+        /// half of erosion that does not follow the carving, so the alluvium
+        /// in a valley floor is not the alluvium on a summit. (This said
+        /// "shared" for a while and the compiler never agreed with it — see
+        /// the `shape` closure in `compile`.)
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sediment: Option<f32>,
         /// Slope below which nothing is carved.
@@ -215,6 +245,38 @@ pub enum Action {
     SetWater {
         #[serde(default)]
         level: Level,
+    },
+    /// A painted stroke, or a wipe.
+    ///
+    /// The one statement in the language that carries *coordinates*. Everything
+    /// else names a setting, because the point of the DSL is that the model
+    /// picks from a menu rather than dialling numbers — but a painting is a
+    /// path, and a transcript that could not print one would replay as a
+    /// different scene. So this exists first for the macro recorder, and only
+    /// incidentally for a model to write by hand.
+    ///
+    /// The target reuses `burysu_core::PaintTarget` rather than restating it
+    /// here. It already serializes as one of five closed words, which is what a
+    /// DSL vocabulary needs; a second copy of the same five would only be a
+    /// second place for them to drift.
+    Paint {
+        /// Wipe instead of drawing. Alone it clears every channel; with a
+        /// target, only that one's strokes.
+        #[serde(default)]
+        clear: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<PaintTarget>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hardness: Option<f32>,
+        /// Signed: the panel splits it into a strength and a ± toggle, but one
+        /// number is what the mask multiplies by, so one number is what travels.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flow: Option<f32>,
+        /// The path, in map uv. A single point is a legal path — that is a dab.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        path: Vec<[f32; 2]>,
     },
     /// A camera path. Not an edit: it produces no commands and there is
     /// nothing for undo to take back — the compiler reports it as a post-op
@@ -406,6 +468,35 @@ impl Action {
                 }
             }
             Action::Water { level } => format!("Add water at {}", level.word()),
+            Action::Paint {
+                clear,
+                target,
+                path,
+                flow,
+                ..
+            } => match (clear, target) {
+                (true, Some(t)) => format!("Erase the {} painting", t.word()),
+                (true, None) => "Erase every painting".to_string(),
+                (false, t) => {
+                    let word = t.unwrap_or(PaintTarget::Ground).word();
+                    // Say which way the brush was pointing: "raise" and "carve"
+                    // are what the ± toggle means to someone reading a plan
+                    // card, and "paint ground −0.7" is not.
+                    let verb = match (word, flow.unwrap_or(0.7) < 0.0) {
+                        ("ground", true) => "Carve",
+                        ("ground", false) => "Raise",
+                        ("smooth", _) => "Soften",
+                        (_, true) => "Clear erosion from",
+                        (_, false) => "Paint",
+                    };
+                    let where_ = if word == "ground" || word == "smooth" {
+                        String::new()
+                    } else {
+                        format!(" the {word} band over")
+                    };
+                    format!("{verb}{where_} {} point(s)", path.len())
+                }
+            },
             Action::Object { shape, count } => {
                 if *count == 1 {
                     format!("Add a {}", shape.word())
@@ -415,9 +506,14 @@ impl Action {
             }
             Action::Sky { preset } => format!("Set the sky to {}", preset.as_str()),
             Action::Material { material } => format!("Paint the terrain {}", material.as_str()),
-            Action::Erode { kind, amount } => {
-                format!("Apply {} {} erosion", amount.word(), kind.word())
-            }
+            Action::Erode {
+                kind,
+                amount,
+                passes,
+            } => match passes {
+                Some(n) => format!("Apply {n} {} erosion passes", kind.word()),
+                None => format!("Apply {} {} erosion", amount.word(), kind.word()),
+            },
             Action::Remove { id } => format!("Remove #{id}"),
             Action::Move { id, to, by } => match (to, by) {
                 (Some(t), _) => format!("Move #{id} to ({:.2}, {:.2}, {:.2})", t[0], t[1], t[2]),

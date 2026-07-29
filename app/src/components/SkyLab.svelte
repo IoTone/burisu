@@ -14,7 +14,9 @@
 
   let dot = $derived.by(() => {
     if (!sky) return { x: R, y: R };
-    const r = R * (1 - sky.sun_elevation / 90);
+    // The rim *is* the horizon, so a sun below it has nowhere further to go:
+    // clamp to the rim and let the colour say which side of it the sun is on.
+    const r = Math.min(R, R * (1 - sky.sun_elevation / 90));
     const a = (sky.sun_azimuth * Math.PI) / 180;
     return { x: R + r * Math.sin(a), y: R - r * Math.cos(a) };
   });
@@ -64,10 +66,13 @@
         <button class="tiny" onclick={() => applyPreset(sky.preset)} title="Drop overrides">↺ preset</button>
       {/if}
     </div>
+    <!-- The dome is the fast way to place the sun, not the only way: the two
+         sliders below hold the same numbers and are what a keyboard reaches.
+         So it is hidden from assistive technology rather than described to it
+         — a 2D drag surface has no honest ARIA role, and inventing one that
+         cannot be operated is worse than pointing at the controls that can. -->
     <svg
-      width={R * 2} height={R * 2} class="dome-svg"
-      role="slider" aria-label="Sun position"
-      aria-valuetext="azimuth {sky.sun_azimuth}°, elevation {sky.sun_elevation}°"
+      width={R * 2} height={R * 2} class="dome-svg" aria-hidden="true"
       onpointerdown={(e) => { firstMove = true; dragging = true; e.currentTarget.setPointerCapture(e.pointerId); domePointer(e, e.currentTarget); }}
       onpointermove={(e) => dragging && domePointer(e, e.currentTarget)}
       onpointerup={() => (dragging = false)}
@@ -78,9 +83,23 @@
       <line x1={R} y1="4" x2={R} y2={R * 2 - 4} class="ring" />
       <line x1="4" y1={R} x2={R * 2 - 4} y2={R} class="ring" />
       <text x={R} y="13" class="lbl">N</text>
-      <circle cx={dot.x} cy={dot.y} r="9" fill="#f7d67c" stroke="#b8860b" />
+      <circle cx={dot.x} cy={dot.y} r="9"
+        fill={sky.sun_elevation < 0 ? '#3a3f4b' : '#f7d67c'}
+        stroke={sky.sun_elevation < 0 ? '#6b7180' : '#b8860b'} />
     </svg>
-    <p class="muted small">azimuth {sky.sun_azimuth}° · elevation {sky.sun_elevation}°</p>
+    <!-- These replace a read-only line that printed the same two numbers.
+         Same row count, and the sun can now be set to a figure rather than
+         only dragged to one — "due west at ten degrees" was unreachable. -->
+    <label>azimuth <b>{sky.sun_azimuth}°</b>
+      <input type="range" min="0" max="359" step="1" value={sky.sun_azimuth}
+        onpointerdown={() => (firstMove = true)}
+        oninput={(e) => setSun(+e.target.value, sky.sun_elevation)} />
+    </label>
+    <label>elevation <b>{sky.sun_elevation}°</b>
+      <input type="range" min="-10" max="90" step="1" value={sky.sun_elevation}
+        onpointerdown={() => (firstMove = true)}
+        oninput={(e) => setSun(sky.sun_azimuth, +e.target.value)} />
+    </label>
     <label>sun brightness <b>{params.sun_intensity.toFixed(2)}</b>
       <input type="range" min="0" max="1.5" step="0.01" value={params.sun_intensity}
         onpointerdown={() => (firstMove = true)}

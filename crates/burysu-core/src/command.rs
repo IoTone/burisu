@@ -9,6 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::paint::{sanitize_strokes, Stroke};
 use crate::scene::{Object, ObjectId, ObjectKind, Scene, Sky, Transform};
 
 /// FR-SCN-4: minimum undo depth 64; we keep a healthy multiple.
@@ -52,6 +53,18 @@ pub enum Command {
     SetKind {
         id: ObjectId,
         kind: ObjectKind,
+    },
+    /// Replace a terrain's painted strokes.
+    ///
+    /// The whole list rather than an append, because a stroke in progress
+    /// grows point by point and the inverse of "grew by one point" is
+    /// bookkeeping nobody can read. The list is small — a path is a few dozen
+    /// coordinates — and the gesture bracket already folds a drag's worth of
+    /// these into one undo step, so the cost is a few kilobytes moved during
+    /// a stroke and one entry in the history after it.
+    Paint {
+        id: ObjectId,
+        strokes: Vec<Stroke>,
     },
     SetSky {
         sky: Sky,
@@ -101,6 +114,7 @@ enum Patch {
     SetHidden { id: ObjectId, hidden: bool },
     SetLocked { id: ObjectId, locked: bool },
     SetKind { id: ObjectId, kind: ObjectKind },
+    SetPaint { id: ObjectId, strokes: Vec<Stroke> },
     SetSky { sky: Sky },
 }
 
@@ -144,6 +158,17 @@ impl Patch {
                 let o = scene.get_mut(id).expect("patch target vanished");
                 let prev = std::mem::replace(&mut o.kind, kind);
                 Patch::SetKind { id, kind: prev }
+            }
+            Patch::SetPaint { id, strokes } => {
+                let o = scene.get_mut(id).expect("patch target vanished");
+                // Only a terrain carries paint. Anything else is a no-op that
+                // still has to hand back a working inverse, so it swaps with
+                // an empty list and undoes to an empty list.
+                let prev = match &mut o.kind {
+                    ObjectKind::Terrain { paint, .. } => std::mem::replace(paint, strokes),
+                    _ => Vec::new(),
+                };
+                Patch::SetPaint { id, strokes: prev }
             }
             Patch::SetSky { sky } => {
                 let prev = std::mem::replace(&mut scene.sky, sky);
@@ -298,6 +323,50 @@ impl Document {
             Ok(vec![Event::ObjectChanged { id }])
         } else {
             self.dispatch(Command::SetTransform { id, transform })
+        }
+    }
+
+    /// Replace a terrain's strokes, coalescing with the previous paint edit of
+    /// the same object during a gesture.
+    ///
+    /// A stroke grows point by point, so a drag dispatches dozens of these; each
+    /// one's inverse is the list as it stood before that point, and every one of
+    /// those but the first is an intermediate nobody wants to undo to. Keeping
+    /// the first inverse and overwriting the rest makes a whole stroke one step
+    /// and one entry — which matters twice over here, because a paint inverse
+    /// carries the entire stroke list and thirty of them on a well-painted map is
+    /// real memory for a state no one can reach.
+    ///
+    /// Grouping would also have made the drag one *step*, but not one *entry*:
+    /// the count in the status bar would have read thirty, which is the number of
+    /// times the pointer moved rather than the number of things you can take
+    /// back.
+    pub fn set_paint(
+        &mut self,
+        id: ObjectId,
+        strokes: Vec<Stroke>,
+        coalesce: bool,
+    ) -> Result<Vec<Event>, CommandError> {
+        let Some(object) = self.scene.get(id) else {
+            return Err(CommandError::NoSuchObject(id));
+        };
+        if object.locked {
+            return Err(CommandError::Locked(id));
+        }
+        let coalescing = coalesce
+            && matches!(self.undo_stack.last().map(|s| &s.patch), Some(Patch::SetPaint { id: prev, .. }) if *prev == id);
+        if coalescing {
+            // Keep the existing inverse — the painting as it was before the
+            // stroke began — and just move the strokes forward.
+            if let Some(ObjectKind::Terrain { paint, .. }) =
+                self.scene.get_mut(id).map(|o| &mut o.kind)
+            {
+                *paint = sanitize_strokes(&strokes);
+            }
+            self.redo_stack.clear();
+            Ok(vec![Event::ObjectChanged { id }])
+        } else {
+            self.dispatch(Command::Paint { id, strokes })
         }
     }
 
@@ -457,6 +526,20 @@ impl Document {
                     vec![Event::ObjectChanged { id }],
                 )
             }
+            Command::Paint { id, strokes } => {
+                self.require_unlocked(id)?;
+                // Trimmed here rather than at the renderer, so what the
+                // document holds is what the rasterizer will draw and the two
+                // can never disagree about a stroke the file happened to
+                // contain.
+                (
+                    Patch::SetPaint {
+                        id,
+                        strokes: sanitize_strokes(&strokes),
+                    },
+                    vec![Event::ObjectChanged { id }],
+                )
+            }
             Command::SetSky { sky } => (Patch::SetSky { sky }, vec![Event::SkyChanged]),
         })
     }
@@ -491,6 +574,7 @@ mod tests {
             vegetation: None,
             thermal_passes: 0,
             hydraulic_passes: 0,
+            paint: Vec::new(),
         }
     }
 
@@ -579,6 +663,94 @@ mod tests {
         };
         assert_ne!(copy, id);
         assert_eq!(doc.scene.get(copy).unwrap().name, "hill copy");
+    }
+
+    /// A whole stroke is one thing to take back, and one thing on the stack.
+    /// The count in the status bar has to be the number of undoable steps, not
+    /// the number of times the pointer moved.
+    #[test]
+    fn a_paint_stroke_coalesces_to_one_undo() {
+        use crate::paint::{Brush, PaintTarget, Stroke};
+        let mut doc = Document::default();
+        let id = add(
+            &mut doc,
+            "hill",
+            ObjectKind::Terrain {
+                source: crate::scene::TerrainSource::Procedural(Default::default()),
+                size: 256,
+                height_scale: 0.55,
+                material: String::new(),
+                strata: None,
+                erosion: None,
+                vegetation: None,
+                thermal_passes: 0,
+                hydraulic_passes: 0,
+                paint: Vec::new(),
+            },
+        );
+        let start = doc.undo_depth();
+        let mut stroke = Stroke::new(PaintTarget::Ground, Brush::default(), [0.2, 0.2]);
+        for i in 0..20 {
+            stroke.points.push([0.2 + i as f32 * 0.02, 0.2]);
+            doc.set_paint(id, vec![stroke.clone()], i > 0).unwrap();
+        }
+        assert_eq!(
+            doc.undo_depth(),
+            start + 1,
+            "a stroke should be one undo step and one entry"
+        );
+        let painted = match &doc.scene.get(id).unwrap().kind {
+            ObjectKind::Terrain { paint, .. } => paint.clone(),
+            _ => unreachable!(),
+        };
+        assert_eq!(painted.len(), 1);
+        assert_eq!(painted[0].points.len(), 21);
+
+        // And one undo returns to *before the stroke*, not to a point in it.
+        doc.undo();
+        match &doc.scene.get(id).unwrap().kind {
+            ObjectKind::Terrain { paint, .. } => assert!(paint.is_empty(), "{paint:?}"),
+            _ => unreachable!(),
+        }
+        // Redo puts the whole stroke back.
+        doc.redo();
+        match &doc.scene.get(id).unwrap().kind {
+            ObjectKind::Terrain { paint, .. } => assert_eq!(paint[0].points.len(), 21),
+            _ => unreachable!(),
+        }
+    }
+
+    /// A second stroke is a second step — the coalescing must not swallow it.
+    #[test]
+    fn a_second_stroke_is_its_own_step() {
+        use crate::paint::{Brush, PaintTarget, Stroke};
+        let mut doc = Document::default();
+        let id = add(
+            &mut doc,
+            "hill",
+            ObjectKind::Terrain {
+                source: crate::scene::TerrainSource::Procedural(Default::default()),
+                size: 256,
+                height_scale: 0.55,
+                material: String::new(),
+                strata: None,
+                erosion: None,
+                vegetation: None,
+                thermal_passes: 0,
+                hydraulic_passes: 0,
+                paint: Vec::new(),
+            },
+        );
+        let dab = |u: f32| Stroke::new(PaintTarget::Ground, Brush::default(), [u, 0.5]);
+        let start = doc.undo_depth();
+        doc.set_paint(id, vec![dab(0.3)], false).unwrap();
+        doc.set_paint(id, vec![dab(0.3), dab(0.7)], false).unwrap();
+        assert_eq!(doc.undo_depth(), start + 2);
+        doc.undo();
+        match &doc.scene.get(id).unwrap().kind {
+            ObjectKind::Terrain { paint, .. } => assert_eq!(paint.len(), 1),
+            _ => unreachable!(),
+        }
     }
 
     #[test]

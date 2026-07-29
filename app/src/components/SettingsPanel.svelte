@@ -19,6 +19,7 @@
   import Section from './Section.svelte';
   import PresetRail from './PresetRail.svelte';
   import TerrainLab from './TerrainLab.svelte';
+  import PaintLab from './PaintLab.svelte';
   import MaterialLab from './MaterialLab.svelte';
   import SkyLab from './SkyLab.svelte';
   import ObjectsDrawer from './ObjectsDrawer.svelte';
@@ -50,7 +51,7 @@
   // Three open at boot: a starting point, the ground, and what it is made of.
   // Everything else is one click away and stays shut until asked for.
   let open = $state({
-    scene: true, land: true, material: true,
+    scene: true, land: true, paint: false, material: true,
     sky: false, objects: false, camera: false,
   });
 
@@ -80,6 +81,15 @@
 
   <Section title="Land" bind:open={open.land}>
     {#snippet children()}<TerrainLab />{/snippet}
+  </Section>
+
+  <!-- After Land and before Material, which is where it acts: two of the five
+       channels move the ground before the beds are laid, and the other three
+       tell the erosion bands where they apply. Its own section rather than a
+       corner of Land, because it is a tool you pick up and put down, and Land
+       is a stack of settings that are always on. -->
+  <Section title="Paint" bind:open={open.paint}>
+    {#snippet children()}<PaintLab />{/snippet}
   </Section>
 
   <Section title="Material" bind:open={open.material}>
@@ -129,8 +139,8 @@
         {/each}
       </div>
       <p class="muted small">
-        Drag to orbit, wheel to zoom, click to select. Shift or ctrl and click
-        raises or lowers the ground.
+        Drag to orbit, wheel to zoom, click to select. With the brush armed the
+        first button paints and any other one still orbits.
       </p>
     {/snippet}
   </Section>

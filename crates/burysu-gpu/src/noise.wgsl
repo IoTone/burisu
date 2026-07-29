@@ -325,30 +325,105 @@ fn beach_main(@builtin(global_invocation_id) gid: vec3u) {
   heights[i] = range.x + terrace(unit, EP.water) * span;
 }
 
-// ---- brush (M3): gaussian raise/lower, in place on `heights` ----
-struct BrushParams {
+// ---- painted masks: the ground channels ----
+//
+// The band channels are read by the erosion filter instead, out of the tail of
+// its own parameter block — see erosion.wgsl for why they had to travel that
+// way rather than as a fifth buffer.
+//
+// This replaced a single-click gaussian brush that wrote the heights and then
+// had the host snapshot the whole terrain into an embedded PNG. That made one
+// shift-click destroy the generator, the bedding, the erosion filter, the
+// simulated passes and the plants — everything the document knew about how the
+// landscape was made. Strokes are re-applied from the document on every
+// rebuild instead, so nothing upstream is lost and every stroke is still there
+// to undo.
+struct PaintParams {
   size: u32,
   _a: u32,
   _b: u32,
   _c: u32,
-  cx: f32,
-  cz: f32,
-  radius: f32,
+  // Ground: how deep a full-strength stroke digs, as a fraction of the
+  // terrain's own relief. Smooth: how far toward the local average one pass
+  // pulls. Both come from the host so the constants live in one place — the
+  // Rust reference — rather than in two that can drift.
   amount: f32,
+  _d: f32,
+  _e: f32,
+  _f: f32,
 };
 
-@group(0) @binding(6) var<storage, read> BP: BrushParams;
+@group(0) @binding(6) var<storage, read> PP: PaintParams;
+// Two channels, ground then smooth, at PAINT_RES² each. Fixed resolution:
+// burysu_core::paint::PAINT_RES, asserted equal on the host.
+@group(0) @binding(7) var<storage, read> paint_mask: array<f32>;
 
+const PAINT_RES: i32 = 512;
+
+// Bilinear, edges clamped. Mirrors `Masks::sample` in the Rust reference,
+// including the texel-*centre* convention: uv 0 is the middle of the first
+// texel, so a stroke drawn on the edge of the map lands on the edge of the
+// map.
+fn mask_at(channel: u32, uv: vec2f) -> f32 {
+  let n = PAINT_RES;
+  let base = i32(channel) * n * n;
+  let last = f32(n - 1);
+  let fx = uv.x * last;
+  let fy = uv.y * last;
+  let x0 = clamp(i32(floor(fx)), 0, n - 1);
+  let y0 = clamp(i32(floor(fy)), 0, n - 1);
+  let x1 = min(x0 + 1, n - 1);
+  let y1 = min(y0 + 1, n - 1);
+  let tx = clamp(fx - f32(x0), 0.0, 1.0);
+  let ty = clamp(fy - f32(y0), 0.0, 1.0);
+  let a = paint_mask[base + y0 * n + x0];
+  let b = paint_mask[base + y0 * n + x1];
+  let c = paint_mask[base + y1 * n + x0];
+  let d = paint_mask[base + y1 * n + x1];
+  let top = a + tx * (b - a);
+  let bot = c + tx * (d - c);
+  return top + ty * (bot - top);
+}
+
+// The mask's own uv: texel centres over the terrain grid, so the painting
+// lands where the pointer was rather than half a texel off it.
+fn paint_uv(gid: vec3u) -> vec2f {
+  let inv = 1.0 / f32(max(PP.size, 2u) - 1u);
+  return vec2f(f32(gid.x) * inv, f32(gid.y) * inv);
+}
+
+// Raise and carve. Scaled by the terrain's current relief rather than by an
+// absolute height, for the same reason the talus threshold is a slope: the
+// generator's output range depends on its octaves and its landform, so a fixed
+// figure would gouge a plain and scratch a mountain range.
 @compute @workgroup_size(8, 8)
-fn brush_main(@builtin(global_invocation_id) gid: vec3u) {
-  if (gid.x >= BP.size || gid.y >= BP.size) { return; }
-  let inv = 1.0 / f32(BP.size - 1u);
-  let u = f32(gid.x) * inv;
-  let v = f32(gid.y) * inv;
-  let dx = (u - BP.cx) / BP.radius;
-  let dz = (v - BP.cz) / BP.radius;
-  let d2 = dx * dx + dz * dz;
-  if (d2 < 4.0) {
-    heights[gid.y * BP.size + gid.x] += BP.amount * exp(-3.0 * d2);
+fn ground_main(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= PP.size || gid.y >= PP.size) { return; }
+  let range = minmax[0];
+  let span = max(range.y - range.x, 1e-6);
+  heights[gid.y * PP.size + gid.x] += mask_at(0u, paint_uv(gid)) * span * PP.amount;
+}
+
+// Soften: one 3×3 box average, mixed in by the mask. Reads the erosion
+// ping-pong pair, because a neighbourhood operator cannot run in place.
+@compute @workgroup_size(8, 8)
+fn smooth_main(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= PP.size || gid.y >= PP.size) { return; }
+  let i = gid.y * PP.size + gid.x;
+  let h = erode_src[i];
+  let w = mask_at(1u, paint_uv(gid)) * PP.amount;
+  if (w <= 0.0) {
+    erode_dst[i] = h;
+    return;
   }
+  let n = i32(PP.size);
+  var sum = 0.0;
+  for (var dy = -1; dy <= 1; dy++) {
+    for (var dx = -1; dx <= 1; dx++) {
+      let sx = u32(clamp(i32(gid.x) + dx, 0, n - 1));
+      let sy = u32(clamp(i32(gid.y) + dy, 0, n - 1));
+      sum += erode_src[sy * PP.size + sx];
+    }
+  }
+  erode_dst[i] = h + (sum / 9.0 - h) * w;
 }

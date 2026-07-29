@@ -9,8 +9,8 @@
 //! lake" resolves the lake against the just-made mountains).
 
 use burysu_core::{
-    Command, Document, ErosionFilter, Heightmap, Landform, NoiseKind, NoiseParams, ObjectId,
-    ObjectKind, Scene, Sky, Strata, TerrainSource, Transform,
+    Brush, Command, Document, ErosionFilter, Heightmap, Landform, NoiseKind, NoiseParams, ObjectId,
+    ObjectKind, PaintTarget, Scene, Sky, Strata, Stroke, TerrainSource, Transform,
 };
 
 use crate::dsl::*;
@@ -95,8 +95,17 @@ impl Lowered {
 
 fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Result<Lowered, String> {
     Ok(match action {
-        Action::Terrain { style, scale, seed } => {
-            let (size, height_scale) = scale_size_height(*scale);
+        Action::Terrain {
+            style,
+            scale,
+            seed,
+            height,
+        } => {
+            let (size, from_scale) = scale_size_height(*scale);
+            // An explicit height wins over the one the scale word implies, and
+            // is clamped to the same range the Terrain Lab's slider offers so a
+            // hand-edited script cannot ask for a cliff face.
+            let height_scale = height.map_or(from_scale, |h| h.clamp(0.05, 2.0));
             let params = NoiseParams {
                 kind: style_noise(*style),
                 seed: seed.unwrap_or(0),
@@ -192,6 +201,7 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
                         vegetation: None,
                         thermal_passes: 0,
                         hydraulic_passes: 0,
+                        paint: Vec::new(),
                     },
                     transform: Transform::default(),
                 }],
@@ -267,14 +277,21 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
             None => return Err("No terrain to paint yet.".into()),
         },
 
-        Action::Erode { kind, amount } => Lowered {
+        Action::Erode {
+            kind,
+            amount,
+            passes,
+        } => Lowered {
             commands: Vec::new(),
             erosions: vec![(
                 match kind {
                     Erosion::Thermal => "thermal".into(),
                     Erosion::Hydraulic => "hydraulic".into(),
                 },
-                amount.passes(),
+                // An exact count wins over the word, so a recorded transcript
+                // replays the pass count the slider was on rather than the
+                // nearest of three adjectives.
+                passes.unwrap_or_else(|| amount.passes()),
             )],
             flyby: None,
         },
@@ -432,6 +449,49 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
             None => return Err("No terrain to plant yet.".into()),
         },
 
+        Action::Paint {
+            clear,
+            target,
+            radius,
+            hardness,
+            flow,
+            path,
+        } => {
+            let Some((id, kind)) = terrain_kind(scene) else {
+                return Err("there is no terrain to paint on".into());
+            };
+            let ObjectKind::Terrain {
+                paint: existing, ..
+            } = kind
+            else {
+                unreachable!("terrain_kind returns a terrain")
+            };
+            let strokes = if *clear {
+                // Naming a channel clears that one alone. Without a name the
+                // whole painting goes — which is destructive, but it is also
+                // undoable, and a word that means "clear" should not need a
+                // qualifier to do it.
+                match target {
+                    Some(t) => existing.into_iter().filter(|s| s.target != *t).collect(),
+                    None => Vec::new(),
+                }
+            } else {
+                let target = target.unwrap_or(PaintTarget::Ground);
+                let d = Brush::default();
+                let mut next = existing;
+                next.push(Stroke {
+                    target,
+                    brush: Brush {
+                        radius: radius.unwrap_or(d.radius),
+                        hardness: hardness.unwrap_or(d.hardness),
+                        flow: flow.unwrap_or(d.flow),
+                    },
+                    points: path.clone(),
+                });
+                next
+            };
+            Lowered::cmds(vec![Command::Paint { id, strokes }])
+        }
         Action::Filter {
             off,
             on,

@@ -86,6 +86,7 @@ fn main() -> Result<(), String> {
             vegetation: (scene_name != "mesa").then(Vegetation::default),
             thermal_passes: 0,
             hydraulic_passes: 0,
+            paint: Vec::new(),
         },
         transform: Transform::default(),
     })
