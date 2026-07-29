@@ -1329,3 +1329,110 @@ fn steep_shores_get_no_shallow_water() {
          {gentle:.0}) — the shallows are being painted on a wall"
     );
 }
+
+/// The relief brush has to change the ground you can *see*, which means it has
+/// to run after the thing that draws it.
+///
+/// It used to run before the erosion filter, alongside the height brush. That
+/// is right for height — a raised ridge should be weathered by everything below
+/// it — and exactly wrong for relief, whose whole subject is the fine detail
+/// the filter then regenerates. Softening the base and re-running the filter
+/// put the detail straight back, so the brush appeared to do nothing.
+#[test]
+fn the_relief_brush_reaches_the_finished_ground() {
+    use burysu_core::paint::{Brush, PaintTarget, Stroke};
+    use burysu_core::{
+        Command, Document, ErosionFilter, NoiseParams, ObjectKind, TerrainSource, Transform,
+    };
+
+    let _gpu = burysu_gpu::gpu_test_lock();
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    const W: usize = 320;
+    const H: usize = 240;
+    let Some(mut renderer) = pollster::block_on(async {
+        Renderer::new_offscreen(&instance, W as u32, H as u32)
+            .await
+            .ok()
+    }) else {
+        burysu_gpu::no_adapter("render_offscreen");
+        return;
+    };
+    let camera = OrbitCamera::default();
+
+    let scene = |paint: Vec<Stroke>| ObjectKind::Terrain {
+        source: TerrainSource::Procedural(NoiseParams::default()),
+        size: 256,
+        height_scale: 0.55,
+        material: "verdant".into(),
+        strata: None,
+        // The filter on, which is the case that matters: it is the thing that
+        // was overwriting the brush.
+        erosion: Some(ErosionFilter::default()),
+        vegetation: None,
+        thermal_passes: 0,
+        hydraulic_passes: 0,
+        paint,
+    };
+
+    let mut doc = Document::default();
+    doc.dispatch(Command::AddObject {
+        name: "terrain".into(),
+        kind: scene(Vec::new()),
+        transform: Transform::default(),
+    })
+    .unwrap();
+    let id = doc.scene.objects[0].id;
+    let frame = |r: &mut Renderer, d: &Document| {
+        r.sync_scene(&d.scene).unwrap();
+        pollster::block_on(r.render_offscreen(&camera, 0.0, false)).unwrap()
+    };
+    let plain = frame(&mut renderer, &doc);
+
+    // A broad soften over the middle of the map.
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: scene(vec![Stroke {
+            target: PaintTarget::Smooth,
+            brush: Brush {
+                radius: 0.45,
+                hardness: 0.8,
+                flow: 1.0,
+            },
+            points: vec![[0.5, 0.5]],
+        }]),
+    })
+    .unwrap();
+    let softened = frame(&mut renderer, &doc);
+
+    // High-frequency energy in the middle of the frame, where the stroke is.
+    // *Not* "did the frame change" — softening the base also changes the frame,
+    // because the filter then cuts its gullies into different ground. What
+    // distinguishes the two positions is whether the detail actually goes
+    // away, so that is what this measures.
+    let detail = |px: &[u8]| {
+        let lum = |i: usize| {
+            let p = &px[i * 4..];
+            0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
+        };
+        let mut acc = 0.0f32;
+        let mut n = 0.0f32;
+        for y in H / 3..H * 2 / 3 {
+            for x in W / 3..W * 2 / 3 {
+                let i = y * W + x;
+                acc += (4.0 * lum(i) - lum(i - 1) - lum(i + 1) - lum(i - W) - lum(i + W)).abs();
+                n += 1.0;
+            }
+        }
+        acc / n
+    };
+    let (before, after) = (detail(&plain), detail(&softened));
+    // 0.60 sits between the two behaviours this pins. As shipped the ratio is
+    // 0.47; one pass running ahead of the filter — where relief used to sit —
+    // measures 0.76, which is a real change and far too small to be a tool.
+    assert!(
+        after < before * 0.60,
+        "a full-strength soften left {after:.2} of detail against {before:.2} — \
+         either the brush is running before the filter, which puts the detail \
+         straight back, or it is not running enough passes to be visible"
+    );
+}

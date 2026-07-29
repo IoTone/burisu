@@ -1169,15 +1169,19 @@ impl Renderer {
                     self.paint_cache = paint.clone();
                 }
                 self.noise.upload_paint(&self.queue, &self.paint_masks);
-                // Sculpting comes first, before the bedding and the gullies, so
+                // Height comes first, before the bedding and the gullies, so
                 // the benches follow the shape that was drawn and the gullies
-                // cut down into it. Smoothing follows the raising, so a stroke
-                // can soften what the one before it built.
+                // cut down into it. A raised ridge should be weathered by
+                // everything below it — that is what makes it read as part of
+                // the landscape rather than as something dropped on it.
+                //
+                // Relief is the opposite case and runs last, below. It is about
+                // *fine detail*, and the filter's whole job is to put fine
+                // detail there — so softening the base and then running the
+                // filter regenerated exactly what had just been removed, and
+                // the brush looked like it did nothing at all.
                 if self.paint_masks.has(0) {
                     self.noise.paint_ground(&self.device, &self.queue);
-                }
-                if self.paint_masks.has(1) {
-                    self.noise.paint_smooth(&self.device, &self.queue);
                 }
                 // One pass carries both the bedding and the gullies, and
                 // either one alone is reason to run it: the strata operator
@@ -1199,6 +1203,12 @@ impl Renderer {
                 }
                 if hydraulic > 0 {
                     self.erode(ErosionKind::Hydraulic, hydraulic);
+                }
+                // Relief, on the finished ground: soften takes the gullies
+                // down, sharpen deepens them. Before the beach, so the strand
+                // is still planed out of whatever the brush left.
+                if self.paint_masks.has(1) {
+                    self.noise.paint_smooth(&self.device, &self.queue);
                 }
                 // Last, so the strand is planed out of the finished ground
                 // rather than being cut and then re-gullied.

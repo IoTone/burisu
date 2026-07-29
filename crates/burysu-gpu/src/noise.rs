@@ -3,7 +3,9 @@
 //! tests can validate GPU output against the burysu-core CPU reference
 //! without a window (FSD §7).
 
-use burysu_core::paint::{Masks, CHANNELS, CHANNEL_LEN, GROUND_DEPTH, PAINT_RES, SMOOTH_RATE};
+use burysu_core::paint::{
+    Masks, CHANNELS, CHANNEL_LEN, GROUND_DEPTH, PAINT_RES, SMOOTH_PASSES, SMOOTH_RATE,
+};
 use burysu_core::{ErosionFilter, ErosionKind, NoiseKind, NoiseParams, Strata};
 
 #[repr(C)]
@@ -884,7 +886,17 @@ impl NoiseGen {
     /// Soften where the smooth channel was painted. Writes into the ping-pong
     /// partner and copies back, then re-reduces — the average can pull the
     /// extremes in.
+    /// Runs [`SMOOTH_PASSES`] times — see the note there. The kernel reads a
+    /// neighbourhood so it cannot write in place; each pass is a dispatch plus
+    /// the copy home, which is why the count is small and fixed rather than
+    /// driven by a slider.
     pub fn paint_smooth(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        for _ in 0..SMOOTH_PASSES {
+            self.paint_smooth_once(device, queue);
+        }
+    }
+
+    fn paint_smooth_once(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
         self.write_paint_params(queue, SMOOTH_RATE);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("smooth paint"),
