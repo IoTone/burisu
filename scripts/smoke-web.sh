@@ -15,7 +15,18 @@ fi
 
 PORT="${PORT:-8199}"
 WORK="$(mktemp -d)"
-trap 'kill $SERVER_PID $BROWSER_PID 2>/dev/null || true; rm -rf "$WORK"' EXIT
+# Every command in here must succeed, because an EXIT trap's last exit status
+# becomes the script's. Chromium sometimes still holds files under its profile
+# when we tear down, and an `rm` that failed for that reason was turning a
+# *passing* smoke test into a failed gate — with the success line printed
+# immediately above the failure.
+cleanup() {
+  kill $SERVER_PID $BROWSER_PID 2>/dev/null || true
+  wait $BROWSER_PID 2>/dev/null || true
+  rm -rf "$WORK" 2>/dev/null || true
+  return 0
+}
+trap cleanup EXIT
 
 python3 -m http.server -d app/dist "$PORT" >/dev/null 2>&1 &
 SERVER_PID=$!
