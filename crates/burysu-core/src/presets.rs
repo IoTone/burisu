@@ -181,9 +181,13 @@ fn recipe(id: &str) -> Recipe {
         // draw. The rift cuts it; the bedding gives the walls their benches.
         "canyon" => Recipe {
             noise: NoiseKind::Fbm,
-            // Narrow and deep, and warped enough to meander. A canyon is a
-            // river's work, and rivers do not run straight.
-            landform: land(LandShape::Rift, 1.0, 0.18, 0.62),
+            // Wide and deep, and warped enough to meander. A canyon is a
+            // river's work, and rivers do not run straight — but they also do
+            // not run in a slot: at 0.18 the trough was narrower than the
+            // benches on either side of it, so the shape read as a crack in a
+            // plateau rather than as a valley with walls you could stand at
+            // the bottom of.
+            landform: land(LandShape::Rift, 1.0, 0.34, 0.62),
             // Three octaves, not four: the beds are the subject, and fine
             // fractal detail on a cliff face is what stops them reading as
             // rock strata at all.
@@ -191,9 +195,13 @@ fn recipe(id: &str) -> Recipe {
             height_scale: 0.58,
             material: "desert",
             sky: "clear-day",
+            // Fewer beds than before, because fewer beds means *thicker* ones
+            // and taller cliffs between them. Thirteen bands across this
+            // relief put a riser every couple of texels on the wall, which
+            // reads as corduroy rather than as rock.
             strata: Some(Strata {
                 amount: 0.94,
-                steps: 13.0,
+                steps: 7.0,
                 tilt: 0.30,
             }),
             // Gentler, and kept off the tablelands entirely. The old settings
