@@ -78,12 +78,15 @@ struct FilterUniforms {
     strata_amount: f32,
     strata_steps: f32,
     strata_tilt: f32,
-    /// `zones` has to start on a 16-byte boundary, and there are fifteen
-    /// scalars above — so one pad word, and it is load-bearing. Removing a
-    /// field from this struct without keeping the count a multiple of four
-    /// puts `zones` at a different offset on each side, which the parity suite
-    /// reports as a large height difference rather than as a layout error.
-    _pad: f32,
+    /// Normalized height of the water, or −1 for a dry scene.
+    ///
+    /// This sits in what was a pad word, which is why the struct did not change
+    /// size. `zones` has to start on a 16-byte boundary and there are sixteen
+    /// scalars above it — adding or removing one without keeping the count a
+    /// multiple of four puts `zones` at a different offset on each side, and
+    /// the parity suite reports that as a large height difference rather than
+    /// as a layout error.
+    water_level: f32,
     zones: [ZoneUniforms; 3],
 }
 
@@ -731,6 +734,10 @@ impl NoiseGen {
         queue: &wgpu::Queue,
         params: &ErosionFilter,
         strata: &Strata,
+        // Normalized water height, or −1 when the scene is dry. The regions
+        // band on altitude *above the waterline*, as the material and the
+        // plant scatter already do.
+        water: f32,
         seed: u32,
     ) {
         let p = params.sanitized();
@@ -768,7 +775,7 @@ impl NoiseGen {
                 strata_amount: st.amount,
                 strata_steps: st.steps,
                 strata_tilt: st.tilt,
-                _pad: 0.0,
+                water_level: water,
                 zones: std::array::from_fn(|b| (&p.zones[b]).into()),
             }),
         );

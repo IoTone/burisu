@@ -54,7 +54,7 @@ fn cpu_reference(
     seed: u32,
 ) -> Vec<f32> {
     let mut data = generate_raw(SIZE, params);
-    erosion::apply(&mut data, SIZE, strata, filter, seed);
+    erosion::apply(&mut data, SIZE, strata, filter, -1.0, seed);
     data
 }
 
@@ -231,14 +231,20 @@ fn gpu_filter_matches_cpu_reference() {
             };
             gen.generate(&device, &queue, &params);
             gen.upload_paint(&queue, &masks);
-            gen.erosion_filter(&device, &queue, &filter, &strata, seed);
+            gen.erosion_filter(&device, &queue, &filter, &strata, -1.0, seed);
             let gpu = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
             let cpu = cpu_reference(&params, &strata, &filter, seed);
             check(name, kind, seed, "height", &gpu, &cpu);
 
             let gpu_ridge = pollster::block_on(gen.read_ridge(&device, &queue)).unwrap();
-            let cpu_ridge =
-                erosion::ridge_map(&generate_raw(SIZE, &params), SIZE, &strata, &filter, seed);
+            let cpu_ridge = erosion::ridge_map(
+                &generate_raw(SIZE, &params),
+                SIZE,
+                &strata,
+                &filter,
+                -1.0,
+                seed,
+            );
             check(name, kind, seed, "ridge", &gpu_ridge, &cpu_ridge);
         }
     }
@@ -341,11 +347,25 @@ fn an_unpainted_map_is_untouched_by_the_paint_path() {
     let params = NoiseParams::default();
     gen.generate(&device, &queue, &params);
     gen.upload_paint(&queue, &Masks::blank());
-    gen.erosion_filter(&device, &queue, &ErosionFilter::default(), &no_beds(), 0);
+    gen.erosion_filter(
+        &device,
+        &queue,
+        &ErosionFilter::default(),
+        &no_beds(),
+        -1.0,
+        0,
+    );
     let with_blank = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
 
     gen.generate(&device, &queue, &params);
-    gen.erosion_filter(&device, &queue, &ErosionFilter::default(), &no_beds(), 0);
+    gen.erosion_filter(
+        &device,
+        &queue,
+        &ErosionFilter::default(),
+        &no_beds(),
+        -1.0,
+        0,
+    );
     let without = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
     assert_eq!(with_blank, without);
 }
@@ -379,7 +399,7 @@ fn zero_strength_leaves_the_heightmap_alone() {
     let params = NoiseParams::default();
     gen.generate(&device, &queue, &params);
     let before = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
-    gen.erosion_filter(&device, &queue, &ErosionFilter::off(), &no_beds(), 0);
+    gen.erosion_filter(&device, &queue, &ErosionFilter::off(), &no_beds(), -1.0, 0);
     let after = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
     assert_eq!(before, after);
 }
@@ -398,12 +418,12 @@ fn bedding_applies_without_any_erosion() {
     let off = ErosionFilter::off();
     gen.generate(&device, &queue, &params);
     let before = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
-    gen.erosion_filter(&device, &queue, &off, &Strata::default(), 0);
+    gen.erosion_filter(&device, &queue, &off, &Strata::default(), -1.0, 0);
     let after = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
     assert_ne!(before, after, "bedding did nothing without erosion");
 
     let mut cpu = generate_raw(SIZE, &params);
-    erosion::apply(&mut cpu, SIZE, &Strata::default(), &off, 0);
+    erosion::apply(&mut cpu, SIZE, &Strata::default(), &off, -1.0, 0);
     check(
         "bedding alone",
         NoiseKind::Ridged,

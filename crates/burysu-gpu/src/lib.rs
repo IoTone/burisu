@@ -1497,8 +1497,14 @@ impl Renderer {
     /// is re-applied from the document's parameters after every regenerate,
     /// so undo is just the ordinary `SetKind` that changed them.
     pub fn apply_erosion_filter(&mut self, filter: &ErosionFilter, strata: &Strata, seed: u32) {
-        self.noise
-            .erosion_filter(&self.device, &self.queue, filter, strata, seed);
+        self.noise.erosion_filter(
+            &self.device,
+            &self.queue,
+            filter,
+            strata,
+            self.water_level,
+            seed,
+        );
         self.sync_to_texture();
     }
 
