@@ -48,12 +48,15 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
         textureLoad(invvp_tex, vec2<i32>(2, 0), 0),
         textureLoad(invvp_tex, vec2<i32>(3, 0), 0),
     );
-    let near = inv * vec4<f32>(ndc, 0.0, 1.0);
-    let far = inv * vec4<f32>(ndc, 1.0, 1.0);
+    // Reversed-Z: the near plane is ndc z = 1 and z = 0 is infinity — which
+    // cannot be unprojected at all, because its w is zero. So the ray runs from
+    // the near plane to a point partway out; only its direction is used.
+    let near = inv * vec4<f32>(ndc, 1.0, 1.0);
+    let far = inv * vec4<f32>(ndc, 0.5, 1.0);
     var out: VsOut;
     // Unnormalized view ray; linear in NDC, so interpolation is exact.
     out.ray = far.xyz / far.w - near.xyz / near.w;
-    out.pos = vec4<f32>(ndc, 1.0, 1.0); // far plane
+    out.pos = vec4<f32>(ndc, 0.0, 1.0); // reversed-Z: 0 is infinitely far
     return out;
 }
 

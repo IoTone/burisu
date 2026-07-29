@@ -598,9 +598,9 @@ impl Renderer {
                     ..Default::default()
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth24Plus,
+                    format: DEPTH_FORMAT,
                     depth_write_enabled: true,
-                    depth_compare: wgpu::CompareFunction::Less,
+                    depth_compare: wgpu::CompareFunction::Greater,
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
                 }),
@@ -691,9 +691,9 @@ impl Renderer {
                     ..Default::default()
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth24Plus,
+                    format: DEPTH_FORMAT,
                     depth_write_enabled: !transparent,
-                    depth_compare: wgpu::CompareFunction::Less,
+                    depth_compare: wgpu::CompareFunction::Greater,
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
                 }),
@@ -766,9 +766,9 @@ impl Renderer {
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth24Plus,
+                format: DEPTH_FORMAT,
                 depth_write_enabled: false,
-                depth_compare: wgpu::CompareFunction::Less,
+                depth_compare: wgpu::CompareFunction::Greater,
                 stencil: wgpu::StencilState::default(),
                 // **The water wins a tie with the ground it is standing on.**
                 //
@@ -795,9 +795,11 @@ impl Renderer {
                 // covers the flat apron seen from above; the slope term covers
                 // the same apron seen at a grazing angle, where a pixel spans a
                 // long way in depth and a fixed offset is nothing.
+                // Signs follow reversed-Z: nearer is *greater*, so winning the
+                // tie means biasing up, not down.
                 bias: wgpu::DepthBiasState {
-                    constant: -4,
-                    slope_scale: -1.5,
+                    constant: 4,
+                    slope_scale: 1.5,
                     clamp: 0.0,
                 },
             }),
@@ -861,7 +863,7 @@ impl Renderer {
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth24Plus,
+                format: DEPTH_FORMAT,
                 depth_write_enabled: false,
                 depth_compare: wgpu::CompareFunction::Always,
                 stencil: wgpu::StencilState::default(),
@@ -923,8 +925,13 @@ impl Renderer {
             blend: None,
             write_mask: wgpu::ColorWrites::ALL,
         })];
+        // The sun's pass is *not* reversed. It projects orthographically, so
+        // depth is already linear and there is nothing for reversed-Z to buy;
+        // and `fs_shadow` writes the clip z straight into an r32float map that
+        // both shading passes compare against, so flipping it here would mean
+        // flipping those comparisons too, for nothing.
         let shadow_depth_state = wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth24Plus,
+            format: DEPTH_FORMAT,
             depth_write_enabled: true,
             depth_compare: wgpu::CompareFunction::Less,
             stencil: wgpu::StencilState::default(),
@@ -2149,7 +2156,9 @@ impl Renderer {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &self.depth_view,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
+                    // Reversed-Z: 0 is infinitely far, so that is what "nothing
+                    // has been drawn here" means.
+                    load: wgpu::LoadOp::Clear(0.0),
                     store: wgpu::StoreOp::Discard,
                 }),
                 stencil_ops: None,
@@ -2632,6 +2641,18 @@ fn make_bind_group(
     })
 }
 
+/// The depth format every pass shares.
+///
+/// **Float, because the camera passes run reversed-Z.** `depth24plus` is a
+/// *minimum* guarantee, not a format: Dawn maps it onto whatever the backend
+/// offers, so the browser and native wgpu need not agree about how many bits
+/// the shoreline gets — which is consistent with the water/beach fight showing
+/// up in the app and not in this crate's own harness. A float buffer takes that
+/// variable out, and reversed-Z is only correct on one: the technique works by
+/// spending the float's dense region near zero on the far distance, cancelling
+/// the 1/z the projection put there.
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
 fn create_depth(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
@@ -2644,7 +2665,7 @@ fn create_depth(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth24Plus,
+            format: DEPTH_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         })
