@@ -53,23 +53,51 @@
   // Every edit below debounces, so `captureCoalesce` is asked here — while
   // the pointer is still down — rather than inside the timeout, which fires
   // after the drag has ended and would open a fresh undo step for it.
+  //
+  // **Debouncing queues; it does not discard.** Every control in this panel
+  // shares one timer, and the timer used to be restarted by `clearTimeout`
+  // with the pending change simply dropped. So any two edits inside 150 ms
+  // lost the first one: reseed and then reach for the octaves slider and the
+  // seed never changed, move frequency and then lacunarity and the frequency
+  // never moved. Silent, because the slider that lost snapped back to the
+  // document value it had failed to write and there was nothing to see.
+  //
+  // Now the mutations accumulate and the flush applies all of them to one
+  // cloned kind. Same one dispatch per burst — which is the point of
+  // debouncing — but a burst that touched the generator, the bedding and the
+  // filter lands as one command carrying all three, instead of as whichever
+  // one happened to be last.
   let timer;
-  function edit(mutate) {
+  let pending = [];
+  function queue(apply) {
+    pending.push(apply);
     clearTimeout(timer);
     const coalesce = captureCoalesce();
     timer = setTimeout(() => {
-      editTerrain($snapshot, (k) => {
-        const params = k.source?.Procedural ?? { ...p };
-        mutate(params, k);
-        k.source = { Procedural: params };
-      }, coalesce);
+      const run = pending;
+      pending = [];
+      editTerrain($snapshot, (k) => run.forEach((f) => f(k)), coalesce);
     }, 150);
+  }
+  // A toggle should feel immediate, so it does not wait for the timer — but it
+  // must still carry whatever the timer was holding, or flipping a switch
+  // during a slider drag would drop the drag.
+  function now(apply) {
+    const run = [...pending, apply];
+    pending = [];
+    clearTimeout(timer);
+    editTerrain($snapshot, (k) => run.forEach((f) => f(k)));
+  }
+  function edit(mutate) {
+    queue((k) => {
+      const params = k.source?.Procedural ?? { ...p };
+      mutate(params, k);
+      k.source = { Procedural: params };
+    });
   }
   function editMeta(mutate) {
     // size / height_scale changes that must keep an imported source intact.
-    clearTimeout(timer);
-    const coalesce = captureCoalesce();
-    timer = setTimeout(() => editTerrain($snapshot, mutate, coalesce), 150);
+    queue(mutate);
   }
 
   function dice() {
@@ -81,21 +109,15 @@
   // normal undoable edit and nothing compounds.
   let erosion = $derived(terrain?.erosion ?? null);
   function editErosion(mutate) {
-    clearTimeout(timer);
-    const coalesce = captureCoalesce();
-    timer = setTimeout(
-      () =>
-        editTerrain($snapshot, (k) => {
-          // Deep enough to clear the bands: a shallow spread would leave
-          // `zones` aliasing EROSION_DEFAULTS, and the first band edit would
-          // rewrite the module constant the engine handed us.
-          const src = k.erosion ?? EROSION_DEFAULTS;
-          const e = { ...src, zones: src.zones.map((z) => ({ ...z, shape: { ...z.shape } })) };
-          mutate(e);
-          k.erosion = e;
-        }, coalesce),
-      150
-    );
+    queue((k) => {
+      // Deep enough to clear the regions: a shallow spread would leave
+      // `zones` aliasing EROSION_DEFAULTS, and the first region edit would
+      // rewrite the module constant the engine handed us.
+      const src = k.erosion ?? EROSION_DEFAULTS;
+      const e = { ...src, zones: src.zones.map((z) => ({ ...z, shape: { ...z.shape } })) };
+      mutate(e);
+      k.erosion = e;
+    });
   }
 
   // Which band the seven shape sliders are pointed at. A view state, not a
@@ -114,21 +136,14 @@
   // before the erosion filter, so gullies cut down through the benches.
   let strata = $derived(terrain?.strata ?? null);
   function editStrata(mutate) {
-    clearTimeout(timer);
-    const coalesce = captureCoalesce();
-    timer = setTimeout(
-      () =>
-        editTerrain($snapshot, (k) => {
-          const st = { ...(k.strata ?? STRATA_DEFAULTS) };
-          mutate(st);
-          k.strata = st;
-        }, coalesce),
-      150
-    );
+    queue((k) => {
+      const st = { ...(k.strata ?? STRATA_DEFAULTS) };
+      mutate(st);
+      k.strata = st;
+    });
   }
   function toggleStrata() {
-    clearTimeout(timer);
-    editTerrain($snapshot, (k) => {
+    now((k) => {
       k.strata = k.strata ? null : { ...STRATA_DEFAULTS };
     });
   }
@@ -160,21 +175,14 @@
   // keep.
   let vegetation = $derived(terrain?.vegetation ?? null);
   function editVegetation(mutate) {
-    clearTimeout(timer);
-    const coalesce = captureCoalesce();
-    timer = setTimeout(
-      () =>
-        editTerrain($snapshot, (k) => {
-          const v = { ...(k.vegetation ?? VEGETATION_DEFAULTS) };
-          mutate(v);
-          k.vegetation = v;
-        }, coalesce),
-      150
-    );
+    queue((k) => {
+      const v = { ...(k.vegetation ?? VEGETATION_DEFAULTS) };
+      mutate(v);
+      k.vegetation = v;
+    });
   }
   function toggleVegetation() {
-    clearTimeout(timer);
-    editTerrain($snapshot, (k) => {
+    now((k) => {
       k.vegetation = k.vegetation ? null : { ...VEGETATION_DEFAULTS };
     });
   }
@@ -200,16 +208,17 @@
   // the control belongs next to the ground it floods rather than three
   // palettes away under "add object".
   let water = $derived(firstWater($snapshot));
+  // The water level is a different object, so it cannot ride in the terrain
+  // queue — but it must not cancel it either. Its own timer.
+  let waterTimer;
   function editWater(level) {
-    clearTimeout(timer);
+    clearTimeout(waterTimer);
     const coalesce = captureCoalesce();
-    timer = setTimeout(() => setWaterLevel($snapshot, level, coalesce), 150);
+    waterTimer = setTimeout(() => setWaterLevel($snapshot, level, coalesce), 150);
   }
 
   function toggleErosion() {
-    // Not debounced — a toggle should feel immediate.
-    clearTimeout(timer);
-    editTerrain($snapshot, (k) => {
+    now((k) => {
       k.erosion = k.erosion ? null : { ...EROSION_DEFAULTS };
     });
   }
