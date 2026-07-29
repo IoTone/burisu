@@ -118,6 +118,46 @@ enum Patch {
     SetSky { sky: Sky },
 }
 
+/// The erosion regions are divided at the two altitudes the material palette
+/// changes colour ([`crate::material_bands`]), so that the region being tuned
+/// is the region that can be seen. This keeps that true when the palette
+/// changes under them — **unless the lines have been moved by hand**, in which
+/// case they were moved on purpose and following the palette would throw that
+/// away.
+///
+/// "Moved by hand" is decided by comparison, not by a flag: if the lines are
+/// where the *old* palette put them, nothing has touched them. A flag would be
+/// a second piece of state saying what the numbers already say, and a document
+/// written before it existed would have to guess its value.
+///
+/// Done here rather than in the shell or the compiler so it holds for every
+/// path into the document — a panel click, a DSL line, a preset, a model tier —
+/// and cannot be forgotten by one of them.
+fn follow_palette(before: Option<&ObjectKind>, mut after: ObjectKind) -> ObjectKind {
+    let Some(ObjectKind::Terrain { material: was, .. }) = before else {
+        return after;
+    };
+    let ObjectKind::Terrain {
+        material: now,
+        erosion: Some(e),
+        ..
+    } = &mut after
+    else {
+        return after;
+    };
+    if was == now {
+        return after;
+    }
+    let [old_lo, old_hi] = crate::material_bands(was);
+    let aligned = (e.treeline - old_lo).abs() < 1e-4 && (e.snowline - old_hi).abs() < 1e-4;
+    if aligned {
+        let [lo, hi] = crate::material_bands(now);
+        e.treeline = lo;
+        e.snowline = hi;
+    }
+    after
+}
+
 impl Patch {
     fn apply(self, scene: &mut Scene) -> Patch {
         match self {
@@ -521,6 +561,7 @@ impl Document {
             }
             Command::SetKind { id, kind } => {
                 self.require_unlocked(id)?;
+                let kind = follow_palette(self.scene.get(id).map(|o| &o.kind), kind);
                 (
                     Patch::SetKind { id, kind },
                     vec![Event::ObjectChanged { id }],
@@ -554,6 +595,103 @@ impl Document {
             return Err(CommandError::Locked(id));
         }
         Ok(o)
+    }
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::*;
+    use crate::{ErosionFilter, NoiseParams, ObjectKind, TerrainSource, Transform};
+
+    fn terrain(material: &str, lines: Option<[f32; 2]>) -> ObjectKind {
+        let mut e = ErosionFilter::default();
+        let [lo, hi] = lines.unwrap_or_else(|| crate::material_bands(material));
+        e.treeline = lo;
+        e.snowline = hi;
+        ObjectKind::Terrain {
+            source: TerrainSource::Procedural(NoiseParams::default()),
+            size: 256,
+            height_scale: 0.55,
+            material: material.into(),
+            strata: None,
+            erosion: Some(e),
+            vegetation: None,
+            thermal_passes: 0,
+            hydraulic_passes: 0,
+            paint: Vec::new(),
+        }
+    }
+
+    fn doc_with(kind: ObjectKind) -> (Document, ObjectId) {
+        let mut doc = Document::default();
+        doc.dispatch(Command::AddObject {
+            name: "terrain".into(),
+            kind,
+            transform: Transform::default(),
+        })
+        .unwrap();
+        let id = doc.scene.objects[0].id;
+        (doc, id)
+    }
+
+    fn lines_of(doc: &Document) -> [f32; 2] {
+        let ObjectKind::Terrain {
+            erosion: Some(e), ..
+        } = &doc.scene.objects[0].kind
+        else {
+            unreachable!()
+        };
+        [e.treeline, e.snowline]
+    }
+
+    /// Changing the palette moves the erosion regions to where the new palette
+    /// changes colour. Without this, picking `desert` in the Material panel
+    /// left the regions banded at verdant's two lines — so the region you were
+    /// tuning was not the region you could see, which is the one thing the
+    /// regions are for.
+    #[test]
+    fn the_regions_follow_the_palette() {
+        let (mut doc, id) = doc_with(terrain("verdant", None));
+        doc.dispatch(Command::SetKind {
+            id,
+            kind: terrain("desert", Some(crate::material_bands("verdant"))),
+        })
+        .unwrap();
+        assert_eq!(lines_of(&doc), crate::material_bands("desert"));
+    }
+
+    /// …but not over the top of someone who moved them. Lines away from the
+    /// old palette's were set on purpose, and a palette click is not a reason
+    /// to throw that away.
+    #[test]
+    fn hand_set_lines_are_left_alone() {
+        let hand = [0.2f32, 0.9];
+        let (mut doc, id) = doc_with(terrain("verdant", Some(hand)));
+        doc.dispatch(Command::SetKind {
+            id,
+            kind: terrain("arctic", Some(hand)),
+        })
+        .unwrap();
+        assert_eq!(
+            lines_of(&doc),
+            hand,
+            "a palette click overwrote hand-set lines"
+        );
+    }
+
+    /// And it is ordinary history — the follow is part of the same command, so
+    /// one undo takes both the palette and the lines back.
+    #[test]
+    fn following_the_palette_is_one_undo() {
+        let (mut doc, id) = doc_with(terrain("verdant", None));
+        doc.dispatch(Command::SetKind {
+            id,
+            kind: terrain("volcanic", Some(crate::material_bands("verdant"))),
+        })
+        .unwrap();
+        assert_eq!(lines_of(&doc), crate::material_bands("volcanic"));
+        doc.undo().expect("undoable");
+        assert_eq!(lines_of(&doc), crate::material_bands("verdant"));
     }
 }
 
