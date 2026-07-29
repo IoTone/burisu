@@ -770,7 +770,36 @@ impl Renderer {
                 depth_write_enabled: false,
                 depth_compare: wgpu::CompareFunction::Less,
                 stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
+                // **The water wins a tie with the ground it is standing on.**
+                //
+                // The beach terrace plans the strand as an apron measured *from
+                // the waterline* — it meets the sea at exactly the sea's own
+                // height, which is what makes the join stepless. The cost is a
+                // band of ground that is coplanar with the water plane, and two
+                // coplanar surfaces have no depth order: which one a pixel gets
+                // is decided by however the two interpolations round, and that
+                // changes with the camera. What it looks like is the sea
+                // clipping over the sand from one angle and the sand clipping
+                // over the sea from another, along the whole shoreline.
+                //
+                // Biasing the *comparison* is the right resolution rather than
+                // separating the geometry. Sinking the apron below the plane
+                // would move the coincidence rather than remove it, and it
+                // would put a step at the waterline — the exact thing the
+                // terrace exists to avoid. And the tie has a correct answer:
+                // wherever this shader is still running the bed is *below* the
+                // surface (it discards otherwise), so the water genuinely is in
+                // front and losing the test is always wrong.
+                //
+                // Both terms, because the failure has both shapes. The constant
+                // covers the flat apron seen from above; the slope term covers
+                // the same apron seen at a grazing angle, where a pixel spans a
+                // long way in depth and a fixed offset is nothing.
+                bias: wgpu::DepthBiasState {
+                    constant: -4,
+                    slope_scale: -1.5,
+                    clamp: 0.0,
+                },
             }),
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
