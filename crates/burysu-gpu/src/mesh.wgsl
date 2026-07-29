@@ -12,6 +12,7 @@ struct Color {
 @group(0) @binding(1) var mats: texture_2d<f32>;
 @group(0) @binding(2) var env: texture_2d<f32>;
 @group(0) @binding(3) var shadow_map: texture_2d<f32>;
+@group(0) @binding(4) var skyview: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -109,10 +110,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let ndl = abs(dot(n, normalize(sun.xyz)));
     // Sky ambient, not a slice of the sun — see terrain.wgsl for why that
     // matters more than it sounds like it should.
-    let horizon = textureLoad(env, vec2<i32>(2, 0), 0).rgb;
-    let zenith = textureLoad(env, vec2<i32>(3, 0), 0).rgb;
-    let up = n.y * 0.5 + 0.5;
-    let lit = in.tint.rgb * (mix(horizon, zenith, up) * 0.42
+    let lit = in.tint.rgb * (sky_light(skyview, n, normalize(sun.xyz)) * 0.42
         + sun_color * sun.w * ndl * shadow_factor(in.shadow));
     let dist = 1.0 / in.pos.w;
     let f = 1.0 - exp(-pow(max(dist * fog.a * 0.55, 1e-8), 2.0));

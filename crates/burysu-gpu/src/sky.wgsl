@@ -8,6 +8,11 @@
 
 @group(0) @binding(0) var invvp_tex: texture_2d<f32>;
 @group(0) @binding(1) var env: texture_2d<f32>;
+// The physical sky's view table (sky_lut.rs / atmosphere.wgsl): in-scattered
+// radiance for every direction, in coordinates that do not depend on the
+// camera — so moving the camera costs nothing and moving the sun costs one
+// 192×108 pass.
+@group(0) @binding(2) var skyview: texture_2d<f32>;
 
 fn cloud_hash(p: vec2<i32>) -> f32 {
     var h: u32 = (bitcast<u32>(p.x) * 0x8da6b343u) ^ (bitcast<u32>(p.y) * 0xd8163841u);
@@ -85,9 +90,19 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let zenith = textureLoad(env, vec2<i32>(3, 0), 0).rgb;
     let sun_color = textureLoad(env, vec2<i32>(4, 0), 0).rgb;
 
-    var col = mix(horizon, zenith, pow(max(clamp(d.y, 0.0, 1.0), 1e-8), 0.6));
-    // Below the horizon, sink into haze.
-    col = mix(fog.rgb, col, smoothstep(-0.06, 0.02, d.y));
+    // Radiance from the atmosphere model. A horizon-to-zenith gradient is two
+    // colours somebody chose; this is what the air actually does with the
+    // light, so sunset reddening, the bright ring around the sun and the blue
+    // of twilight all come out of the same integral rather than being tuned in
+    // one at a time.
+    // Below the horizon the table is black, because the ray hits the planet —
+    // but the dome is what you see *behind* the ground and the sea, and what
+    // is there is the horizon sky. So the sample is clamped to the horizon
+    // rather than blended into an authored fog colour, which was leaving a
+    // pale band along the skyline that matched neither the sky above it nor
+    // the water below.
+    let d_sky = normalize(vec3<f32>(d.x, max(d.y, 0.0), d.z));
+    var col = sample_skyview(skyview, d_sky, normalize(sun.xyz)) * SKY_EXPOSURE;
 
     // --- 2D cloud layer: fBm value noise on a virtual plane, wind-scrolled.
     let tc = textureLoad(env, vec2<i32>(5, 0), 0);

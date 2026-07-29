@@ -22,8 +22,8 @@ pub use erosion::ErosionFilter;
 pub use flyby::{Keyframe, Path, PathKind};
 pub use landform::{LandShape, Landform};
 pub use material::{
-    material_beach, material_layers, material_sediment, material_vegetation, MaterialLayer,
-    GROUND_COVER, MATERIAL_PRESETS,
+    material_beach, material_layers, material_rock_detail, material_sediment, material_vegetation,
+    MaterialLayer, GROUND_COVER, MATERIAL_PRESETS,
 };
 pub use pick::{pick_scene, PickHit, Ray, TerrainPick};
 pub use presets::{scene_preset, ScenePreset, SCENE_PRESETS};

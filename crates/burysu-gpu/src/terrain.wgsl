@@ -45,6 +45,9 @@ struct Norm {
 // one texel per quad, which turns the sediment into hard-edged blocks where the
 // grid and the heightmap are the same resolution.
 @group(0) @binding(7) var ridge_map: texture_2d<f32>;
+// The physical sky's view table — ambient light comes from the atmosphere
+// model rather than from two authored colours.
+@group(0) @binding(8) var skyview: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -84,6 +87,18 @@ const BEACH_BELOW: f32 = 0.070;
 // Where the ground is still wet. Narrow — this is the strand, not the beach.
 const WET_ABOVE: f32 = 0.014;
 const WET_BELOW: f32 = 0.010;
+// What the water takes out of the light on its way *down* to the bed. Same
+// coefficients as `water.wgsl`, per channel and in world units, because it is
+// the same water.
+//
+// The upward path is already paid: the water surface blends itself over the
+// bed by depth, and that blend *is* the return trip. This is the other half,
+// and without it submerged ground is lit as though the sea were not there —
+// full sun, full sky ambient, and a specular highlight on the sea floor. The
+// symptom is a bed that looks like a lit beach behind tinted glass instead of
+// ground fading into the water, which is exactly what "it looks shallow"
+// means.
+const UNDERWATER: vec3<f32> = vec3<f32>(92.0, 50.0, 33.0);
 /// How much sky reaches unlit ground. Higher than the old flat 0.25 because
 /// this one is the sky's own colour rather than a slice of the sun's, so it
 /// has somewhere to go besides "grey".
@@ -266,9 +281,26 @@ fn shadow_factor(sc: vec3<f32>) -> f32 {
     return sum / 4.0;
 }
 
+// Value noise at a 2D point, from the shared integer lattice. The vertex stage
+// has no use for it; the fragment stage uses it for surface detail that would
+// otherwise need a texture we do not ship.
+fn value_noise(p: vec2<f32>, seed: u32) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let ix = i32(i.x);
+    let iy = i32(i.y);
+    let a = lattice(ix, iy, seed);
+    let b = lattice(ix + 1, iy, seed);
+    let c = lattice(ix, iy + 1, seed);
+    let d = lattice(ix + 1, iy + 1, seed);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let sun = textureLoad(env, vec2<i32>(0, 0), 0);
+    let eye = textureLoad(env, vec2<i32>(11, 0), 0);
     let fog = textureLoad(env, vec2<i32>(1, 0), 0);
     let sun_color = textureLoad(env, vec2<i32>(4, 0), 0).rgb;
     let normal = normalize(in.normal);
@@ -331,6 +363,50 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         albedo = mix(albedo, sediment, in_crease * settles * sediment_opacity);
     }
 
+    // ---- rock, up close --------------------------------------------------
+    //
+    // Four flat colours blended by altitude and slope is a *map*, not a
+    // material: at any distance the bands read as contour lines, and the
+    // giveaway that sedimentary rock has been painted rather than deposited is
+    // that its bedding is perfectly horizontal and perfectly smooth. So three
+    // cheap disruptions, weighted by how much the palette wants them (material
+    // texel 9's alpha — snow wants none, red rock wants all of it).
+    let detail = textureLoad(material_tex, vec2<i32>(9, 0), 0).a;
+    if (detail > 0.0) {
+        // `in.view` is eye − world and the eye is in the environment table, so
+        // the world position comes back without another interstage slot.
+        let world = eye.xyz - in.view;
+
+        // Bedding, warped out of the horizontal. Level bands trace the
+        // terrain's own contours; a warp of about a third of a band is enough
+        // to stop that and not enough to look like noise.
+        // Two octaves of warp, and a lot of it: one warp of a third of a band
+        // is not enough, and the failure is unmistakable — the bands trace the
+        // terrain's contours and the whole thing reads as a topographic map.
+        // The bands have to cut *across* the slope.
+        let warp = value_noise(world.xz * 2.1 + vec2<f32>(11.0, 4.0), 0x51ed270bu) * 0.72
+            + value_noise(world.xz * 7.3, 0x9e3779b9u) * 0.28;
+        let band = fract(in.height * 15.0 + (warp - 0.5) * 4.4);
+        // A soft sawtooth: one harder edge per band, the way a resistant bed
+        // sits on a soft one. Gently — this is a tint on the rock, not a
+        // second palette.
+        let bedding = smoothstep(0.0, 0.35, band) * (1.0 - smoothstep(0.62, 0.98, band));
+        albedo = albedo * mix(0.90, 1.07, mix(0.5, bedding, detail));
+
+        // Grain. High frequency, low amplitude — it exists to break the
+        // flatness the eye reads as plastic, not to be seen.
+        let grain = value_noise(world.xz * 140.0, 0x27d4eb2du);
+        albedo = albedo * (1.0 + (grain - 0.5) * 0.16 * detail);
+
+        // Desert varnish: manganese and iron oxides, which collect on faces
+        // old enough to have stopped moving — so, steep and stable ones — and
+        // run downhill in streaks. Dark, and darker than any of the palette's
+        // own colours, which is what gives a canyon wall its depth.
+        let streak = value_noise(vec2<f32>(world.x * 46.0, world.y * 7.0), 0x165667b1u);
+        let varnish = smoothstep(0.58, 0.92, streak) * smoothstep(0.40, 0.74, slope);
+        albedo = mix(albedo, albedo * 0.62, varnish * detail);
+    }
+
     // ---- the shore -------------------------------------------------------
     //
     // A shore is a fact about the *ground*, not about the water: the material
@@ -341,17 +417,36 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // rather than deposited.
     //
     var wet = 0.0;
+    // Wet ground that is still above the water — the strand. The sheen belongs
+    // to a film of water on sand catching the sun; below the surface the same
+    // term is a specular highlight on the sea floor, which is not a thing that
+    // happens and reads as the seabed being lit from underneath.
+    var strand = 0.0;
+    // How much water stands over this fragment, in world units.
+    var under = 0.0;
     if (water_level >= 0.0) {
         let above = in.height - water_level;
+        // Normalized height → world distance. The height scale rides in the
+        // env texture because the fragment stage cannot read the vertex
+        // uniform block.
+        under = max(-above, 0.0) * textureLoad(env, vec2<i32>(6, 0), 0).a;
         // Gentle ground only. This is the whole of what separates a beach from
         // a cliff foot, and it is a slope test, not a height test.
         let gentle = 1.0 - smoothstep(0.14, 0.34, slope);
+        // …and *how* gentle decides how wide the beach is, which is the part a
+        // constant band gets wrong. A shallow shelf makes waves break far out
+        // and spend their energy across a broad surf zone, which builds a wide
+        // dissipative beach; a steep shelf delivers the same energy to the
+        // shore in one place and leaves a narrow reflective one, or bare rock.
+        // The slope here is already measured over five points a few vertices
+        // apart, so it is a shelf-scale number rather than a surface one.
+        let shelf = 0.35 + 1.35 * gentle;
         // Sand reaches a little way up the shore and a long way down it: the
         // bed under shallow water is the same sorted material, and painting
         // grass down there is visible straight through the surface.
         let band = select(
-            1.0 - smoothstep(0.0, BEACH_ABOVE, above),
-            1.0 - smoothstep(0.0, BEACH_BELOW, -above),
+            1.0 - smoothstep(0.0, BEACH_ABOVE * shelf, above),
+            1.0 - smoothstep(0.0, BEACH_BELOW * shelf, -above),
             above < 0.0,
         );
         let beach = clamp(band * gentle, 0.0, 1.0);
@@ -363,6 +458,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // also smoother, hence the sheen added below.
         wet = clamp((1.0 - smoothstep(-WET_BELOW, WET_ABOVE, above)) * gentle, 0.0, 1.0);
         albedo = albedo * mix(1.0, 0.55, wet);
+        strand = wet * smoothstep(-WET_BELOW, 0.0, above);
     }
 
     // Ambient comes from the *sky*, not from a fraction of the sun.
@@ -375,9 +471,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // so an up-facing surface picks up the blue above it and a wall picks up
     // the band it faces. That one change is what puts blue back in the shadows
     // and lets a warm sun read as warm.
-    let horizon = textureLoad(env, vec2<i32>(2, 0), 0).rgb;
-    let zenith = textureLoad(env, vec2<i32>(3, 0), 0).rgb;
-    let sky_ambient = mix(horizon, zenith, normal.y * 0.5 + 0.5) * AMBIENT;
+    let sky_ambient = sky_light(skyview, normal, normalize(sun.xyz)) * AMBIENT;
 
     // Cheap occlusion from the erosion filter's own curvature map: a gully
     // floor sees less of the sky than a ridge does. The ridge map is already
@@ -388,16 +482,29 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         * (sky_ambient * ao + sun_color * sun.w * ndl * shadow_factor(in.shadow));
     // The other half of wetness: a smooth surface, so a specular highlight
     // where the sun bounces off the strand.
-    if (wet > 0.0) {
+    if (strand > 0.0) {
         let half_v = normalize(normalize(sun.xyz) + normalize(in.view));
         let sheen = pow(max(dot(normal, half_v), 1e-8), 90.0);
-        lit += sun_color * sun.w * sheen * wet * 0.5;
+        lit += sun_color * sun.w * sheen * strand * 0.5;
+    }
+    // Everything reaching submerged ground came down through the water first.
+    // One exponential, per channel, so the bed reddens out first and then
+    // fades to the water's own colour with depth rather than staying a lit
+    // surface until the surface blend happens to cover it.
+    if (under > 0.0) {
+        lit = lit * exp(-under * UNDERWATER);
     }
     // Distance fog: fragment builtin w is 1/clip_w → view depth = 1/w.
     let dist = 1.0 / in.pos.w;
     let f = 1.0 - exp(-pow(max(dist * fog.a * 0.55, 1e-8), 2.0));
+    // Aerial perspective is the sky *in the direction you are looking* — the
+    // light scattered into the path between the eye and the ground — so it
+    // comes from the same table the dome does. An authored fog colour was one
+    // more thing to keep in step with the sky by hand, and at dusk it visibly
+    // failed to.
+    let haze = sample_skyview(skyview, -normalize(in.view), normalize(sun.xyz)) * SKY_EXPOSURE;
     let encode = textureLoad(env, vec2<i32>(7, 0), 0).r;
-    return vec4<f32>(present(mix(lit, fog.rgb, f), encode), 1.0);
+    return vec4<f32>(present(mix(lit, haze, f), encode), 1.0);
 }
 
 // Wireframe preview (classic Bryce nav view) — same displacement, flat color.

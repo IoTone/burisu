@@ -174,6 +174,8 @@ pub fn interpret(text: &str) -> Interpretation {
             off: true,
             density: None,
             size: None,
+            bare_flats: None,
+            steep_limit: None,
         });
         matched.push("bare".into());
     } else if has_any(&[
@@ -193,10 +195,28 @@ pub fn interpret(text: &str) -> Interpretation {
         "shrubs",
         "scrub",
     ]) {
+        // Density runs to 5, so "dense" can mean it. It used to say 1.0, which
+        // was the top of the old range and is now merely the ordinary amount —
+        // the same word has to keep meaning "more than usual".
         let density = if has_any(&["dense", "thick", "lush", "overgrown", "deep"]) {
-            Some(1.0)
+            Some(2.5)
         } else if has_any(&["sparse", "scattered", "thin", "few"]) {
             Some(0.3)
+        } else {
+            None
+        };
+        // "on the slopes", "on the hillsides" — a request about *where*, which
+        // the density control cannot answer, and the one phrasing that means
+        // the flats specifically.
+        let bare_flats = if has_any(&["slopes", "hillsides", "hillside", "flanks", "valleysides"]) {
+            Some(0.6)
+        } else {
+            None
+        };
+        // "clinging", "on the cliffs" — plants that hold ground they should
+        // not. The steepness limit is the only control that can say it.
+        let steep_limit = if has_any(&["clinging", "cliffs", "crags", "windswept"]) {
+            Some(1.4)
         } else {
             None
         };
@@ -204,6 +224,8 @@ pub fn interpret(text: &str) -> Interpretation {
             off: false,
             density,
             size: None,
+            bare_flats,
+            steep_limit,
         });
         matched.push("plants".into());
     }

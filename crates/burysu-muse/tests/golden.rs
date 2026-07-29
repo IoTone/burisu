@@ -32,6 +32,8 @@ enum Want {
     Structure(LandShape),
     /// Plants — `true` means "take them away".
     Plants(bool),
+    /// Plants that keep off the flat ground.
+    PlantsOnSlopes,
     Bedding,
 }
 
@@ -72,6 +74,9 @@ fn satisfied_by(want: &Want, a: &Action) -> bool {
         (Want::Preset(n), Action::Preset { name }) => name == n,
         (Want::Structure(sh), Action::Structure { shape, .. }) => shape == sh,
         (Want::Plants(off), Action::Plants { off: o, .. }) => o == off,
+        (Want::PlantsOnSlopes, Action::Plants { bare_flats, .. }) => {
+            bare_flats.is_some_and(|b| b > 0.3)
+        }
         (Want::Bedding, Action::Bedding { .. }) => true,
         _ => false,
     }
@@ -137,7 +142,8 @@ fn corpus() -> Vec<Case> {
     // Everything but Want::Material, which would collide with the dsl Material
     // enum; those few cases spell it `Want::Material(..)`.
     use Want::{
-        Bedding, Clear, Erode, Flyby, Object, Plants, Preset, Sky, Structure, Terrain, Water,
+        Bedding, Clear, Erode, Flyby, Object, Plants, PlantsOnSlopes, Preset, Sky, Structure,
+        Terrain, Water,
     };
 
     vec![
@@ -199,6 +205,9 @@ fn corpus() -> Vec<Case> {
         c("forested hills", &[Terrain(Hills, None), Plants(false)]),
         c("bare mountains", &[Terrain(Mountains, None), Plants(true)]),
         c("dense forest", &[Plants(false)]),
+        // "on the slopes" is a request about *where*, and density cannot
+        // answer it — the whole reason `bare_flats` exists.
+        c("trees on the slopes", &[Plants(false), PlantsOnSlopes]),
         c("layered rock", &[Bedding]),
         // ---- flyby: navigational, never creative ----
         only("fly through the valley", &[Flyby(FlybyKind::ThroughValley)]),

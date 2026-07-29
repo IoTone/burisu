@@ -19,7 +19,10 @@ fi
 # checked-in copy had drifted back to the M1 shader, so the diagnostic could
 # pass on a device the real shader fails on — the one thing it exists to catch.
 # Copy it every build instead, and keep the copy out of git.
-cp crates/burysu-gpu/src/terrain.wgsl app/public/terrain.wgsl
+# The pipeline prepends the shared lattice hash, so the copy has to as well or
+# diag.html compiles a shader that references an undefined function.
+cat crates/burysu-gpu/src/lattice.wgsl crates/burysu-gpu/src/terrain.wgsl \
+  > app/public/terrain.wgsl
 
 wasm-pack build crates/burysu-wasm \
   --release --target web --no-typescript \

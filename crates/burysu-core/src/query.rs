@@ -30,7 +30,10 @@ pub enum QueryResult {
         hit: Option<PickHit>,
     },
     ObjectProperties {
-        object: Option<Object>,
+        /// Boxed: an `Object` carries the whole terrain stack, which is an
+        /// order of magnitude larger than any other answer, so an unboxed
+        /// variant would make every query result that size.
+        object: Box<Option<Object>>,
     },
     Stats {
         objects: usize,
@@ -56,7 +59,7 @@ impl Document {
                 ),
             },
             Query::ObjectProperties { id } => QueryResult::ObjectProperties {
-                object: self.scene.get(*id).cloned(),
+                object: Box::new(self.scene.get(*id).cloned()),
             },
             Query::Stats => QueryResult::Stats {
                 objects: self.scene.objects.len(),

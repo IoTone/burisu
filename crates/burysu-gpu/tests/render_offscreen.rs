@@ -578,6 +578,57 @@ fn water_reads_its_colour_from_the_terrain_beneath_it() {
         levels > 40,
         "the water spans only {levels} blue levels — that is a flat fill"
     );
+
+    // Deep water is opaque, exactly. Flood the map so nothing stands above the
+    // surface, then move the bed: the frame must not change by one bit.
+    //
+    // This is the property that removes the rectangle. Everything that came
+    // from below — the bed showing through, and the shadow the sun cast on the
+    // *seabed*, whose caster runs to the map's square edge — had to stop
+    // contributing before the sea got deep, or the shape of the terrain slab
+    // is legible in the open ocean.
+    doc.dispatch(Command::SetKind {
+        id: water_id,
+        kind: ObjectKind::WaterPlane { level: 1.0 },
+    })
+    .unwrap();
+    let flooded = render(&mut renderer, &doc);
+    let terrain_id = doc.scene.objects[0].id;
+    doc.dispatch(Command::SetKind {
+        id: terrain_id,
+        kind: ObjectKind::Terrain {
+            source: TerrainSource::Procedural(NoiseParams {
+                seed: 12345,
+                octaves: 3,
+                ..NoiseParams::default()
+            }),
+            size: 256,
+            height_scale: 0.55,
+            material: String::new(),
+            strata: None,
+            erosion: None,
+            vegetation: None,
+            thermal_passes: 0,
+            hydraulic_passes: 0,
+        },
+    })
+    .unwrap();
+    let moved = render(&mut renderer, &doc);
+    // Not bit-exact: the peaks come within `SEEN` of the surface, and those
+    // shallows are *supposed* to follow the bed. Everything else must not.
+    let changed = flooded
+        .chunks_exact(4)
+        .zip(moved.chunks_exact(4))
+        .filter(|(a, b)| (0..3).any(|i| (a[i] as i32 - b[i] as i32).abs() > 2))
+        .count();
+    let share = changed as f32 / (320.0 * 240.0);
+    assert!(
+        share < 0.04,
+        "moving the bed under deep water changed {:.1}% of the frame — the \
+         seabed is showing through, as colour or as its own shadow, and either \
+         way the map's rectangle is legible in the open sea",
+        share * 100.0
+    );
 }
 
 /// The scatter is placed by a compute pass and drawn with one
@@ -639,6 +690,7 @@ fn vegetation_is_placed_and_drawn_without_a_readback() {
         kind: terrain(Some(Vegetation {
             density: 1.0,
             scale: 2.0,
+            ..Vegetation::default()
         })),
     })
     .unwrap();
@@ -662,12 +714,46 @@ fn vegetation_is_placed_and_drawn_without_a_readback() {
          produced nothing, or the indirect draw drew nothing"
     );
 
+    // Leaving the flats bare has to take plants away and leave the rest — the
+    // slope band the scatter keeps is real ground, so the frame must land
+    // strictly between "all of it" and "none of it".
+    let greener_than_bare = |frame: &[u8]| {
+        bare.chunks_exact(4)
+            .zip(frame.chunks_exact(4))
+            .filter(|(a, b)| {
+                let d = |p: &[u8]| p[1] as i32 * 2 - p[0] as i32 - p[2] as i32;
+                d(b) - d(a) > 10
+            })
+            .count()
+    };
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: terrain(Some(Vegetation {
+            density: 1.0,
+            scale: 2.0,
+            bare_flats: 1.0,
+            ..Vegetation::default()
+        })),
+    })
+    .unwrap();
+    let on_slopes = greener_than_bare(&render(&mut renderer, &doc));
+    assert!(
+        on_slopes < greener * 3 / 4,
+        "bare_flats at full took away nothing ({on_slopes} against {greener})"
+    );
+    assert!(
+        on_slopes > 0,
+        "bare_flats at full cleared the whole map — it is a floor on slope, \
+         not an off switch"
+    );
+
     // Density zero is off, exactly — not "nearly none".
     doc.dispatch(Command::SetKind {
         id,
         kind: terrain(Some(Vegetation {
             density: 0.0,
             scale: 1.0,
+            ..Vegetation::default()
         })),
     })
     .unwrap();
@@ -684,4 +770,123 @@ fn vegetation_is_placed_and_drawn_without_a_readback() {
     })
     .unwrap();
     assert_eq!(render(&mut renderer, &doc), bare);
+}
+
+/// The beach terrace plane's the strand flat against the waterline, and it
+/// runs on the GPU inside the terrain chain — so the only way to see it is to
+/// read the heights back.
+///
+/// Two properties, and the second is the one that matters. Adding water has to
+/// change the ground near the waterline: a beach is a fact about the land, and
+/// if the heightmap is identical then all the shader is doing is painting a
+/// stripe on a hillside. And the ground it leaves has to be *flat* — the near
+/// half of the strand is a surface the swash has planed level, not a slope
+/// that happens to be sandy.
+#[test]
+fn water_planes_the_beach_flat() {
+    use burysu_core::{Command, Document, NoiseParams, ObjectKind, TerrainSource, Transform};
+
+    let _gpu = burysu_gpu::gpu_test_lock();
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let Some(mut renderer) =
+        pollster::block_on(async { Renderer::new_offscreen(&instance, 64, 64).await.ok() })
+    else {
+        burysu_gpu::no_adapter("render_offscreen");
+        return;
+    };
+
+    const N: u32 = 256;
+    const LEVEL: f32 = 0.42;
+    let mut doc = Document::default();
+    doc.dispatch(Command::AddObject {
+        name: "terrain".into(),
+        kind: ObjectKind::Terrain {
+            source: TerrainSource::Procedural(NoiseParams {
+                octaves: 4,
+                ..NoiseParams::default()
+            }),
+            size: N,
+            height_scale: 0.55,
+            material: "verdant".into(),
+            strata: None,
+            erosion: None,
+            vegetation: None,
+            thermal_passes: 0,
+            hydraulic_passes: 0,
+        },
+        transform: Transform::default(),
+    })
+    .unwrap();
+
+    let heights = |r: &mut Renderer, doc: &Document| -> Vec<f32> {
+        r.sync_scene(&doc.scene).unwrap();
+        let hm = pollster::block_on(r.export_heightmap()).unwrap();
+        hm.data
+    };
+    let dry = heights(&mut renderer, &doc);
+
+    doc.dispatch(Command::AddObject {
+        name: "water".into(),
+        kind: ObjectKind::WaterPlane { level: LEVEL },
+        transform: Transform::default(),
+    })
+    .unwrap();
+    let wet = heights(&mut renderer, &doc);
+
+    // Something moved, and only near the line: the terrace never touches
+    // ground under the water or well above it.
+    let moved = dry
+        .iter()
+        .zip(&wet)
+        .filter(|(a, b)| (*a - *b).abs() > 1e-4)
+        .count();
+    assert!(
+        moved > dry.len() / 400,
+        "adding water moved {moved} of {} samples — the beach is paint, not ground",
+        dry.len()
+    );
+    for (a, b) in dry.iter().zip(&wet) {
+        if (a - b).abs() > 1e-4 {
+            assert!(
+                *a > LEVEL - 0.02 && *a < LEVEL + 0.12,
+                "the terrace reached {a:.3} with the water at {LEVEL} — it is \
+                 supposed to touch the strand and nothing else"
+            );
+            assert!(b < a, "the terrace raised ground; it only planes down");
+        }
+    }
+
+    // Flat: walk rows and compare the local gradient on the strand against the
+    // same terrain without water. The apron has to be markedly gentler.
+    let grade = |h: &[f32]| {
+        let (mut sum, mut n) = (0.0f64, 0usize);
+        for y in 1..N - 1 {
+            for x in 1..N - 1 {
+                let i = (y * N + x) as usize;
+                // The apron itself: the terrace compresses the seaward half
+                // of the strand into a hand's breadth of height, so that is
+                // where to look. The same height band on the dry terrain is a
+                // thin slice of ordinary hillside.
+                if h[i] < LEVEL + 0.0004 || h[i] > LEVEL + 0.0046 {
+                    continue;
+                }
+                let dx = h[i + 1] - h[i - 1];
+                let dy = h[i + N as usize] - h[i - N as usize];
+                sum += (dx * dx + dy * dy).sqrt() as f64;
+                n += 1;
+            }
+        }
+        (sum / n.max(1) as f64, n)
+    };
+    let (rough, n_dry) = grade(&dry);
+    let (planed, n_wet) = grade(&wet);
+    assert!(
+        n_dry > 60 && n_wet > 60,
+        "not enough strand to judge ({n_dry}, {n_wet})"
+    );
+    assert!(
+        planed < rough * 0.6,
+        "the strand's gradient is {planed:.5} against {rough:.5} dry — that is \
+         not a beach, it is a slope"
+    );
 }

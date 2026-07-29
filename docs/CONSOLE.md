@@ -285,7 +285,7 @@ bedding [off] [amount=0.7] [beds=9] [dip=0.35]
 filter [off] [strength=0.7] [gully=0.11] [concentration=-0.6]
        [sediment=0.55] [protect=0.8]
 
-plants [off] [density=0.85] [size=1.0]
+plants [off] [density=0.85] [size=1.0] [bare=0.4]
 
 level level=0.42            # moves the water that is there
 level deep                  # …including by semantic name
@@ -305,6 +305,13 @@ console keeps them under different words.
 `concentration` is where the carving concentrates: negative toward the
 lowlands, positive toward the peaks.
 
+`bare` on `plants` is the mirror of `protect`: the grade below which nothing
+*grows*. The scatter has always refused to climb past a slope; this is the
+other end, and at 1.0 the two meet, leaving a band of growth on the one grade
+that drains without sliding. `density` runs to 5, not 1 — 1 is an ordinary
+cover and the rest is headroom.
+
 Natural language reaches most of this too — "make it a fjord", "a rift valley",
-"forested hills", "bare mountains", "layered rock". A scene name wins over a
-terrain style when the two collide, unless the phrase asks for a style.
+"forested hills", "trees on the slopes", "bare mountains", "layered rock". A
+scene name wins over a terrain style when the two collide, unless the phrase
+asks for a style.

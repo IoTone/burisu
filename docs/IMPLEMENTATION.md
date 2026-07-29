@@ -268,6 +268,26 @@ a *basis* and every basis is statistically the same everywhere.
   last exit status is the script's, and Chromium sometimes still holds files
   under its profile when the trap removes it.
 
+### M4.9 — A physical sky ✅ (2026-07-27)
+- `atmosphere.wgsl` + `sky_lut.rs`: Rayleigh, Mie and ozone integrated through
+  an Earth atmosphere, factored into three tables after the shape Hillaire
+  published in 2020 — transmittance (256×64) and multiple scattering (32×32),
+  which depend only on the air, and a sky-view table (192×108) rebuilt when the
+  sun moves. Written from the published description; the constants are the
+  standard Earth ones.
+- Every ambient term in the renderer now reads that table in the direction the
+  surface faces, aerial perspective reads it in the direction the camera looks,
+  and the water's reflection reads it directly. The authored `horizon`/`zenith`
+  and `fog_color` parameters are no longer what anything is lit by.
+- A sky preset became a sun elevation plus an aerosol density. That is what
+  makes a preset a *time of day* under a physical model, and the sky test
+  caught the gap: setting only the preset name left the sun where it was and
+  produced four identical skies.
+- Still to come: the sun's own irradiance should be attenuated by the same
+  transmittance table (so a low sun is dimmer and redder on the ground, not
+  just in the sky), and the second sky kind the roadmap wants — an explicit
+  choice of lighting model in the Sky Lab.
+
 ### M5 — Final renderer
 - Progressive tracer: heightfield ray-march + analytic primitives, shadows,
   reflection/refraction, sky lighting; tile-based dispatch; pause/resume/cancel;

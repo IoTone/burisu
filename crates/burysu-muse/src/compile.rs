@@ -399,7 +399,13 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
             None => return Err("No terrain to bed yet.".into()),
         },
 
-        Action::Plants { off, density, size } => match terrain_kind(scene) {
+        Action::Plants {
+            off,
+            density,
+            size,
+            bare_flats,
+            steep_limit,
+        } => match terrain_kind(scene) {
             Some((id, mut kind)) => {
                 if let ObjectKind::Terrain { vegetation, .. } = &mut kind {
                     if *off {
@@ -411,6 +417,12 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
                         }
                         if let Some(sc) = size {
                             v.scale = *sc;
+                        }
+                        if let Some(b) = bare_flats {
+                            v.bare_flats = *b;
+                        }
+                        if let Some(s) = steep_limit {
+                            v.steep_limit = *s;
                         }
                         *vegetation = Some(v.sanitized());
                     }
@@ -601,12 +613,7 @@ fn terrain_kind(scene: &Scene) -> Option<(ObjectId, ObjectKind)> {
 
 /// A preset sky that keeps the current sun position and drops overrides.
 fn sky_with_preset(scene: &Scene, preset: &str) -> Sky {
-    Sky {
-        preset: preset.to_string(),
-        sun_azimuth: scene.sky.sun_azimuth,
-        sun_elevation: scene.sky.sun_elevation,
-        params: None,
-    }
+    scene.sky.with_preset(preset)
 }
 
 /// Resolve a water level against the first terrain's heights (the semantic

@@ -1,5 +1,7 @@
 <script>
-  import { snapshot, editTerrain, setSky, scenePresets, applyScenePreset } from '../engine.js';
+  import {
+    snapshot, editTerrain, setSky, applySkyPreset, scenePresets, applyScenePreset,
+  } from '../engine.js';
 
   let { mode } = $props();
 
@@ -30,7 +32,7 @@
     {#each SKIES as p}
       <button
         class="preset {$snapshot?.scene.sky.preset === p ? 'active' : ''}"
-        onclick={() => setSky($snapshot, (s) => (s.preset = p))}>
+        onclick={() => applySkyPreset($snapshot, p)}>
         <span class="swatch sky-{p}"></span>{p}
       </button>
     {/each}

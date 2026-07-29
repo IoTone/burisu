@@ -20,6 +20,7 @@ const EXTENT: f32 = 2.0;
 // from a vertex stage in compatibility mode at all.
 struct Norm { v: vec4<f32> };
 @group(0) @binding(4) var<uniform> norm: Norm;
+@group(0) @binding(5) var skyview: texture_2d<f32>;
 
 struct VegVsOut {
     @builtin(position) pos: vec4<f32>,
@@ -157,10 +158,7 @@ fn veg_fs(in: VegVsOut) -> @location(0) vec4<f32> {
     let ndl = abs(dot(normalize(in.normal), normalize(sun.xyz)));
     // Sky ambient, not a slice of the sun — see terrain.wgsl for why that
     // matters more than it sounds like it should.
-    let horizon = textureLoad(env, vec2<i32>(2, 0), 0).rgb;
-    let zenith = textureLoad(env, vec2<i32>(3, 0), 0).rgb;
-    let up = normalize(in.normal).y * 0.5 + 0.5;
-    let lit = in.tint * (mix(horizon, zenith, up) * 0.42
+    let lit = in.tint * (sky_light(skyview, normalize(in.normal), normalize(sun.xyz)) * 0.42
         + sun_color * sun.w * ndl * shadow_factor(in.shadow));
     let dist = 1.0 / in.pos.w;
     let f = 1.0 - exp(-pow(max(dist * fog.a * 0.55, 1e-8), 2.0));

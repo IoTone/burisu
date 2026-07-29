@@ -64,6 +64,9 @@ pub struct NoiseGen {
     size: u32,
     // --- erosion + brush (M3) ---
     erode_pipeline: wgpu::ComputePipeline,
+    beach_pipeline: wgpu::ComputePipeline,
+    beach_bgl: wgpu::BindGroupLayout,
+    beach_bg: wgpu::BindGroup,
     brush_pipeline: wgpu::ComputePipeline,
     erode_bgl: wgpu::BindGroupLayout,
     brush_bgl: wgpu::BindGroupLayout,
@@ -80,6 +83,23 @@ pub struct NoiseGen {
     fp_buf: wgpu::Buffer,
     ridge_buf: wgpu::Buffer,
     filter_bg: wgpu::BindGroup,
+}
+
+/// The erode/beach parameter block. A storage buffer, not a uniform: V3D
+/// misreads uniform-struct members past the first 16-byte slot in compute
+/// stages (pi5-findings.md, diag t25).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Ep {
+    size: u32,
+    mode: u32,
+    _a: u32,
+    _b: u32,
+    talus: f32,
+    rate: f32,
+    /// Normalized water level for the beach pass; negative means no water.
+    water: f32,
+    _d: f32,
 }
 
 impl NoiseGen {
@@ -175,6 +195,17 @@ impl NoiseGen {
             label: Some("brush bgl"),
             entries: &[storage_entry(1, false), storage_entry(6, true)],
         });
+        // Heights in place, the reduced range, and the erode params block —
+        // three storage buffers, inside compatibility mode's limit of four per
+        // compute stage.
+        let beach_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("beach bgl"),
+            entries: &[
+                storage_entry(1, false),
+                storage_entry(2, false),
+                storage_entry(3, true),
+            ],
+        });
         let erode_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("erode layout"),
             bind_group_layouts: &[&erode_bgl],
@@ -190,6 +221,22 @@ impl NoiseGen {
             layout: Some(&erode_layout),
             module: &shader,
             entry_point: Some("erode_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+        // Shares the erode *params* buffer; its own tiny layout, because no
+        // existing one names the heights and the range together.
+        let beach_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("beach terrace"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("beach layout"),
+                    bind_group_layouts: &[&beach_bgl],
+                    push_constant_ranges: &[],
+                }),
+            ),
+            module: &shader,
+            entry_point: Some("beach_main"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             cache: None,
         });
@@ -260,6 +307,8 @@ impl NoiseGen {
             &heights_b,
             &ridge_buf,
         );
+        let beach_bg =
+            Self::make_beach_group(device, &beach_bgl, &heights_buf, &minmax_buf, &ep_buf);
         let (erode_ab, erode_ba, brush_bg) = Self::make_erode_groups(
             device,
             &erode_bgl,
@@ -281,6 +330,9 @@ impl NoiseGen {
             bind_group,
             size,
             erode_pipeline,
+            beach_bg,
+            beach_bgl,
+            beach_pipeline,
             brush_pipeline,
             erode_bgl,
             brush_bgl,
@@ -346,6 +398,33 @@ impl NoiseGen {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: ridge.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    fn make_beach_group(
+        device: &wgpu::Device,
+        bgl: &wgpu::BindGroupLayout,
+        heights: &wgpu::Buffer,
+        minmax: &wgpu::Buffer,
+        ep: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("beach bg"),
+            layout: bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: heights.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: minmax.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: ep.as_entire_binding(),
                 },
             ],
         })
@@ -420,18 +499,6 @@ impl NoiseGen {
         kind: ErosionKind,
         passes: u32,
     ) {
-        #[repr(C)]
-        #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-        struct Ep {
-            size: u32,
-            mode: u32,
-            _a: u32,
-            _b: u32,
-            talus: f32,
-            rate: f32,
-            _c: f32,
-            _d: f32,
-        }
         let (mode, rate) = match kind {
             ErosionKind::Thermal => (0, burysu_core::terrain::EROSION_RATE_THERMAL),
             ErosionKind::Hydraulic => (1, burysu_core::terrain::EROSION_RATE_HYDRAULIC),
@@ -446,7 +513,7 @@ impl NoiseGen {
                 _b: 0,
                 talus: burysu_core::terrain::talus_for(self.size),
                 rate,
-                _c: 0.0,
+                water: -1.0,
                 _d: 0.0,
             }),
         );
@@ -483,6 +550,50 @@ impl NoiseGen {
                 self.heights_buf.size(),
             );
         }
+        self.encode_reduce(&mut encoder);
+        queue.submit(Some(encoder.finish()));
+    }
+
+    /// Plane the beach flat.
+    ///
+    /// The last thing the terrain chain does, and the only step that needs to
+    /// know where the water is. `water` is in normalized height units, or
+    /// negative when the scene has no water — in which case this is a dispatch
+    /// that returns immediately rather than a branch on the CPU, because the
+    /// alternative is a second cache key for "was there water last time".
+    ///
+    /// In place on the heights buffer, so the shoreline the terrain draws, the
+    /// shoreline the water shades against, the one the scatter avoids and the
+    /// one the picker reports are all the same shoreline.
+    pub fn beach(&self, device: &wgpu::Device, queue: &wgpu::Queue, water: f32) {
+        queue.write_buffer(
+            &self.ep_buf,
+            0,
+            bytemuck::bytes_of(&Ep {
+                size: self.size,
+                mode: 0,
+                _a: 0,
+                _b: 0,
+                talus: 0.0,
+                rate: 0.0,
+                water,
+                _d: 0.0,
+            }),
+        );
+        let groups = self.size.div_ceil(8);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("beach"),
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("beach pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.beach_pipeline);
+            pass.set_bind_group(0, &self.beach_bg, &[]);
+            pass.dispatch_workgroups(groups, groups, 1);
+        }
+        // The terrace only ever lowers ground, so the range can move.
         self.encode_reduce(&mut encoder);
         queue.submit(Some(encoder.finish()));
     }
@@ -719,6 +830,8 @@ impl NoiseGen {
         self.erode_ab = ab;
         self.erode_ba = ba;
         self.brush_bg = brush;
+        self.beach_bg =
+            Self::make_beach_group(device, &self.beach_bgl, &heights, &minmax, &self.ep_buf);
         self.ridge_buf = Self::ridge_buffer(device, size);
         self.filter_bg = Self::make_filter_group(
             device,

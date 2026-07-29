@@ -60,6 +60,13 @@ context-sensitive preset rail, live viewport, status bar.*
   cliffs), and dip. Dip is the one that decides whether it reads as geology:
   level beds trace the terrain's own contours and look like a topographic map,
   and a few degrees of tilt turns the same bands into rock.
+- **Protect flats**: the slope below which nothing is carved at all — gullies
+  and sediment both. `slope_onset` sets where erosion reaches *full* strength
+  and is anchored at the origin, so it only reaches zero at zero: three-degree
+  ground still carried a tenth of the gully amplitude and twice that of the
+  alluvium, which on a plain or a seabed reads as erosion where no water ever
+  ran. This shifts the foot of the same ramp rather than scaling it, which is
+  what stops it terracing.
 - **Erosion concentration**: which end of the hill the water works on. Alpine
   relief is cut from the top, where the ice and the runoff are; badlands and
   canyon country are cut from the bottom, where the base level is falling and
@@ -97,8 +104,30 @@ context-sensitive preset rail, live viewport, status bar.*
   one, so a cutout quad is more expensive than the geometry it stands in for.
 
 ### Atmosphere
-- Analytic sky dome with a draggable **sun dome** widget, wind-scrolled 2D
-  clouds, and distance fog. Four presets (clear-day, dusk, night, overcast)
+- **A physical sky.** Rayleigh, Mie and ozone, integrated through a real
+  atmosphere. A horizon-to-zenith gradient is two colours somebody chose; it
+  cannot know that the sky is blue because air scatters short wavelengths
+  sixteen times more than long ones, that a sunset is red because the light has
+  come through fifty times more air than at noon, or that twilight is *blue*
+  rather than grey because ozone absorbs in the middle of the spectrum where
+  nothing else does. A model that contains those gets every hour right at once.
+- Following the shape Sébastien Hillaire published in 2020 — the technique, not
+  the code — the scattering integral is factored into three small tables: a
+  256×64 transmittance table and a 32×32 multiple-scattering table that depend
+  only on the air, and a 192×108 sky-view table rebuilt when the sun moves. So
+  dragging the sun costs one small pass and moving the camera costs nothing.
+  The multiple-scattering term is the one single-scattering models are missing,
+  and without it a clear sky is far too dark away from the sun and twilight
+  collapses to black.
+- **Everything else reads the same table.** Ambient light on terrain, objects
+  and plants is the sky in the direction the surface faces — so a slope facing
+  the sunset is lit warm and the one behind it is lit blue. Aerial perspective
+  is the sky in the direction you are *looking*, which is what haze physically
+  is. Water reflects the table itself, so a reflection and the sky it reflects
+  are the same numbers rather than two approximations of each other.
+- A sky preset is therefore a **sun elevation** and an aerosol density, not a
+  set of colours: the colours fall out.
+- A draggable **sun dome** widget, wind-scrolled 2D clouds, and distance fog. Four presets (clear-day, dusk, night, overcast)
   are starting points — the **Sky Lab designs every parameter**: sun
   brightness and color, horizon/zenith colors, fog color and density, and
   cloud coverage/scale/softness. Custom skies detach from their preset and
@@ -114,6 +143,12 @@ context-sensitive preset rail, live viewport, status bar.*
 - **The level is a control**, in the Terrain Lab next to the ground it floods.
   It is a fraction of the terrain's own height range, so the same number means
   the same thing after a regenerate.
+- **How wide the beach is follows the shelf**, which is the part a constant
+  band gets wrong. A shallow shelf makes waves break far out and spend their
+  energy across a broad surf zone, building a wide dissipative beach; a steep
+  shelf delivers the same energy to the shore in one place and leaves a narrow
+  one, or bare rock. So the sandy side of an island is the gentle side, and the
+  cliff under the massif stays a cliff.
 - The **material knows about it**: sand on gentle shores and under the
   shallows, bare rock where the land meets the water as a cliff, and a narrow
   wet strand that is darker and takes a specular sheen — wet ground absorbs the
@@ -141,6 +176,14 @@ context-sensitive preset rail, live viewport, status bar.*
 ### Materials
 - Four-layer procedural materials blended by altitude and slope windows;
   presets: verdant, desert, volcanic, arctic.
+- **Rock, up close.** Four flat colours blended by altitude and slope is a
+  *map*: at any distance the bands read as contour lines, and the giveaway that
+  sedimentary rock has been painted rather than deposited is that its bedding is
+  perfectly horizontal and perfectly smooth. So the palettes that want it get
+  warped bedding tint, grain, and the dark manganese-and-iron varnish that
+  collects on faces old enough to have stopped moving. Two octaves of warp, not
+  one — a third of a band is not enough, and the bands go back to tracing
+  contours.
 - **Ambient light comes from the sky, not from a fraction of the sun.** The old
   flat `0.25 × sun_colour` was the single worst thing in the picture and it is
   invisible until you look for it: at dusk the sun is orange, so every shadow
@@ -281,6 +324,7 @@ Full setup, measurements, and the reasons behind every flag:
 | M4.6 | Landforms (bedding, concentration), water surface, debt paydown | ✅ |
 | M4.7 | GPU-placed, indirectly-drawn vegetation | ✅ |
 | M4.8 | Landform structure, shoreline materials, sky ambient | ✅ |
+| M4.9 | Physically based atmosphere driving sky, ambient and haze | ✅ |
 | M-AI | Muse assistant (Scene Intent DSL, REPL, LLM tiers) & flyby | 🔨 Tier 0, REPL, LLM tiers and flyby done; WebCodecs export remains |
 | M5 | Progressive ray-traced final renderer | — |
 | M6 | Hardening & 1.0 | — |

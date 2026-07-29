@@ -41,10 +41,13 @@ use crate::mesh::MeshData;
 /// solid one reads as plastic; the trunk stays at 1.
 const FOLIAGE: f32 = 0.80;
 
-/// Slots per side of the placement grid — must match `veg_place.wgsl`.
-const GRID: u32 = 176;
+/// Slots per side of the placement grid — must match `veg_place.wgsl`, which
+/// explains why it is this large.
+const GRID: u32 = 394;
 /// Instances a species can hold. Equal to the whole grid, so overflow is
-/// arithmetically impossible: every slot places at most one plant.
+/// arithmetically impossible: every slot places at most one plant. It is also
+/// where the scatter's memory goes — three slices of 8 bytes each, so 3.7 MB,
+/// paid once and never resized.
 const SLICE: u32 = GRID * GRID;
 const SPECIES: usize = 3;
 /// `drawIndexedIndirect` argument words: index count, instance count, first
@@ -67,8 +70,8 @@ struct VegParams {
     height_scale: f32,
     map_size: f32,
     water_level: f32,
-    _pad2: f32,
-    _pad3: f32,
+    bare_flats: f32,
+    steep_limit: f32,
     _pad4: f32,
     mix: [f32; 4],
     /// The material's own layer windows, `[alt0, alt1, slope0, slope1]` each.
@@ -116,6 +119,10 @@ pub struct PlacementKey {
     pub density: f32,
     pub scale: f32,
     pub water_level: f32,
+    /// How much of the flat ground is left bare, 0..1.
+    pub bare_flats: f32,
+    /// Multiplier on every species' own steepness limit.
+    pub steep_limit: f32,
     pub mix: [f32; 3],
     /// The material's layer windows — changing the palette moves where the
     /// ground cover is, so it has to move the plants.
@@ -133,6 +140,7 @@ impl Vegetation {
         shadow_map: &wgpu::Texture,
         hm_texture: &wgpu::Texture,
         norm_buf: &wgpu::Buffer,
+        skyview: &wgpu::Texture,
     ) -> Self {
         let (mesh, species) = build_meshes();
 
@@ -240,11 +248,18 @@ impl Vegetation {
                     },
                     count: None,
                 },
+                texture_entry(5, wgpu::ShaderStages::FRAGMENT),
             ],
         });
         let draw_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("veg draw"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("vegetation.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("skyview.wgsl"),
+                    include_str!("vegetation.wgsl")
+                )
+                .into(),
+            ),
         });
         let draw_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("veg draw"),
@@ -321,7 +336,7 @@ impl Vegetation {
                 hm_texture,
             ),
             draw_bg: make_draw_bg(
-                device, &draw_bgl, mvp_tex, env_tex, shadow_map, hm_texture, norm_buf,
+                device, &draw_bgl, mvp_tex, env_tex, shadow_map, hm_texture, norm_buf, skyview,
             ),
             place_bgl,
             draw_bgl,
@@ -337,6 +352,7 @@ impl Vegetation {
 
     /// The heightmap texture is replaced when the terrain changes size, and
     /// both bind groups name it.
+    #[allow(clippy::too_many_arguments)]
     pub fn heightmap_changed(
         &mut self,
         device: &wgpu::Device,
@@ -345,6 +361,7 @@ impl Vegetation {
         shadow_map: &wgpu::Texture,
         hm_texture: &wgpu::Texture,
         norm_buf: &wgpu::Buffer,
+        skyview: &wgpu::Texture,
     ) {
         self.place_bg = make_place_bg(
             device,
@@ -362,6 +379,7 @@ impl Vegetation {
             shadow_map,
             hm_texture,
             norm_buf,
+            skyview,
         );
         self.key = None;
     }
@@ -406,8 +424,8 @@ impl Vegetation {
                 height_scale,
                 map_size: map_size as f32,
                 water_level: key.water_level,
-                _pad2: 0.0,
-                _pad3: 0.0,
+                bare_flats: key.bare_flats,
+                steep_limit: key.steep_limit,
                 _pad4: 0.0,
                 mix: [key.mix[0], key.mix[1], key.mix[2], 0.0],
                 windows: key.windows,
@@ -499,6 +517,7 @@ fn make_place_bg(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_draw_bg(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -507,6 +526,7 @@ fn make_draw_bg(
     shadow: &wgpu::Texture,
     hm: &wgpu::Texture,
     norm: &wgpu::Buffer,
+    skyview: &wgpu::Texture,
 ) -> wgpu::BindGroup {
     let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
     device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -532,6 +552,10 @@ fn make_draw_bg(
             wgpu::BindGroupEntry {
                 binding: 4,
                 resource: norm.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(&view(skyview)),
             },
         ],
     })

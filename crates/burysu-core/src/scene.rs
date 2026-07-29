@@ -174,10 +174,40 @@ impl Default for Sky {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Vegetation {
-    /// 0 = bare, 1 = as thick as the ground will carry.
+    /// 0 = bare. 1 is a plausible cover; the range runs to 5 because "as thick
+    /// as the ground will carry" is a look in its own right and a slider that
+    /// stops at plausible cannot reach it.
     pub density: f32,
     /// Size multiplier over each species' own nominal size.
     pub scale: f32,
+    /// How much of the *flat* ground is left bare, 0..1.
+    ///
+    /// The scatter already refuses to climb past a slope — that end is set by
+    /// the material and by what a root can hold. This is the other end, and it
+    /// has no natural value: flat ground is meadow, marsh, field or floodplain
+    /// depending on a story the terrain does not carry, so the choice is the
+    /// user's. 0 leaves the flats exactly as they were; 1 pushes the bare band
+    /// all the way up to where steepness has already taken the plants, so what
+    /// survives is a thin line of growth on the one grade that suits it.
+    #[serde(default)]
+    pub bare_flats: f32,
+    /// Where plants give up on a slope, as a multiplier on each species' own
+    /// limit. 1 is as designed; below it the treeline comes down the hillside,
+    /// above it plants climb ground they would not hold.
+    ///
+    /// A multiplier rather than one shared angle, because the species do not
+    /// agree and should not: scrub holds a bank that a conifer slides off.
+    /// This moves all three together and keeps the order between them.
+    ///
+    /// It also moves [`Self::bare_flats`], which is measured against it — so
+    /// "all the way over" still means "meets the steepness limit" after the
+    /// steepness limit has been dragged somewhere else.
+    #[serde(default = "one")]
+    pub steep_limit: f32,
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 impl Default for Vegetation {
@@ -185,6 +215,8 @@ impl Default for Vegetation {
         Self {
             density: 0.85,
             scale: 1.0,
+            bare_flats: 0.0,
+            steep_limit: 1.0,
         }
     }
 }
@@ -193,8 +225,10 @@ impl Vegetation {
     pub fn sanitized(&self) -> Self {
         let f = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { lo };
         Self {
-            density: f(self.density, 0.0, 1.0),
+            density: f(self.density, 0.0, 5.0),
             scale: f(self.scale, 0.2, 3.0),
+            bare_flats: f(self.bare_flats, 0.0, 1.0),
+            steep_limit: f(self.steep_limit, 0.3, 1.6),
         }
     }
 }
@@ -259,6 +293,33 @@ impl Sky {
     }
 
     /// The preset's built-in parameters.
+    /// Adopt a named preset: its parameters *and* its sun. Detaches any custom
+    /// params, because half of someone else's sky is not a preset.
+    pub fn with_preset(&self, name: &str) -> Sky {
+        Sky {
+            preset: name.into(),
+            sun_elevation: Sky::preset_sun_elevation(name),
+            sun_azimuth: self.sun_azimuth,
+            params: None,
+        }
+    }
+
+    /// Where the sun stands, for a named sky. With a physical atmosphere this
+    /// is what a preset actually *is*: the colours are not chosen, they fall
+    /// out of the sun's angle through the air. A preset that only set colours
+    /// and left the sun where it was produced four identical skies.
+    pub fn preset_sun_elevation(name: &str) -> f32 {
+        match name {
+            "dusk" => 2.5,
+            // Below the horizon: no direct sun, and the sky is whatever ozone
+            // and multiple scattering leave behind — which is deep blue, not
+            // black, and is the whole reason twilight looks the way it does.
+            "night" => -7.0,
+            "overcast" => 34.0,
+            _ => 52.0,
+        }
+    }
+
     pub fn preset_params(name: &str) -> SkyParams {
         match name {
             "dusk" => SkyParams {

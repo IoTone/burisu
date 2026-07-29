@@ -111,9 +111,24 @@
     return 'even';
   }
 
+  // Both plant-slope sliders are abstract numbers that mean an *angle* — the
+  // tilt of the ground away from horizontal — so they say the angle. The
+  // kernel works in 1 − normal.y, which is 1 − cos of that tilt; TREE_CEILING
+  // is the 0.275 both ends are measured against.
+  const TREE_CEILING = 0.275;
+  const degrees = (s) => Math.acos(Math.max(1 - s, -1)) * 57.3;
+  function bareFlatsWord(v, steep) {
+    if (v <= 0) return 'none';
+    return `below ${degrees(v * TREE_CEILING * steep).toFixed(0)}°`;
+  }
+  function steepWord(v) {
+    return `above ${degrees(TREE_CEILING * v).toFixed(0)}°`;
+  }
+
   // --- Plant scatter. Placement lives on the GPU, so the document carries
-  // only how much and how big — where each plant stands is a function of the
-  // heights and the material, not a list anyone has to keep.
+  // only how much, how big, and how flat is too flat — where each plant stands
+  // is a function of the heights and the material, not a list anyone has to
+  // keep.
   let vegetation = $derived(terrain?.vegetation ?? null);
   function editVegetation(mutate) {
     clearTimeout(timer);
@@ -414,18 +429,33 @@
     </div>
     {#if vegetation}
       <label>density <b>{vegetation.density.toFixed(2)}</b>
-        <input type="range" min="0" max="1" step="0.01" value={vegetation.density}
+        <input type="range" min="0" max="5" step="0.01" value={vegetation.density}
           oninput={(e) => editVegetation((v) => (v.density = +e.target.value))} />
       </label>
       <label>size <b>{vegetation.scale.toFixed(2)}×</b>
         <input type="range" min="0.2" max="3" step="0.02" value={vegetation.scale}
           oninput={(e) => editVegetation((v) => (v.scale = +e.target.value))} />
       </label>
+      <label>bare flats <b>{bareFlatsWord(vegetation.bare_flats, vegetation.steep_limit)}</b>
+        <input type="range" min="0" max="1" step="0.01" value={vegetation.bare_flats}
+          oninput={(e) => editVegetation((v) => (v.bare_flats = +e.target.value))} />
+      </label>
+      <label>too steep <b>{steepWord(vegetation.steep_limit)}</b>
+        <input type="range" min="0.3" max="1.6" step="0.01" value={vegetation.steep_limit}
+          oninput={(e) => editVegetation((v) => (v.steep_limit = +e.target.value))} />
+      </label>
       <p class="muted small">
         Grass, shrubs and trees, scattered on the GPU from the finished
         heights. Which species grow comes from the material preset and the
-        ground itself — nothing takes root on rock, on a slope, or under
-        water — so these two are all the document carries.
+        ground itself — nothing takes root on rock, on a slope, or under water.
+      </p>
+      <p class="muted small">
+        The two slope controls are the ends of one window, both measured as the
+        ground's tilt away from horizontal. <em>Too steep</em> moves every
+        species' own limit together, so scrub still holds a bank a conifer
+        slides off. <em>Bare flats</em> is measured against it, so all the way
+        over the two meet and what is left is a band of growth on the one grade
+        that drains without sliding.
       </p>
     {:else}
       <p class="muted small">

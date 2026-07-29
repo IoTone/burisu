@@ -143,11 +143,25 @@ const RELIEF: f32 = 1.6;
 const SHORE: f32 = 0.42;
 /// Half-width of the region a border falloff leaves entirely alone, in centred
 /// map units. Outside it the land is taken away — sooner at the corners than
-/// at the edge midpoints, because the falloff is a rounded box and a corner is
-/// further from the middle than an edge is.
+/// at the edge midpoints, because a corner is further from the middle than an
+/// edge is.
 const KEEP: f32 = 0.46;
 /// How far past `KEEP` the border takes the land away.
 const BORDER: f32 = 0.46;
+/// How far the border field leans from a rounded box toward a circle.
+///
+/// A box distance is the right *idea* — it keeps land off all four edges
+/// evenly — but its isolines have straight sides, and a straight side is
+/// exactly what makes an island read as square however much noise is thrown at
+/// the coast. A circle has no straight sides but pulls the whole shape toward
+/// a disc, which is the other failure.
+///
+/// So: blend. The two distances **agree exactly on the axes**, so the edge
+/// midpoints are untouched and the map is used to the same depth; they differ
+/// most on the diagonals, where the circle is much further out. Blending
+/// therefore does one thing only — it takes more land away toward the corners
+/// — and it rounds the isolines while doing it. Two complaints, one term.
+const CORNER: f32 = 0.55;
 /// How far the seabed keeps going down past the shore.
 ///
 /// Masking the land to zero is not enough: zero becomes the map's minimum, the
@@ -196,6 +210,21 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// How far past the keep-out region a centred point lies — 0 inside it, rising
+/// outward. See [`CORNER`] for why it is two distances and not one.
+///
+/// Worth reading the numbers: on the axis at 0.8 both terms give 0.34, so the
+/// blend changes nothing there. On the diagonal at (0.6, 0.6) the box gives
+/// 0.20 and the circle 0.39, so the blend gives 0.30 — half again as much
+/// water taken out of the corner, with the straight side gone.
+fn edge_distance(px: f32, py: f32) -> f32 {
+    let qx = (px.abs() - KEEP).max(0.0);
+    let qy = (py.abs() - KEEP).max(0.0);
+    let boxed = (qx * qx + qy * qy).sqrt();
+    let round = ((px * px + py * py).sqrt() - KEEP).max(0.0);
+    boxed * (1.0 - CORNER) + round * CORNER
+}
+
 /// Impose the structure on one sample.
 ///
 /// `x`, `y` are the *unwarped* position in [0,1]² — the structure is placed on
@@ -219,17 +248,15 @@ pub fn shape(h: f32, x: f32, y: f32, wobble: f32, continent: f32, p: &Landform) 
         // radius hides it — the eye reads the round outline first and
         // everything else second. The mistake is asking one function to do two
         // jobs. Keeping land off the edge of the map is a constraint about the
-        // *map*, and it wants a rounded box: a corner is further from the
-        // middle than an edge midpoint is, so corners should go to sea first,
-        // and the result is a shape with no obvious centre. Deciding where the
-        // coast runs is a question about the *land*, and it wants noise — so
-        // the coastline comes from thresholding a low-frequency field, which
-        // gives bays, headlands, peninsulas and the occasional offshore islet
-        // for free, none of which a radius can produce.
+        // *map* (`edge_distance`): corners are further out than edge midpoints,
+        // so they go to sea first, and the result is a shape with no obvious
+        // centre. Deciding where the coast runs is a question about the *land*,
+        // and it wants noise — so the coastline comes from thresholding a
+        // low-frequency field, which gives bays, headlands, peninsulas and the
+        // occasional offshore islet for free, none of which a radius can
+        // produce.
         LandShape::Island => {
-            let qx = (px.abs() - KEEP).max(0.0);
-            let qy = (py.abs() - KEEP).max(0.0);
-            let border = 1.0 - smoothstep(0.0, BORDER, (qx * qx + qy * qy).sqrt());
+            let border = 1.0 - smoothstep(0.0, BORDER, edge_distance(px, py));
             // One smooth field for the whole question — land where it is above
             // sea level, seabed where it is below, and the depth follows how
             // far below. Deriving both from the *same* signed quantity is what
@@ -382,6 +409,65 @@ mod tests {
             "the coastline sits at {:.0}% of one radius in every direction — \
              that is a disc, not an island",
             (1.0 - spread) * 100.0
+        );
+    }
+
+    /// The border has to bite harder toward the corners than along the axes,
+    /// and it has to do it *smoothly* — the failure this replaced was a box
+    /// distance whose isolines have four straight sides, which reads as a
+    /// square island no matter what the coastline noise does on top of it.
+    #[test]
+    fn the_border_takes_the_corners_first() {
+        // On the axes the blend must be a no-op, or the island shrinks off all
+        // four sides at once and the map is wasted.
+        for a in [0.5f32, 0.7, 0.9, 1.0] {
+            let boxed = (a - KEEP).max(0.0);
+            assert!((edge_distance(a, 0.0) - boxed).abs() < 1e-5);
+            assert!((edge_distance(0.0, a) - boxed).abs() < 1e-5);
+        }
+
+        // The shape of the field, measured the way the eye reads it: how far
+        // out the half-blocked contour sits, as a function of direction. A box
+        // reaches much further along its diagonals than across its faces —
+        // that *is* the square — and a circle reaches equally far in every
+        // direction. The blend has to land nearer the circle without becoming
+        // one, which the coastline noise then breaks up.
+        let contour = |f: &dyn Fn(f32, f32) -> f32| {
+            let mut out = Vec::new();
+            for k in 0..24 {
+                let a = std::f32::consts::FRAC_PI_2 * k as f32 / 23.0;
+                let (c, s) = (a.cos(), a.sin());
+                let mut r = 0.0;
+                for step in 0..2000 {
+                    let t = step as f32 / 1000.0;
+                    if f(t * c, t * s) < BORDER * 0.5 {
+                        r = t;
+                    }
+                }
+                out.push(r);
+            }
+            let lo = out.iter().copied().fold(f32::MAX, f32::min);
+            let hi = out.iter().copied().fold(0.0f32, f32::max);
+            hi / lo
+        };
+        let boxed = contour(&|x: f32, y: f32| {
+            let qx = (x.abs() - KEEP).max(0.0);
+            let qy = (y.abs() - KEEP).max(0.0);
+            (qx * qx + qy * qy).sqrt()
+        });
+        let blended = contour(&|x, y| edge_distance(x, y));
+        assert!(
+            boxed > 1.2,
+            "the box was not square to begin with ({boxed:.3}) — this test proves nothing"
+        );
+        assert!(
+            blended < 1.0 + (boxed - 1.0) * 0.65,
+            "the border still reaches {blended:.3}× further into the corners than \
+             across the faces, against the box's {boxed:.3}"
+        );
+        assert!(
+            blended > 1.02,
+            "the border is a circle ({blended:.3}) — the map's corners are wasted"
         );
     }
 

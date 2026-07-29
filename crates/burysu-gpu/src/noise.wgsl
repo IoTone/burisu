@@ -79,12 +79,24 @@ const SHORE: f32 = 0.42;
 const SEABED: f32 = 0.34;
 const KEEP: f32 = 0.46;
 const BORDER: f32 = 0.46;
+const CORNER: f32 = 0.55;
 
 // Ascending edges only; a descending `smoothstep` is undefined in the lowered
 // HLSL/GLSL intrinsic (docs/WEBGPU-PLATFORM-NOTES.md).
 fn sstep(e0: f32, e1: f32, x: f32) -> f32 {
   let t = clamp((x - e0) / max(e1 - e0, 1e-6), 0.0, 1.0);
   return t * t * (3.0 - 2.0 * t);
+}
+
+// Distance past the keep-out region: a box distance leaned toward a circle, so
+// the corners lose more land than the edge midpoints and no isoline has a
+// straight side. The two terms agree on the axes. See the Rust reference.
+fn edge_distance(px: f32, py: f32) -> f32 {
+  let qx = max(abs(px) - KEEP, 0.0);
+  let qy = max(abs(py) - KEEP, 0.0);
+  let boxed = sqrt(qx * qx + qy * qy);
+  let round = max(sqrt(px * px + py * py) - KEEP, 0.0);
+  return boxed * (1.0 - CORNER) + round * CORNER;
 }
 
 fn warp_pos(x: f32, y: f32) -> vec2f {
@@ -120,12 +132,10 @@ fn shape_height(h: f32, x: f32, y: f32) -> f32 {
   let cont = continent(x, y);
 
   if (P.shape == 1u) {
-    // A rounded box keeps land off the map's edge and its corners; the
-    // coastline itself comes from thresholding the continent field, because a
-    // radius can only ever draw a disc. See the Rust reference.
-    let qx = max(abs(px) - KEEP, 0.0);
-    let qy = max(abs(py) - KEEP, 0.0);
-    let border = 1.0 - sstep(0.0, BORDER, sqrt(qx * qx + qy * qy));
+    // The border keeps land off the map's edge and, harder, off its corners;
+    // the coastline itself comes from thresholding the continent field,
+    // because a radius can only ever draw a disc. See the Rust reference.
+    let border = 1.0 - sstep(0.0, BORDER, edge_distance(px, py));
     let t = 0.66 - P.land_radius * 0.22;
     let d = cont * border - t;
     let mask = sstep(0.0, 0.07, d);
@@ -228,7 +238,9 @@ struct ErodeParams {
   _b: u32,
   talus: f32,
   rate: f32,
-  _c: f32,
+  // Where the water sits, in normalized height units, or −1 for no water.
+  // Only the beach pass reads it.
+  water: f32,
   _d: f32,
 };
 
@@ -262,6 +274,55 @@ fn erode_main(@builtin(global_invocation_id) gid: vec3u) {
     delta += erode_xfer(hn, h) - erode_xfer(h, hn);
   }
   erode_dst[gid.y * EP.size + gid.x] = h + delta;
+}
+
+// ---- the beach terrace ----
+//
+// A beach is *flat*. Not gently sloping — flat, near enough, for the part of
+// it the water actually reaches, because that part is a surface the swash has
+// planed level rather than ground the sea happens to have stopped at. Every
+// procedural shoreline that skips this reads the same way: the land keeps its
+// hillside gradient straight into the water, the sand is a stripe painted
+// across a slope, and the eye files it as a coloured contour line.
+//
+// So the seaward half of the beach band becomes an apron rising by a few
+// centimetres over its whole width, and the inland half is the ramp that
+// carries the apron back up to whatever the terrain was doing anyway.
+//
+// Where the ground is steep this does almost nothing, and that is the point:
+// `above` crosses the whole band inside a texel or two on a cliff, so there is
+// no apron to build. Beach width follows the shelf without being told to.
+const BEACH_FLAT: f32 = 0.040;
+// How much the apron itself rises across its width. Not zero — a dead-level
+// apron ponds water and reads as a table — but a small fraction of the drop it
+// replaces.
+const BEACH_LIP: f32 = 0.0050;
+
+fn terrace(h: f32, water: f32) -> f32 {
+  let above = h - water;
+  if (above <= 0.0 || above >= BEACH_FLAT * 2.0) {
+    return h;
+  }
+  // The apron: measured from the waterline, so it meets the water at exactly
+  // the water's own height and there is no step where the two join.
+  let apron = water + BEACH_LIP * clamp(above / BEACH_FLAT, 0.0, 1.0);
+  // …and hand back to the real terrain across the inland half.
+  return mix(apron, h, sstep(BEACH_FLAT, BEACH_FLAT * 2.0, above));
+}
+
+@compute @workgroup_size(8, 8)
+fn beach_main(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= EP.size || gid.y >= EP.size) { return; }
+  if (EP.water < 0.0) { return; }
+  let i = gid.y * EP.size + gid.x;
+  let range = minmax[0];
+  let span = max(range.y - range.x, 1e-6);
+  // The heights buffer is in raw generator units; the water level is a
+  // fraction of the range. Normalize, terrace, and put it back — so every
+  // consumer downstream (the drawn surface, the water's idea of the bed, the
+  // scatter, the picker) sees one shoreline rather than four.
+  let unit = (heights[i] - range.x) / span;
+  heights[i] = range.x + terrace(unit, EP.water) * span;
 }
 
 // ---- brush (M3): gaussian raise/lower, in place on `heights` ----
