@@ -2,7 +2,7 @@
 //!
 //! The preset rail used to offer the four *generators*, which is a menu of
 //! implementation details — "ridged multifractal" is not a place. What the
-//! filter chain has since grown (bedding, erosion concentration, plants,
+//! filter chain has since grown (bedding, erosion regions, plants,
 //! water as a surface) makes the interesting settings interact: a canyon is
 //! bedded rock with the carving biased to the lowlands and a desert palette
 //! and no vegetation, and getting there from the generator menu means finding
@@ -206,11 +206,10 @@ fn recipe(id: &str) -> Recipe {
             // One flat_guard for the whole map could not both spare it and
             // still carve the walls.
             erosion: Some(ErosionFilter {
-                altitude_bias: -0.9,
                 ..banded(
                     0.09,
                     ErosionShape {
-                        strength: 0.55,
+                        strength: 0.935,
                         flat_guard: 1.1,
                         sediment: 0.75,
                         ..base
@@ -221,7 +220,7 @@ fn recipe(id: &str) -> Recipe {
                         ..base
                     },
                     ErosionShape {
-                        strength: 0.18,
+                        strength: 0.054,
                         flat_guard: 2.4,
                         sediment: 0.2,
                         ..base
@@ -250,22 +249,21 @@ fn recipe(id: &str) -> Recipe {
             // Same reasoning as the canyon: the buttes are remnants of one
             // surface, and their tops have to read as pieces of it.
             erosion: Some(ErosionFilter {
-                altitude_bias: -0.7,
                 ..banded(
                     0.16,
                     ErosionShape {
-                        strength: 0.40,
+                        strength: 0.76,
                         flat_guard: 1.0,
                         sediment: 0.7,
                         ..base
                     },
                     ErosionShape {
-                        strength: 0.40,
+                        strength: 0.4,
                         flat_guard: 1.0,
                         ..base
                     },
                     ErosionShape {
-                        strength: 0.14,
+                        strength: 0.014,
                         flat_guard: 2.2,
                         sediment: 0.2,
                         ..base
@@ -341,7 +339,6 @@ fn recipe(id: &str) -> Recipe {
             // which reads as cuts confined to the steep faces with the rock
             // scoured bare rather than painted.
             erosion: Some(ErosionFilter {
-                altitude_bias: 0.5,
                 ..banded(
                     0.09,
                     ErosionShape {
@@ -387,7 +384,9 @@ fn recipe(id: &str) -> Recipe {
             sky: "overcast",
             strata: None,
             // Ash falls on everything equally and nothing has grown back, so
-            // this is the preset with no reason to band anything.
+            // this is the preset with no reason to band anything — and now it
+            // genuinely does not, where a global tilt used to be quietly
+            // banding it anyway against its own description.
             erosion: Some(flat(
                 0.11,
                 ErosionShape {
@@ -433,22 +432,21 @@ fn recipe(id: &str) -> Recipe {
             // spreads instead of concentrating; bare rock and branching
             // gullies between the lines; and above the snowline, chutes —
             // steeper, sharper, and only on ground steep enough to shed, with
-            // the rock scoured rather than silted. The concentration slider is
-            // left doing what it did, which is tilting the whole thing toward
-            // the summits on top of this.
+            // the rock scoured rather than silted. The regions say all of
+            // that; there is no second global tilt on top of them any more,
+            // and the numbers below have absorbed the one there used to be.
             erosion: Some(ErosionFilter {
-                altitude_bias: 0.55,
                 ..banded(
                     0.11,
                     ErosionShape {
-                        strength: 0.32,
+                        strength: 0.16,
                         flat_guard: 0.9,
                         sediment: 0.8,
                         ..base
                     },
                     base,
                     ErosionShape {
-                        strength: 1.15,
+                        strength: 1.725,
                         slope_onset: 0.45,
                         gully_weight: 0.75,
                         sediment: 0.15,

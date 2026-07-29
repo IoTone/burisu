@@ -30,7 +30,7 @@ Each action is an object with an "op" field:
    "steep_limit":<0.3-1.6>}
 {"op":"filter","off":<bool>,"on":<bool>,"zone":"valley"|"hillside"|"summit",
    "strength":<0-2>,"protect_flats":<0-2>,"sediment":<0-1>,
-   "gully_size":<0.01-1>,"concentration":<-1..1>,
+   "gully_size":<0.01-1>,
    "treeline":<0-1>,"snowline":<0-1>,"blend":<0.005-0.4>}
    The filter carves in three altitude regions, named for where on a hill
    they sit: the valley floors, the hillsides above them, and the summits. strength,
@@ -212,10 +212,6 @@ pub enum Action {
         strength: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gully_size: Option<f32>,
-        /// Where the carving concentrates: −1 lowlands, +1 peaks. Shared
-        /// across the bands, so a `zone` does not change where it lands.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        concentration: Option<f32>,
         /// Per band, like `strength` and `protect_flats`: deposition is the
         /// half of erosion that does not follow the carving, so the alluvium
         /// in a valley floor is not the alluvium on a summit. (This said

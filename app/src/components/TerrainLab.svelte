@@ -169,13 +169,6 @@
       k.strata = k.strata ? null : { ...STRATA_DEFAULTS };
     });
   }
-  // The slider is signed and the two ends mean opposite landforms, so it says
-  // which one rather than making the reader remember what −0.6 is.
-  function biasWord(v) {
-    if (v > 0.08) return `peaks ${v.toFixed(2)}`;
-    if (v < -0.08) return `lowlands ${(-v).toFixed(2)}`;
-    return 'even';
-  }
 
   // Both plant-slope sliders are abstract numbers that mean an *angle* — the
   // tilt of the ground away from horizontal — so they say the angle. The
@@ -489,10 +482,6 @@
         <input type="range" min="0" max="1" step="0.01" value={erosion.snowline}
           oninput={(e) => editErosion((q) => (q.snowline = +e.target.value))} />
       </label>
-      <label>concentration <b>{biasWord(erosion.altitude_bias)}</b>
-        <input type="range" min="-1" max="1" step="0.02" value={erosion.altitude_bias}
-          oninput={(e) => editErosion((q) => (q.altitude_bias = +e.target.value))} />
-      </label>
       <p class="muted small">
         Rock is stripped from the <em>summit</em>, carried down the
         <em>hillside</em>, and dropped in the <em>valley</em> — which is why
@@ -515,8 +504,6 @@
       </p>
       <p class="muted small">
         Concentration decides which end of the hill the water works on: toward
-        <em>peaks</em> for summit-led relief, toward <em>lowlands</em> for badlands
-        and retreating cliffs. Mid-slope keeps the strength either way.
       </p>
       <p class="muted small">
         Gullies read best over a smooth base — try 3–4 generator octaves.

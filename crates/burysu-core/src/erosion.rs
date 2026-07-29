@@ -241,9 +241,12 @@ pub const ZONE_NAMES: [&str; 3] = ["valley", "hillside", "summit"];
 /// of unity (see [`zone_weights`]), so the filter's total strength is whatever
 /// the regions say and nothing leaks in the transitions.
 ///
-/// **What the regions do not each get.** `altitude_bias` is shared: it is a
-/// smooth global tilt across the whole relief, and per region it would
-/// collapse into a second strength slider.
+/// **One strength per region, and no global tilt on top of it.** A smooth
+/// bias across the whole relief used to sit alongside these — "carve the peaks
+/// harder than the valleys" — and it is exactly what three regions with their
+/// own strengths already say, said less clearly and in a second place. Two
+/// controls for one quantity means every scene has two ways to be wrong about
+/// it, and the regions are the one you can see.
 ///
 /// **Where the lines are measured.** On the filter's *input* surface — the
 /// generator output, normalized and bedded — not on its own result. The
@@ -304,18 +307,6 @@ pub struct ErosionFilter {
     /// Defaults to the same 0.08 the material uses for its own windows, so
     /// the erosion changes over exactly the height the colour does.
     pub blend: f32,
-    /// Where on the hillside the carving concentrates, −1..1.
-    ///
-    /// A real landscape does not erode uniformly. Which end takes it hardest
-    /// is what tells two landforms apart: summit-led relief is cut from the top,
-    /// where the ice and the runoff are and the rock is bare, and its valleys
-    /// are floored with the debris. Badlands and canyon country are cut from
-    /// the bottom, where the base level is falling and the cliffs are retreating
-    /// upward into ground that stays flat until it goes. So `+1` puts the
-    /// gullies on the peaks and `−1` puts them in the lowlands, and either way
-    /// mid-altitude keeps exactly the strength the slider says — the bias
-    /// redistributes the carving rather than adding or removing it.
-    pub altitude_bias: f32,
 }
 
 impl Default for ErosionFilter {
@@ -328,7 +319,6 @@ impl Default for ErosionFilter {
             treeline: 0.55,
             snowline: 0.74,
             blend: 0.08,
-            altitude_bias: 0.0,
             scale: 0.11,
             detail: 1.5,
             rounding: 0.2,
@@ -385,7 +375,6 @@ impl ErosionFilter {
             // negative weight and carve the middle of the hill upward.
             snowline: f(self.snowline, 0.0, 1.0).max(treeline),
             blend: f(self.blend, 0.005, 0.4),
-            altitude_bias: f(self.altitude_bias, -1.0, 1.0),
             scale: f(self.scale, 0.01, 1.0),
             detail: f(self.detail, 0.2, 6.0),
             rounding: f(self.rounding, 0.0, 1.0),
@@ -411,7 +400,6 @@ struct Wire {
     treeline: Option<f32>,
     snowline: Option<f32>,
     blend: Option<f32>,
-    altitude_bias: Option<f32>,
     sediment: Option<f32>,
     strength: Option<f32>,
     scale: Option<f32>,
@@ -446,7 +434,6 @@ impl From<Wire> for ErosionFilter {
             treeline: w.treeline.unwrap_or(d.treeline),
             snowline: w.snowline.unwrap_or(d.snowline),
             blend: w.blend.unwrap_or(d.blend),
-            altitude_bias: w.altitude_bias.unwrap_or(d.altitude_bias),
             scale: w.scale.unwrap_or(d.scale),
             detail: w.detail.unwrap_or(d.detail),
             rounding: w.rounding.unwrap_or(d.rounding),
@@ -555,7 +542,6 @@ pub struct Shared {
     pub scale: f32,
     pub detail: f32,
     pub rounding: f32,
-    pub altitude_bias: f32,
     pub octaves: u32,
 }
 
@@ -566,7 +552,6 @@ impl Shared {
             scale: p.scale,
             detail: p.detail,
             rounding: p.rounding,
-            altitude_bias: p.altitude_bias,
             octaves: effective_octaves(size, p.scale),
         }
     }
@@ -585,7 +570,7 @@ pub struct FilterSample {
 /// * `uv` — position in [0,1]² map space.
 /// * `height` — input height, normalized to [0,1].
 /// * `grad` — input gradient (∂h/∂u, ∂h/∂v), measured at the gully scale.
-/// * `scale` and `altitude_bias` — shared by the whole filter, not per band;
+/// * `scale` — shared by the whole filter, not per region;
 ///   see [`ErosionFilter`].
 /// * `seed` — the terrain seed; same seed, same gullies.
 /// * `octaves` — how many to run; callers pass [`effective_octaves`].
@@ -606,7 +591,6 @@ pub fn sample(
         scale,
         detail,
         rounding,
-        altitude_bias,
         octaves,
     } = shared;
     // The fade target: −1 in the valleys, +1 on the peaks. Wherever the mask
@@ -623,13 +607,7 @@ pub fn sample(
     }
     let altitude = (height * 2.0 - 1.0).clamp(-1.0, 1.0);
 
-    // Where the carving concentrates. `altitude` is already −1 at the valley
-    // floors and +1 at the peaks, so this is one multiply: it is 1 at
-    // mid-altitude for any bias, and swings to 0 and 2 at the ends. Clamped at
-    // zero because a negative strength would carve upward.
-    let bias = (1.0 + altitude_bias * altitude).max(0.0);
-
-    let mut strength = p.strength * scale * bias;
+    let mut strength = p.strength * scale;
     let mut freq = 1.0 / (scale * CELL_PITCH);
     let mut fade = altitude;
     let mut carved = 0.0;
@@ -1561,7 +1539,6 @@ mod tests {
             treeline: f32::NAN,
             snowline: -4.0,
             blend: 0.0,
-            altitude_bias: f32::NAN,
             scale: 0.0,
             detail: 0.0,
             rounding: -1.0,

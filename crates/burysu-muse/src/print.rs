@@ -162,7 +162,6 @@ pub fn print_action_with(a: &Action, p: Precision) -> String {
             zone,
             strength,
             gully_size,
-            concentration,
             sediment,
             protect_flats,
             treeline,
@@ -179,7 +178,6 @@ pub fn print_action_with(a: &Action, p: Precision) -> String {
             w.flag(*on, "on");
             w.opt_num("strength", *strength);
             w.opt_num("gully", *gully_size);
-            w.opt_num("concentration", *concentration);
             w.opt_num("sediment", *sediment);
             w.opt_num("protect", *protect_flats);
             w.opt_num("lower", *treeline);
@@ -489,7 +487,7 @@ mod tests {
         "filter",
         "filter off",
         "filter zone=summit on strength=1.5 protect=0.25 sediment=0.8",
-        "filter gully=0.075 concentration=-0.7 lower=0.35 upper=0.68 blend=0.06",
+        "filter gully=0.075 lower=0.35 upper=0.68 blend=0.06",
         // The biome spellings this replaced still parse.
         "filter treeline=0.35 snowline=0.68",
         "filter zone=valley off",

@@ -80,7 +80,6 @@ fn main() -> Result<(), String> {
                 tilt: 0.4,
             }),
             erosion: Some(ErosionFilter {
-                altitude_bias: if scene_name == "mesa" { -0.7 } else { 0.0 },
                 ..ErosionFilter::default()
             }),
             vegetation: (scene_name != "mesa").then(Vegetation::default),
