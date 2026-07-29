@@ -356,6 +356,9 @@ fn erosion_main(@builtin(global_invocation_id) gid: vec3u) {
   }
 
   let i = gid.y * F.size + gid.x;
-  f_dst[i] = h + e.x;
+  // Back into the units this arrived in — mirrors the Rust reference, which
+  // carries the reasoning: a later reduction re-deriving the range is what let
+  // an edit to one altitude region rescale the whole map.
+  f_dst[i] = F.range_lo + (h + e.x) / inv_range;
   f_ridge[i] = e.y;
 }

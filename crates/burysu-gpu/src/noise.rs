@@ -796,7 +796,7 @@ impl NoiseGen {
             pass.dispatch_workgroups(groups, groups, 1);
         }
         // The kernel reads the whole neighbourhood, so it can't write in
-        // place; bring the result home and re-reduce (it rescaled to [0,1]).
+        // place; bring the result home.
         encoder.copy_buffer_to_buffer(
             &self.heights_b,
             0,
@@ -804,7 +804,11 @@ impl NoiseGen {
             0,
             self.heights_buf.size(),
         );
-        self.encode_reduce(&mut encoder);
+        // **No re-reduction.** The kernel writes in the units it was handed, so
+        // the range it was given is still the range — and re-deriving one here
+        // is precisely what let a change to a single altitude region rescale
+        // the entire map. It also cost two dispatches, one of them 64
+        // workgroups over the whole heightmap, on every rebuild.
         queue.submit(Some(encoder.finish()));
     }
 

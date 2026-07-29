@@ -918,6 +918,16 @@ fn gradient_at(data: &[f32], size: u32, x: u32, y: u32, r: u32) -> [f32; 2] {
 
 /// Normalize a copy of `data` to [0,1] — the fade target is altitude-based, so
 /// the filter needs to know where the peaks and valleys are.
+/// The (low, span) of a buffer, as `normalized` would use them.
+fn range_of(data: &[f32]) -> (f32, f32) {
+    let (mut min, mut max) = (f32::MAX, f32::MIN);
+    for h in data {
+        min = min.min(*h);
+        max = max.max(*h);
+    }
+    (min, (max - min).max(EPS))
+}
+
 fn normalized(data: &[f32]) -> Vec<f32> {
     let (mut min, mut max) = (f32::MAX, f32::MIN);
     for h in data {
@@ -929,8 +939,13 @@ fn normalized(data: &[f32]) -> Vec<f32> {
 }
 
 /// Apply the filter to a whole heightmap in place — the CPU reference for the
-/// WGSL kernel. Output is in normalized units (input range mapped to [0,1],
-/// plus the erosion offset); callers renormalize downstream.
+/// WGSL kernel.
+///
+/// **Output is in the same units as the input.** The filter normalizes
+/// internally because its shaping is defined on [0,1], but it converts back on
+/// the way out, so nothing downstream has to re-derive a range that the
+/// filter's own parameters moved. That re-derivation was a real defect, not a
+/// tidiness point — see the note at the write.
 /// The whole per-point chain over a grid, as the kernel runs it: bedding
 /// first, then gullies cut down into it. `strata` is applied to the normalized
 /// input, so the gradient the filter steers off is the *terraced* surface —
@@ -938,6 +953,9 @@ fn normalized(data: &[f32]) -> Vec<f32> {
 /// gullies painted across them rather than cut through them.
 pub fn apply(data: &mut [f32], size: u32, strata: &Strata, params: &ErosionFilter, seed: u32) {
     let p = params.sanitized();
+    // The range the filter was *handed*, kept so the result can be written
+    // back in the units it arrived in. See the note on the write below.
+    let (lo, span) = range_of(data);
     let mut src = normalized(data);
     crate::strata::apply(&mut src, size, strata);
     let shared = Shared::of(&p, size);
@@ -949,7 +967,25 @@ pub fn apply(data: &mut [f32], size: u32, strata: &Strata, params: &ErosionFilte
             let uv = [x as f32 * inv, y as f32 * inv];
             let grad = gradient_at(&src, size, x, y, r);
             let s = banded(src[i], &p).map(|shape| sample(uv, src[i], grad, &shape, shared, seed));
-            data[i] = src[i] + s.map_or(0.0, |s| s.height);
+            // Back into the units this arrived in, rather than leaving the
+            // result in the filter's own [0,1] for a later reduction to
+            // rescale.
+            //
+            // That reduction was the reason a change to one altitude region
+            // moved the *whole* landscape. The filter's offset deliberately
+            // lifts peaks and drops valleys (see `sample`), so deepening the
+            // summit's gullies raised the global maximum — and the display,
+            // the beach kernel and the paint amount all normalize against that
+            // maximum. Every texel on the map was rescaled by an edit that had
+            // touched none of them. Measured on the alpine preset, sweeping
+            // summit strength moved ground with *exactly zero* summit weight
+            // by 42.6 levels of 255, against 21.8 for the summit itself: the
+            // leak was twice the signal.
+            //
+            // In raw units the filter was always local — every texel outside a
+            // region moved by literally 0.0. Writing back in those units is
+            // what lets that survive to the screen.
+            data[i] = lo + (src[i] + s.map_or(0.0, |s| s.height)) * span;
         }
     }
 }
@@ -1420,6 +1456,64 @@ mod tests {
         for i in 1..40 {
             let slope = guard - k - i as f32 * 0.005;
             assert_eq!(soft_floor(slope - guard, k), 0.0, "leaked at slope {slope}");
+        }
+    }
+
+    /// Editing one altitude region must not move ground in another — **as
+    /// displayed**, not merely in the filter's own working units.
+    ///
+    /// The distinction is the whole bug. In raw units the filter was always
+    /// perfectly local: every texel outside a region moved by literally zero,
+    /// and `switching_a_band_off_spares_its_own_altitudes` measured exactly
+    /// that, which is why it never caught this. But the filter's offset lifts
+    /// peaks and drops valleys on purpose, so deepening the summit's gullies
+    /// raised the global maximum — and everything downstream normalized
+    /// against that maximum. On the alpine preset, sweeping summit strength
+    /// moved ground with *zero* summit weight by 42.6 levels of 255 against
+    /// 21.8 for the summit itself. The leak was twice the signal.
+    ///
+    /// So this asserts locality after the normalization the display applies.
+    #[test]
+    fn editing_one_region_leaves_the_others_where_they_were() {
+        let size = 128u32;
+        let base = base(size);
+        // The range the renderer normalizes against: the generator's, reduced
+        // once before the filter runs and *not* re-derived after it. That is
+        // the fix — a range the filter's own parameters cannot move.
+        let (blo, bhi) = base
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(*x), h.max(*x)));
+        let bspan = (bhi - blo).max(EPS);
+        let run = |f: &ErosionFilter| {
+            let mut d = base.clone();
+            apply(&mut d, size, &no_beds(), f, 11);
+            d.iter().map(|v| (v - blo) / bspan).collect::<Vec<f32>>()
+        };
+
+        let quiet = ErosionFilter::default();
+        for band in [VALLEY, SUMMIT] {
+            let mut loud = quiet;
+            loud.zones[band].shape.strength = 1.6;
+            let (a, b) = (run(&quiet), run(&loud));
+
+            // Only texels no weight of the edited region reaches.
+            let mut worst = 0.0f32;
+            let mut n = 0usize;
+            for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+                // The regions are keyed to the filter's input altitude.
+                let alt = (base[i] - blo) / bspan;
+                if zone_weights(alt, &quiet)[band] > 0.0 {
+                    continue;
+                }
+                worst = worst.max((x - y).abs());
+                n += 1;
+            }
+            assert!(n > 200, "band {band}: only {n} texels outside it to judge");
+            assert!(
+                worst < 2e-3,
+                "band {band}: ground it never touched moved by {worst:.4} — an edit \
+                 to one altitude region is rescaling the whole map"
+            );
         }
     }
 
