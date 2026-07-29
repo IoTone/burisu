@@ -3,6 +3,18 @@
 
 use glam::{Mat4, Vec3};
 
+/// The depth range every pass is projected into.
+///
+/// **The far plane is nearly free and the near plane is not.** Depth resolution
+/// is dominated by the near plane: measured at 24 bits, moving the far plane
+/// from 50 to 4000 changes the world-space size of one depth step by a tenth of
+/// a percent at every distance — 4.77e-6 world units at the terrain instead of
+/// 4.76e-6. So the far plane is set by what has to be *in* the scene rather
+/// than by what precision can afford, and what has to be in the scene is the
+/// sea: `scene::SEA_REACH` puts its far corner 2828 units out.
+const NEAR: f32 = 0.05;
+const FAR: f32 = 4000.0;
+
 #[derive(Clone, Copy, Debug)]
 pub struct OrbitCamera {
     pub yaw: f32,
@@ -68,7 +80,7 @@ impl OrbitCamera {
 
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
         let view = Mat4::look_at_rh(self.eye(), self.target, Vec3::Y);
-        let proj = Mat4::perspective_rh(50f32.to_radians(), aspect, 0.05, 50.0);
+        let proj = Mat4::perspective_rh(50f32.to_radians(), aspect, NEAR, FAR);
         proj * view
     }
 
