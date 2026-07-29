@@ -434,32 +434,75 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
 
         Action::Filter {
             off,
+            on,
+            zone,
             strength,
             gully_size,
             concentration,
             sediment,
             protect_flats,
+            treeline,
+            snowline,
+            blend,
         } => match terrain_kind(scene) {
             Some((id, mut kind)) => {
                 if let ObjectKind::Terrain { erosion, .. } = &mut kind {
-                    if *off {
+                    // `off` with no band named clears the filter; with one, it
+                    // switches that band and leaves the rest of the filter
+                    // standing. Nothing else in the line can change that
+                    // reading, so it is decided first.
+                    if *off && zone.is_none() {
                         *erosion = None;
                     } else {
                         let mut e = erosion.unwrap_or_default();
-                        if let Some(v) = strength {
-                            e.strength = *v;
+                        // The shape controls: one band if named, all three if
+                        // not — an unqualified "deeper gullies" means deeper
+                        // everywhere, which is how it read before bands.
+                        let shape = |s: &mut burysu_core::ErosionShape| {
+                            if let Some(v) = strength {
+                                s.strength = *v;
+                            }
+                            if let Some(v) = protect_flats {
+                                s.flat_guard = *v;
+                            }
+                            if let Some(v) = sediment {
+                                s.sediment = *v;
+                            }
+                        };
+                        match zone {
+                            Some(z) => {
+                                let band = &mut e.zones[z.index()];
+                                // Only an explicit keyword moves the switch:
+                                // retuning a band that is off must not quietly
+                                // bring it back.
+                                if *off {
+                                    band.on = false;
+                                }
+                                if *on {
+                                    band.on = true;
+                                }
+                                shape(&mut band.shape);
+                            }
+                            None => e.set_all(shape),
                         }
+                        // Shared across the bands, so a named band does not
+                        // narrow where these land. The gully size is here
+                        // rather than in `shape` because it *cannot* be per
+                        // band — see `ErosionFilter::scale`.
                         if let Some(v) = gully_size {
                             e.scale = *v;
                         }
                         if let Some(v) = concentration {
                             e.altitude_bias = *v;
                         }
-                        if let Some(v) = sediment {
-                            e.sediment = *v;
+                        if let Some(v) = treeline {
+                            e.treeline = *v;
                         }
-                        if let Some(v) = protect_flats {
-                            e.flat_guard = *v;
+                        if let Some(v) = snowline {
+                            e.snowline = *v;
+                        }
+                        if let Some(v) = blend {
+                            e.blend = *v;
                         }
                         *erosion = Some(e.sanitized());
                     }

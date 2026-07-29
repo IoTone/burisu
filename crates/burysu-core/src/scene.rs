@@ -45,6 +45,17 @@ pub enum TerrainSource {
 
 /// FR-SCN-1 object types. The sun is deliberately absent: exactly one exists
 /// and it is owned by [`Sky`].
+///
+/// `Terrain` is an order of magnitude larger than the other variants and grew
+/// again when the erosion filter gained its three altitude bands, so the enum
+/// is as big as that variant. Boxing it would put a pointer chase in front of
+/// fields the renderer reads on every scene sync, change the shape of ~25
+/// construction sites, and save nothing worth having: a scene holds one
+/// terrain and the rest of the vector is primitives, so the waste is a few
+/// hundred bytes for a hundred objects. Serde is also transparent to `Box`,
+/// which means the lint's suggested fix reads as a document-format change in
+/// the diff while not being one — worse to review than to skip.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ObjectKind {
     Terrain {

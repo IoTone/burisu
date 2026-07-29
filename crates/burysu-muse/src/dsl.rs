@@ -27,8 +27,15 @@ Each action is an object with an "op" field:
 {"op":"bedding","off":<bool>,"amount":<0-1>,"steps":<2-48>,"tilt":<-1.5..1.5>}
 {"op":"plants","off":<bool>,"density":<0-5>,"size":<0.2-3>,"bare_flats":<0-1>,
    "steep_limit":<0.3-1.6>}
-{"op":"filter","off":<bool>,"strength":<0-2>,"gully_size":<0.01-1>,
-   "concentration":<-1..1>,"sediment":<0-1>,"protect_flats":<0-2>}
+{"op":"filter","off":<bool>,"on":<bool>,"zone":"lowland"|"montane"|"alpine",
+   "strength":<0-2>,"protect_flats":<0-2>,"sediment":<0-1>,
+   "gully_size":<0.01-1>,"concentration":<-1..1>,
+   "treeline":<0-1>,"snowline":<0-1>,"blend":<0.005-0.4>}
+   The filter carves in three altitude bands. strength, protect_flats and
+   sediment are per band: with no "zone" they apply to all three and "off"
+   removes the filter, with one they apply to that band and "off"/"on"
+   switch it. gully_size, concentration and the two lines are always shared
+   and ignore "zone".
 {"op":"water","level":"valley_floor"|"shallow"|"deep"|{"absolute":<0-1>}}
 {"op":"set_water","level":<same as water>}   moves the water instead of adding
 {"op":"sky","preset":"clear-day"|"dusk"|"night"|"overcast"}
@@ -157,22 +164,45 @@ pub enum Action {
         steep_limit: Option<f32>,
     },
     /// The erosion *filter* — gullies and ridges — as distinct from `Erode`,
-    /// which dials the simulated passes. `off` clears it.
+    /// which dials the simulated passes.
+    ///
+    /// Without a `zone`, the shape settings land on all three altitude bands
+    /// at once and `off` clears the whole filter. With one, they land on that
+    /// band alone and `off`/`on` switch that band rather than the filter —
+    /// which is why the two keywords survive alongside the zone rather than
+    /// being folded into it.
     Filter {
         #[serde(default)]
         off: bool,
+        #[serde(default)]
+        on: bool,
+        /// Which altitude band the shape settings below apply to. `None` means
+        /// all three.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone: Option<Zone>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         strength: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gully_size: Option<f32>,
-        /// Where the carving concentrates: −1 lowlands, +1 peaks.
+        /// Where the carving concentrates: −1 lowlands, +1 peaks. Shared
+        /// across the bands, so a `zone` does not change where it lands.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         concentration: Option<f32>,
+        /// Likewise shared — a band that is off deposits nothing anyway.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sediment: Option<f32>,
         /// Slope below which nothing is carved.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         protect_flats: Option<f32>,
+        /// Normalized altitude where the lowland band gives way to the montane.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        treeline: Option<f32>,
+        /// …and where the montane gives way to the alpine.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snowline: Option<f32>,
+        /// Half-width of the crossfade at both lines.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blend: Option<f32>,
     },
     /// Apply a starter scene by name (`burysu_core::presets`). The eight
     /// best-tuned looks in the product; without this the assistant cannot
@@ -291,6 +321,51 @@ impl Material {
     }
 }
 
+/// One of the erosion filter's three altitude bands. Named for what the band
+/// *is* rather than for the colour it usually wears, because the colour comes
+/// from the material palette and an arctic palette has no green lowland.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Zone {
+    Lowland,
+    Montane,
+    Alpine,
+}
+
+impl Zone {
+    pub fn word(self) -> &'static str {
+        match self {
+            Zone::Lowland => "lowland",
+            Zone::Montane => "montane",
+            Zone::Alpine => "alpine",
+        }
+    }
+
+    /// Index into `ErosionFilter::zones`.
+    pub fn index(self) -> usize {
+        match self {
+            Zone::Lowland => burysu_core::LOWLAND,
+            Zone::Montane => burysu_core::MONTANE,
+            Zone::Alpine => burysu_core::ALPINE,
+        }
+    }
+
+    /// The words a person actually types for each band, including the ones
+    /// that name it by where it sits rather than by what it is.
+    pub fn from_word(w: &str) -> Option<Self> {
+        Some(match w {
+            "lowland" | "lowlands" | "low" | "valley" | "valleys" | "green" | "below" => {
+                Zone::Lowland
+            }
+            "montane" | "mid" | "middle" | "slopes" | "brown" | "rock" => Zone::Montane,
+            "alpine" | "high" | "peaks" | "summit" | "summits" | "snow" | "white" | "above" => {
+                Zone::Alpine
+            }
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Erosion {
@@ -383,12 +458,12 @@ impl Action {
                 "Scatter plants"
             }
             .into(),
-            Action::Filter { off, .. } => if *off {
-                "Turn the erosion filter off"
-            } else {
-                "Cut gullies into the terrain"
-            }
-            .into(),
+            Action::Filter { off, zone, .. } => match (zone, off) {
+                (None, true) => "Turn the erosion filter off".into(),
+                (None, false) => "Cut gullies into the terrain".into(),
+                (Some(z), true) => format!("Stop eroding the {} band", z.word()),
+                (Some(z), false) => format!("Cut gullies into the {} band", z.word()),
+            },
             Action::Preset { name } => format!("Build the {name} scene"),
             Action::SetWater { level } => format!("Move the water to {}", level.word()),
         }

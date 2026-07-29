@@ -5,6 +5,8 @@
 
 use burysu_core::{Command, NoiseKind, ObjectKind, TerrainSource};
 
+use crate::dsl::Zone;
+
 /// DSL line(s) recreating `cmd`. Usually one; terrain edits emit a shape
 /// line plus a material line so both re-apply on replay.
 pub fn echo(cmd: &Command) -> Vec<String> {
@@ -89,11 +91,33 @@ fn echo_kind(kind: &ObjectKind) -> Vec<String> {
             }
             lines.push(format!("material {material}"));
             match erosion {
-                Some(e) => lines.push(format!(
-                    "filter strength={:.3} gully={:.3} concentration={:.3} sediment={:.3} \
-                     protect={:.3}",
-                    e.strength, e.scale, e.altitude_bias, e.sediment, e.flat_guard
-                )),
+                Some(e) => {
+                    // The shared controls first — this line is also what
+                    // creates the filter on replay, so the band lines below it
+                    // always have something to land on.
+                    lines.push(format!(
+                        "filter gully={:.3} concentration={:.3} treeline={:.3} \
+                         snowline={:.3} blend={:.3}",
+                        e.scale, e.altitude_bias, e.treeline, e.snowline, e.blend
+                    ));
+                    // Then one line per band, always, even where the three
+                    // agree: a transcript that only printed the bands that
+                    // differ would replay differently depending on what the
+                    // defaults happened to be when it was read back.
+                    for (z, band) in [Zone::Lowland, Zone::Montane, Zone::Alpine]
+                        .into_iter()
+                        .zip(e.zones)
+                    {
+                        lines.push(format!(
+                            "filter zone={} {} strength={:.3} protect={:.3} sediment={:.3}",
+                            z.word(),
+                            if band.on { "on" } else { "off" },
+                            band.shape.strength,
+                            band.shape.flat_guard,
+                            band.shape.sediment
+                        ));
+                    }
+                }
                 None => lines.push("filter off".into()),
             }
             match vegetation {
@@ -203,8 +227,8 @@ mod tests {
     #[test]
     fn a_built_terrain_survives_being_saved_and_replayed() {
         use burysu_core::{
-            Command, Document, ErosionFilter, LandShape, Landform, NoiseKind, NoiseParams,
-            ObjectKind, Strata, TerrainSource, Transform, Vegetation,
+            Command, Document, ErosionFilter, ErosionShape, ErosionZone, LandShape, Landform,
+            NoiseKind, NoiseParams, ObjectKind, Strata, TerrainSource, Transform, Vegetation,
         };
 
         let built = ObjectKind::Terrain {
@@ -227,12 +251,42 @@ mod tests {
                 steps: 13.0,
                 tilt: -0.4,
             }),
+            // Three bands that disagree, one of them switched off — the
+            // transcript has to carry all of it, not just the first band.
             erosion: Some(ErosionFilter {
-                strength: 0.9,
                 scale: 0.14,
                 altitude_bias: -0.5,
-                sediment: 0.3,
-                flat_guard: 0.7,
+                treeline: 0.41,
+                snowline: 0.83,
+                zones: [
+                    ErosionZone {
+                        on: false,
+                        shape: ErosionShape {
+                            strength: 0.2,
+                            flat_guard: 1.4,
+                            sediment: 0.85,
+                            ..ErosionShape::default()
+                        },
+                    },
+                    ErosionZone {
+                        on: true,
+                        shape: ErosionShape {
+                            strength: 0.9,
+                            flat_guard: 0.7,
+                            sediment: 0.45,
+                            ..ErosionShape::default()
+                        },
+                    },
+                    ErosionZone {
+                        on: true,
+                        shape: ErosionShape {
+                            strength: 1.3,
+                            flat_guard: 0.2,
+                            sediment: 0.1,
+                            ..ErosionShape::default()
+                        },
+                    },
+                ],
                 ..ErosionFilter::default()
             }),
             vegetation: Some(Vegetation {
@@ -311,9 +365,28 @@ mod tests {
         let st = strata.expect("bedding lost");
         assert!((st.amount - 0.62).abs() < 1e-2 && (st.steps - 13.0).abs() < 0.1);
         let e = erosion.expect("erosion filter lost");
-        assert!((e.strength - 0.9).abs() < 1e-2, "filter strength");
         assert!((e.altitude_bias + 0.5).abs() < 1e-2, "concentration");
-        assert!((e.flat_guard - 0.7).abs() < 1e-2, "flat guard");
+        assert!((e.treeline - 0.41).abs() < 1e-2, "treeline");
+        assert!((e.snowline - 0.83).abs() < 1e-2, "snowline");
+        assert!((e.scale - 0.14).abs() < 1e-2, "gully size");
+        let want = [
+            (false, 0.2, 1.4, 0.85),
+            (true, 0.9, 0.7, 0.45),
+            (true, 1.3, 0.2, 0.1),
+        ];
+        for (b, (on, strength, guard, sediment)) in want.into_iter().enumerate() {
+            let z = e.zones[b];
+            assert_eq!(z.on, on, "band {b} switch ({script})");
+            assert!(
+                (z.shape.strength - strength).abs() < 1e-2,
+                "band {b} strength"
+            );
+            assert!((z.shape.flat_guard - guard).abs() < 1e-2, "band {b} guard");
+            assert!(
+                (z.shape.sediment - sediment).abs() < 1e-2,
+                "band {b} sediment"
+            );
+        }
         let v = vegetation.expect("plants lost");
         assert!((v.density - 0.4).abs() < 1e-2 && (v.scale - 1.6).abs() < 1e-2);
     }

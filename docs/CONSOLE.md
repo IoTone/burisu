@@ -282,8 +282,10 @@ structure off
 
 bedding [off] [amount=0.7] [beds=9] [dip=0.35]
 
-filter [off] [strength=0.7] [gully=0.11] [concentration=-0.6]
-       [sediment=0.55] [protect=0.8]
+filter [off] [gully=0.11] [concentration=-0.6]
+       [treeline=0.55] [snowline=0.74] [blend=0.08]
+filter zone=lowland|montane|alpine [on|off]
+       [strength=0.7] [protect=0.8] [sediment=0.55]
 
 plants [off] [density=0.85] [size=1.0] [bare=0.4]
 
@@ -304,6 +306,40 @@ console keeps them under different words.
 `protect` on the filter is the slope below which nothing is carved at all.
 `concentration` is where the carving concentrates: negative toward the
 lowlands, positive toward the peaks.
+
+The filter carves in three altitude bands — `lowland` below the treeline,
+`montane` between the lines, `alpine` above the snowline — because a hillside
+does not weather the same way at every height. Without a `zone` the band
+options land on all three at once, which is how the line read before the bands
+existed; with one they land on that band alone. `treeline` and `snowline` are
+in normalized relief, the same units the material palette paints against, so
+the band is the one you can see; `blend` is the half-width of the crossfade.
+
+The settings are interpolated across the lines and the filter is evaluated
+once per texel, so there is one gully system on the map and the bands change
+its character rather than its existence.
+
+`gully` and `concentration` are **not** band options and ignore a `zone`.
+The gully size cannot be one: the octave count and the slope stencil are both
+derived from it as whole numbers, and interpolating it steps them — measured
+at up to seven texels of relief, falling on an altitude isoline. That is a
+terrace following the treeline, which is what the bands exist to avoid.
+
+`sediment` is a band option, because deposition does not follow the carving —
+debris leaves the summits and arrives in the valleys. Its *tone* is regional
+too, and comes from the material palette rather than the console.
+
+`off` means two different things and the `zone` decides which: `filter off`
+removes the filter, `filter zone=alpine off` stops that one band and leaves the
+rest carving. Retuning a band that is off does not switch it back on — only
+`on` does that.
+
+```
+filter zone=alpine strength=1.3 sediment=0.1  # deep cuts, bare scoured rock
+filter zone=lowland off                       # nothing carves below the trees
+filter gully=0.06                             # finer gullies, whole map
+filter treeline=0.35 snowline=0.9             # move where the bands meet
+```
 
 `bare` on `plants` is the mirror of `protect`: the grade below which nothing
 *grows*. The scatter has always refused to climb past a slope; this is the

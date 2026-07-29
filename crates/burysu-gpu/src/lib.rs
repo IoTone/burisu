@@ -43,8 +43,9 @@ const GRID_N: u32 = 256;
 /// click count, so a hand-edited file (or a stray REPL line) could otherwise
 /// ask for an arbitrarily long dispatch loop on every scene sync.
 pub const MAX_SIM_PASSES: u32 = 240;
-/// Width of the terrain material lookup: 4 layers × 2 texels + 1 sediment tone.
-const MATERIAL_TEXELS: u32 = 10;
+/// Width of the terrain material lookup: 4 layers × 2 texels, the beach, and
+/// three sediment tones — one per erosion band.
+const MATERIAL_TEXELS: u32 = 12;
 /// FSD §5 device-tier default (Pi keeps 1024²).
 const SHADOW_MAP_SIZE: u32 = 1024;
 /// Width of the environment table. See `write_environment` for the layout.
@@ -132,9 +133,12 @@ pub struct Renderer {
     wire_index_buf: wgpu::Buffer,
     wire_index_count: u32,
     hm_texture: wgpu::Texture,
-    /// Ridge map companion to `hm_texture`; only read when `sediment` > 0.
+    /// Ridge map companion to `hm_texture`, already scaled by each band's own
+    /// sediment opacity — see `erosion::sample`.
     ridge_texture: wgpu::Texture,
-    sediment: f32,
+    /// The erosion filter's band lines, so the material can pick which of its
+    /// three sediment tones to paint. `treeline`, `snowline`, `blend`.
+    sediment_bands: [f32; 3],
     /// Level of the first visible water plane, in normalized height units, or
     /// −1 when the scene is dry.
     water_level: f32,
@@ -958,7 +962,7 @@ impl Renderer {
             color_format: format,
             hm_texture,
             ridge_texture,
-            sediment: 0.0,
+            sediment_bands: [0.55, 0.74, 0.08],
             water_level: -1.0,
             noise,
             depth_view,
@@ -1007,7 +1011,7 @@ impl Renderer {
     /// except transforms.
     pub fn sync_scene(&mut self, scene: &Scene) -> Result<(), String> {
         // --- Terrain: mirror the first visible terrain object.
-        self.sediment = 0.0;
+        self.sediment_bands = [0.55, 0.74, 0.08];
         // Read before the terrain, because the material needs it: the shore is
         // painted by the *ground*, so the terrain shader has to know where the
         // waterline is even though it cannot see the water object.
@@ -1096,10 +1100,7 @@ impl Renderer {
                 // shapes the input the filter then cuts into.
                 if erosion.is_some() || strata.is_some() {
                     self.apply_erosion_filter(
-                        &erosion.unwrap_or(ErosionFilter {
-                            strength: 0.0,
-                            ..ErosionFilter::default()
-                        }),
+                        &erosion.unwrap_or(ErosionFilter::off()),
                         &strata.unwrap_or(Strata {
                             amount: 0.0,
                             ..Strata::default()
@@ -1120,7 +1121,10 @@ impl Renderer {
                 self.beach();
                 self.terrain_cache = Some(cache_key);
             }
-            self.sediment = erosion.map_or(0.0, |e| e.sanitized().sediment);
+            self.sediment_bands = erosion.map_or([0.55, 0.74, 0.08], |e| {
+                let e = e.sanitized();
+                [e.treeline, e.snowline, e.blend]
+            });
 
             // The scatter. Placement runs on the GPU off the finished heights,
             // so all the document carries is how much and how big; what grows
@@ -1631,8 +1635,14 @@ impl Renderer {
         self.queue.submit(Some(encoder.finish()));
     }
 
-    /// Terrain material layers → 10×1 texture: 2 texels per layer, then the
-    /// sediment tone the erosion filter deposits in gully floors (texel 8).
+    /// Terrain material layers → 12×1 texture: 2 texels per layer (0–7), the
+    /// beach and its rock detail (8), then the three sediment tones the
+    /// erosion filter deposits in gully floors, lowland to alpine (9–11).
+    ///
+    /// The tones live here rather than in the environment table because they
+    /// are palette data, and because the terrain's fragment stage is already
+    /// allowed to bind this texture — the alternative was three more env
+    /// texels plus the lines to select between them.
     fn write_material(&self, preset: &str) {
         let layers = burysu_core::material_layers(preset);
         let mut texels = [[0.0f32; 4]; MATERIAL_TEXELS as usize];
@@ -1643,10 +1653,12 @@ impl Renderer {
             texels[i * 2] = [c[0], c[1], c[2], 0.0];
             texels[i * 2 + 1] = [l.alt[0], l.alt[1], l.slope[0], l.slope[1]];
         }
-        let s = srgb_to_linear(burysu_core::material_sediment(preset));
-        texels[8] = [s[0], s[1], s[2], 0.0];
         let b = srgb_to_linear(burysu_core::material_beach(preset));
-        texels[9] = [b[0], b[1], b[2], burysu_core::material_rock_detail(preset)];
+        texels[8] = [b[0], b[1], b[2], burysu_core::material_rock_detail(preset)];
+        for (i, tone) in burysu_core::material_sediment(preset).iter().enumerate() {
+            let s = srgb_to_linear(*tone);
+            texels[9 + i] = [s[0], s[1], s[2], 0.0];
+        }
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.material_tex,
@@ -1680,7 +1692,7 @@ impl Renderer {
     /// | 3     | zenith rgb                                | on sky change |
     /// | 4     | sun color rgb                             | on sky change |
     /// | 5     | time + cloud coverage / scale / softness  | **every frame** |
-    /// | 6     | erosion sediment opacity                  | on scene sync |
+    /// | 6     | erosion treeline + water/terrain/scale    | on scene sync |
     /// | 7     | 1 if the shaders must gamma-encode        | on scene sync |
     ///
     /// Texel 5 is rewritten by `write_frame_uniforms` on every frame, so
@@ -1726,8 +1738,8 @@ impl Renderer {
             // Texel 5 belongs to the per-frame write; whatever goes here is
             // replaced before the first draw.
             [0.0; 4],
-            // Sediment opacity comes from the erosion filter rather than the
-            // sky, but it rides along: this is the only texture the terrain's
+            // The erosion filter's treeline comes from the terrain rather than
+            // the sky, but it rides along: this is the only texture the terrain's
             // fragment stage is allowed to bind (see terrain.wgsl's layout
             // rules), and the two are written from the same sync. So does the
             // water level, which the material needs in order to know where its
@@ -1744,21 +1756,24 @@ impl Renderer {
             // visible to the fragment stage and making it so would break the
             // one-uniform-block rule the V3D findings are built on.
             [
-                self.sediment,
+                self.sediment_bands[0],
                 self.water_level,
                 if self.terrain_visible { 1.0 } else { 0.0 },
                 self.terrain_height_scale,
             ],
-            // Whether the fragment stages must gamma-encode — see
+            // r: whether the fragment stages must gamma-encode — see
             // `shader_must_encode`. Uniform across every draw in the frame.
+            // g, b: the erosion filter's snowline and band blend width, which
+            // ride along with the treeline in texel 6 for want of anywhere
+            // cheaper to put them.
             [
                 if shader_must_encode(self.color_format) {
                     1.0
                 } else {
                     0.0
                 },
-                0.0,
-                0.0,
+                self.sediment_bands[1],
+                self.sediment_bands[2],
                 0.0,
             ],
         ];

@@ -2,30 +2,22 @@
   import { onMount } from 'svelte';
   import { boot, bootError, snapshot } from './engine.js';
   import { startPersistence } from './persistence.js';
-  import TopBar from './components/TopBar.svelte';
-  import PresetRail from './components/PresetRail.svelte';
+  import Header from './components/Header.svelte';
+  import SettingsPanel from './components/SettingsPanel.svelte';
   import BottomBar from './components/BottomBar.svelte';
-  import ObjectsDrawer from './components/ObjectsDrawer.svelte';
   import Toasts from './components/Toasts.svelte';
   import RecoveryBanner from './components/RecoveryBanner.svelte';
   import ShortcutOverlay from './components/ShortcutOverlay.svelte';
-  import Lab from './components/Lab.svelte';
-  import TerrainLab from './components/TerrainLab.svelte';
-  import SkyLab from './components/SkyLab.svelte';
-  import MaterialLab from './components/MaterialLab.svelte';
   import Gizmo from './components/Gizmo.svelte';
   import TransformHud from './components/TransformHud.svelte';
   import MusePrompt from './components/MusePrompt.svelte';
   import Console from './components/Console.svelte';
 
-  // Bryce-style mode palette: create | edit | sky (UX §4-A).
-  let mode = $state('create');
-  let drawerOpen = $state(false);
+  // Three columns: the assistant, the picture, the controls. Header is
+  // document state and file operations; the footer is scene information and
+  // nothing you can press.
   let shortcutsOpen = $state(false);
   let consoleOpen = $state(false);
-  /// null | 'terrain' | 'sky' | 'material'
-  let lab = $state(null);
-  const LAB_TITLES = { terrain: 'Terrain Lab', sky: 'Sky Lab', material: 'Material Lab' };
   let museEl;
   let consoleEl;
 
@@ -68,32 +60,24 @@
   </div>
 {:else}
   <div class="workspace">
-    <TopBar bind:mode ontoggledrawer={() => (drawerOpen = !drawerOpen)} onopenlab={(which) => (lab = which)} />
+    <Header onshortcuts={() => (shortcutsOpen = true)} />
     <div class="main">
-      <PresetRail {mode} />
+      <aside class="chat" aria-label="Assistant">
+        {#if $snapshot}<MusePrompt bind:this={museEl} />{/if}
+      </aside>
       <div class="viewport-wrap">
         <canvas id="viewport" width="1280" height="720"></canvas>
-        {#if $snapshot && !lab}
+        {#if $snapshot}
           <Gizmo />
           <TransformHud />
-          {#if !consoleOpen}<MusePrompt bind:this={museEl} />{/if}
         {/if}
         {#if consoleOpen && $snapshot}
           <Console bind:this={consoleEl} onclose={() => (consoleOpen = false)} />
         {/if}
-        {#if drawerOpen && $snapshot}
-          <ObjectsDrawer />
-        {/if}
-        {#if lab && $snapshot}
-          <Lab title={LAB_TITLES[lab]} onclose={() => (lab = null)}>
-            {#snippet children()}
-              {#if lab === 'terrain'}<TerrainLab />{:else if lab === 'sky'}<SkyLab />{:else}<MaterialLab />{/if}
-            {/snippet}
-          </Lab>
-        {/if}
       </div>
+      {#if $snapshot}<SettingsPanel />{/if}
     </div>
-    <BottomBar onshortcuts={() => (shortcutsOpen = true)} />
+    <BottomBar />
   </div>
   <RecoveryBanner />
   <ShortcutOverlay bind:open={shortcutsOpen} />
@@ -144,10 +128,21 @@
     grid-template-rows: auto 1fr auto;
     height: 100vh;
   }
+  /* Three columns. The side panels are fixed-width and the viewport takes
+     the rest, because the canvas has a fixed backing store that CSS
+     letterboxes — nothing here reconfigures a swapchain, so a narrower
+     viewport costs one layout and no GPU work at all. */
   .main {
     display: grid;
-    grid-template-columns: 180px 1fr;
+    grid-template-columns: 300px minmax(0, 1fr) 340px;
     min-height: 0;
+  }
+  .chat {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--bg-deep);
+    border-right: 1px solid var(--line);
   }
   .viewport-wrap {
     position: relative;
@@ -176,6 +171,10 @@
   }
   .hint { color: var(--muted); }
   @media (max-width: 900px) {
-    .main { grid-template-columns: 1fr; }
+    /* Narrow: the picture keeps the room and the assistant folds away.
+       The settings are what you came for; the console (`) still reaches
+       everything the assistant does. */
+    .main { grid-template-columns: minmax(0, 1fr) 320px; }
+    .chat { display: none; }
   }
 </style>

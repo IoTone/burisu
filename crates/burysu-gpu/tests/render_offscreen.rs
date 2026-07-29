@@ -5,6 +5,14 @@
 
 use burysu_gpu::{OrbitCamera, Renderer};
 
+/// The filter with one sediment opacity in every band — how a single global
+/// `sediment` setting behaved before deposition became regional.
+fn sedimented(sediment: f32) -> burysu_core::ErosionFilter {
+    let mut f = burysu_core::ErosionFilter::default();
+    f.set_all(|s| s.sediment = sediment);
+    f
+}
+
 #[test]
 fn offscreen_frame_contains_terrain() {
     let _gpu = burysu_gpu::gpu_test_lock();
@@ -124,9 +132,7 @@ fn scene_mirror_renders_objects() {
 /// CPU-side unit tests, so they are pinned here, in rendered pixels.
 #[test]
 fn sediment_and_erosion_amounts_reach_the_frame() {
-    use burysu_core::{
-        Command, Document, ErosionFilter, NoiseParams, ObjectKind, TerrainSource, Transform,
-    };
+    use burysu_core::{Command, Document, NoiseParams, ObjectKind, TerrainSource, Transform};
 
     let _gpu = burysu_gpu::gpu_test_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
@@ -145,10 +151,7 @@ fn sediment_and_erosion_amounts_reach_the_frame() {
         height_scale: 0.55,
         material: String::new(),
         strata: None,
-        erosion: Some(ErosionFilter {
-            sediment,
-            ..ErosionFilter::default()
-        }),
+        erosion: Some(sedimented(sediment)),
         vegetation: None,
         thermal_passes: thermal,
         hydraulic_passes: hydraulic,
@@ -197,6 +200,137 @@ fn sediment_and_erosion_amounts_reach_the_frame() {
         render(&mut renderer, &doc),
         plain,
         "returning the passes to zero did not restore the terrain"
+    );
+}
+
+/// The erosion filter's three altitude bands have to survive the whole chain
+/// — document, cache key, params buffer, kernel — and land in the frame. Two
+/// distinct failure modes: a band's shape edit that never reaches the GPU
+/// (nothing moves), and a band mask that is not really a mask (switching one
+/// band off changes the ground the other two own).
+#[test]
+fn the_erosion_bands_reach_the_frame_separately() {
+    use burysu_core::{
+        Command, Document, ErosionFilter, ErosionShape, NoiseParams, ObjectKind, TerrainSource,
+        Transform, ALPINE, LOWLAND,
+    };
+
+    let _gpu = burysu_gpu::gpu_test_lock();
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let Some(mut renderer) =
+        pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
+    else {
+        burysu_gpu::no_adapter("render_offscreen");
+        return;
+    };
+    let camera = OrbitCamera::default();
+    let terrain = |erosion: ErosionFilter| ObjectKind::Terrain {
+        source: TerrainSource::Procedural(NoiseParams::default()),
+        size: 128,
+        height_scale: 0.55,
+        material: String::new(),
+        strata: None,
+        erosion: Some(erosion),
+        vegetation: None,
+        thermal_passes: 0,
+        hydraulic_passes: 0,
+    };
+    let mut doc = Document::default();
+    doc.dispatch(Command::AddObject {
+        name: "terrain".into(),
+        kind: terrain(ErosionFilter::default()),
+        transform: Transform::default(),
+    })
+    .unwrap();
+    let id = doc.scene.objects[0].id;
+    let mut shot = |doc: &Document| {
+        renderer.sync_scene(&doc.scene).unwrap();
+        pollster::block_on(renderer.render_offscreen(&camera, 0.0, false)).unwrap()
+    };
+    let differ = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| p != q).count();
+
+    let uniform = shot(&doc);
+
+    // Retune one band hard. It has to move the picture.
+    let mut split = ErosionFilter::default();
+    split.zones[ALPINE].shape = ErosionShape {
+        strength: 1.6,
+        slope_onset: 1.2,
+        ..ErosionShape::default()
+    };
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: terrain(split),
+    })
+    .unwrap();
+    let alpine_cut = shot(&doc);
+    let moved = differ(&uniform, &alpine_cut);
+    assert!(
+        moved > uniform.len() / 4 / 200,
+        "retuning the alpine band moved only {moved} pixels"
+    );
+
+    // Now switch a *different* band off, from the same starting point. That
+    // must move the picture too — and if the bands were secretly one control,
+    // this would land on the identical frame as the edit above.
+    let mut off = ErosionFilter::default();
+    off.zones[LOWLAND].on = false;
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: terrain(off),
+    })
+    .unwrap();
+    let lowland_off = shot(&doc);
+    assert!(
+        differ(&uniform, &lowland_off) > uniform.len() / 4 / 200,
+        "switching the lowland band off changed nothing"
+    );
+    assert!(
+        differ(&alpine_cut, &lowland_off) > uniform.len() / 4 / 100,
+        "two edits to different bands produced the same frame"
+    );
+
+    // All three off is the same picture as carving nothing. Run it with
+    // bedding on, so the pass actually dispatches (the bedding operator shares
+    // it) and the band loop has to skip all three inside the kernel rather
+    // than being short-circuited on the host.
+    let bedded = |erosion: ErosionFilter| {
+        let mut kind = terrain(erosion);
+        if let ObjectKind::Terrain { strata, .. } = &mut kind {
+            *strata = Some(burysu_core::Strata::default());
+        }
+        kind
+    };
+    let mut all_off = ErosionFilter::default();
+    for z in &mut all_off.zones {
+        z.on = false;
+    }
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: bedded(all_off),
+    })
+    .unwrap();
+    let none = shot(&doc);
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: bedded(ErosionFilter::off()),
+    })
+    .unwrap();
+    assert_eq!(
+        differ(&none, &shot(&doc)),
+        0,
+        "three bands switched off is not the same as no carving"
+    );
+    // …and the bedding really was doing something, or the line above proves
+    // nothing about the kernel.
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: terrain(ErosionFilter::off()),
+    })
+    .unwrap();
+    assert!(
+        differ(&none, &shot(&doc)) > 0,
+        "the bedding that was supposed to keep the pass running did nothing"
     );
 }
 
@@ -249,10 +383,7 @@ fn zero_strength_erases_the_sediment_it_drew() {
     // Draw plenty of sediment...
     doc.dispatch(Command::SetKind {
         id,
-        kind: terrain(Some(ErosionFilter {
-            sediment: 1.0,
-            ..ErosionFilter::default()
-        })),
+        kind: terrain(Some(sedimented(1.0))),
     })
     .unwrap();
     assert_ne!(render(&mut renderer, &doc), bare);
@@ -262,8 +393,16 @@ fn zero_strength_erases_the_sediment_it_drew() {
     doc.dispatch(Command::SetKind {
         id,
         kind: terrain(Some(ErosionFilter {
-            strength: 0.0,
-            sediment: 1.0,
+            // Sediment opacity is still 1 in every band: the point is that
+            // there is nothing left for it to paint.
+            zones: [burysu_core::ErosionZone {
+                on: true,
+                shape: burysu_core::ErosionShape {
+                    strength: 0.0,
+                    sediment: 1.0,
+                    ..burysu_core::ErosionShape::default()
+                },
+            }; 3],
             ..ErosionFilter::default()
         })),
     })

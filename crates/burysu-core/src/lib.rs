@@ -18,7 +18,7 @@ pub mod terrain;
 
 pub use color::{linear_to_srgb, srgb_to_linear};
 pub use command::{Command, CommandError, Document, Event};
-pub use erosion::ErosionFilter;
+pub use erosion::{ErosionFilter, ErosionShape, ErosionZone, ALPINE, LOWLAND, MONTANE};
 pub use flyby::{Keyframe, Path, PathKind};
 pub use landform::{LandShape, Landform};
 pub use material::{

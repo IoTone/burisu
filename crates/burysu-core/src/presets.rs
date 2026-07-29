@@ -14,7 +14,7 @@
 //! step like anything else and needs no special path through the document.
 
 use crate::command::Command;
-use crate::erosion::ErosionFilter;
+use crate::erosion::{ErosionFilter, ErosionShape, ErosionZone};
 use crate::landform::{LandShape, Landform};
 use crate::scene::{
     ObjectKind, Scene, Sky, TerrainSource, Transform, Vegetation, DEFAULT_TERRAIN_HEIGHT_SCALE,
@@ -97,7 +97,27 @@ struct Recipe {
 }
 
 fn recipe(id: &str) -> Recipe {
-    let base = ErosionFilter::default();
+    let base = ErosionShape::default();
+    // The same carving from the shore to the summit — right for the presets
+    // whose relief is all one kind of ground.
+    let flat = |scale: f32, shape: ErosionShape| ErosionFilter {
+        scale,
+        ..ErosionFilter::uniform(shape)
+    };
+    // Band the hillside: below the treeline, between the lines, above the
+    // snowline. One gully size for the whole map — that one cannot be per
+    // band, see `ErosionFilter::scale` — and the character interpolated
+    // across the two lines. Spelled out only where the three genuinely
+    // differ, because a preset that repeats one shape three times is saying
+    // nothing.
+    let banded =
+        |scale: f32, lowland: ErosionShape, montane: ErosionShape, alpine: ErosionShape| {
+            ErosionFilter {
+                scale,
+                zones: [lowland, montane, alpine].map(|shape| ErosionZone { on: true, shape }),
+                ..ErosionFilter::default()
+            }
+        };
     let land = |shape, amount, radius, warp| Landform {
         shape,
         amount,
@@ -115,10 +135,35 @@ fn recipe(id: &str) -> Recipe {
             material: "verdant",
             sky: "clear-day",
             strata: None,
+            // Farmed hill country: soil and pasture over the bottoms, bare
+            // ground only where the slope beats the plough. So the lowland
+            // band is rounded off and given a guard that keeps the gullies out
+            // of the fields entirely, and the tops keep them — and the silt
+            // the tops shed ends up in the bottoms, which is where the
+            // alluvium is painted heaviest.
             erosion: Some(ErosionFilter {
-                strength: 0.45,
-                scale: 0.16,
-                ..base
+                // Soil and roots round a hillside off; this is the palette's
+                // own reason to be softer than the default everywhere.
+                rounding: 0.42,
+                ..banded(
+                    0.17,
+                    ErosionShape {
+                        strength: 0.28,
+                        flat_guard: 1.0,
+                        sediment: 0.7,
+                        ..base
+                    },
+                    ErosionShape {
+                        strength: 0.45,
+                        sediment: 0.5,
+                        ..base
+                    },
+                    ErosionShape {
+                        strength: 0.55,
+                        sediment: 0.25,
+                        ..base
+                    },
+                )
             }),
             vegetation: Some(Vegetation {
                 density: 1.0,
@@ -151,15 +196,37 @@ fn recipe(id: &str) -> Recipe {
                 steps: 13.0,
                 tilt: 0.30,
             }),
+            // Gentler, and kept off the tablelands entirely. The old settings
+            // chewed the benches back into a fractal hillside — the erosion
+            // was undoing the bedding that makes it a canyon.
+            //
+            // The bands are what finally hold the caprock still: the top of a
+            // canyon is not a summit, it is the surface the canyon was cut
+            // *into*, and it should be as flat as the day the river started.
+            // One flat_guard for the whole map could not both spare it and
+            // still carve the walls.
             erosion: Some(ErosionFilter {
-                // Gentler, and kept off the tablelands entirely. The old
-                // settings chewed the benches back into a fractal hillside —
-                // the erosion was undoing the bedding that makes it a canyon.
-                strength: 0.55,
-                scale: 0.09,
                 altitude_bias: -0.9,
-                flat_guard: 1.1,
-                ..base
+                ..banded(
+                    0.09,
+                    ErosionShape {
+                        strength: 0.55,
+                        flat_guard: 1.1,
+                        sediment: 0.75,
+                        ..base
+                    },
+                    ErosionShape {
+                        strength: 0.55,
+                        flat_guard: 1.1,
+                        ..base
+                    },
+                    ErosionShape {
+                        strength: 0.18,
+                        flat_guard: 2.4,
+                        sediment: 0.2,
+                        ..base
+                    },
+                )
             }),
             vegetation: None,
             thermal: 0,
@@ -180,12 +247,30 @@ fn recipe(id: &str) -> Recipe {
                 steps: 6.0,
                 tilt: 0.22,
             }),
+            // Same reasoning as the canyon: the buttes are remnants of one
+            // surface, and their tops have to read as pieces of it.
             erosion: Some(ErosionFilter {
-                strength: 0.40,
-                scale: 0.16,
                 altitude_bias: -0.7,
-                flat_guard: 1.0,
-                ..base
+                ..banded(
+                    0.16,
+                    ErosionShape {
+                        strength: 0.40,
+                        flat_guard: 1.0,
+                        sediment: 0.7,
+                        ..base
+                    },
+                    ErosionShape {
+                        strength: 0.40,
+                        flat_guard: 1.0,
+                        ..base
+                    },
+                    ErosionShape {
+                        strength: 0.14,
+                        flat_guard: 2.2,
+                        sediment: 0.2,
+                        ..base
+                    },
+                )
             }),
             vegetation: Some(Vegetation {
                 density: 0.35,
@@ -213,10 +298,27 @@ fn recipe(id: &str) -> Recipe {
             strata: None,
             // A seabed is flat ground, and without the guard the filter cuts
             // gullies into it and paints alluvium streaks across the sea floor.
-            erosion: Some(ErosionFilter {
-                flat_guard: 0.8,
-                ..base
-            }),
+            // The lowland band here is the coastal plain behind the beach, and
+            // gullies running down it to the water are the one thing that
+            // makes a shoreline look drawn rather than deposited.
+            erosion: Some(banded(
+                0.11,
+                ErosionShape {
+                    strength: 0.30,
+                    flat_guard: 1.6,
+                    sediment: 0.7,
+                    ..base
+                },
+                ErosionShape {
+                    flat_guard: 0.8,
+                    ..base
+                },
+                ErosionShape {
+                    flat_guard: 0.8,
+                    sediment: 0.3,
+                    ..base
+                },
+            )),
             vegetation: Some(Vegetation::default()),
             thermal: 0,
             hydraulic: 0,
@@ -232,12 +334,35 @@ fn recipe(id: &str) -> Recipe {
             material: "arctic",
             sky: "overcast",
             strata: None,
+            // A glaciated coast, so the three bands are three different
+            // processes. The drowned floor is under water and sediment and
+            // takes almost nothing; the walls are the fluvial band the filter
+            // was built for; the tops are frost-shattered and avalanche-swept,
+            // which reads as cuts confined to the steep faces with the rock
+            // scoured bare rather than painted.
             erosion: Some(ErosionFilter {
-                strength: 1.0,
-                scale: 0.09,
                 altitude_bias: 0.5,
-                flat_guard: 0.8,
-                ..base
+                ..banded(
+                    0.09,
+                    ErosionShape {
+                        strength: 0.35,
+                        flat_guard: 1.4,
+                        sediment: 0.8,
+                        ..base
+                    },
+                    ErosionShape {
+                        strength: 1.0,
+                        flat_guard: 0.8,
+                        ..base
+                    },
+                    ErosionShape {
+                        strength: 1.25,
+                        slope_onset: 0.5,
+                        flat_guard: 0.8,
+                        sediment: 0.15,
+                        ..base
+                    },
+                )
             }),
             vegetation: Some(Vegetation {
                 density: 0.4,
@@ -261,11 +386,16 @@ fn recipe(id: &str) -> Recipe {
             material: "volcanic",
             sky: "overcast",
             strata: None,
-            erosion: Some(ErosionFilter {
-                strength: 0.55,
-                sediment: 0.75,
-                ..base
-            }),
+            // Ash falls on everything equally and nothing has grown back, so
+            // this is the preset with no reason to band anything.
+            erosion: Some(flat(
+                0.11,
+                ErosionShape {
+                    strength: 0.55,
+                    sediment: 0.75,
+                    ..base
+                },
+            )),
             vegetation: None,
             thermal: 45,
             hydraulic: 0,
@@ -298,9 +428,33 @@ fn recipe(id: &str) -> Recipe {
             material: "verdant",
             sky: "clear-day",
             strata: None,
+            // The preset the bands were designed on. Meadow and forest below
+            // the treeline, where creep rounds everything and the water
+            // spreads instead of concentrating; bare rock and branching
+            // gullies between the lines; and above the snowline, chutes —
+            // steeper, sharper, and only on ground steep enough to shed, with
+            // the rock scoured rather than silted. The concentration slider is
+            // left doing what it did, which is tilting the whole thing toward
+            // the summits on top of this.
             erosion: Some(ErosionFilter {
                 altitude_bias: 0.55,
-                ..base
+                ..banded(
+                    0.11,
+                    ErosionShape {
+                        strength: 0.32,
+                        flat_guard: 0.9,
+                        sediment: 0.8,
+                        ..base
+                    },
+                    base,
+                    ErosionShape {
+                        strength: 1.15,
+                        slope_onset: 0.45,
+                        gully_weight: 0.75,
+                        sediment: 0.15,
+                        ..base
+                    },
+                )
             }),
             vegetation: Some(Vegetation {
                 density: 0.75,

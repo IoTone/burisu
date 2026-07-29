@@ -111,6 +111,15 @@ fn slope_of(g: vec2<f32>) -> f32 {
     return 1.0 - normalize(vec3<f32>(-g.x, 1.0, -g.y)).y;
 }
 
+// The erosion filter's three altitude bands, mirroring `erosion::zone_weights`
+// — differences of one monotone ramp, so they sum to exactly one.
+fn zone_weights(height: f32, treeline: f32, snowline: f32, blend: f32) -> vec3<f32> {
+  // Ascending edges only (docs/WEBGPU-PLATFORM-NOTES.md).
+  let tree = smoothstep(treeline - blend, treeline + blend, height);
+  let snow = smoothstep(snowline - blend, snowline + blend, height);
+  return vec3<f32>(1.0 - tree, tree - snow, snow);
+}
+
 fn mat_row(row: i32) -> mat4x4<f32> {
     return mat4x4<f32>(
         textureLoad(mvp_tex, vec2<i32>(0, row), 0),
@@ -343,11 +352,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Sediment: the erosion filter's ridge map says how deep into a gully
     // floor this fragment sits, and gravity says debris comes to rest where
     // the ground has flattened out. Their product is where alluvium lies, and
-    // it is painted in the preset's own sediment tone (material texel 8), so
-    // the deposits read as material rather than as a bleach — which is what a
-    // bright preset like arctic would otherwise blow out to.
-    let sediment_opacity = textureLoad(env, vec2<i32>(6, 0), 0).r;
-    if (sediment_opacity > 0.0) {
+    // it is painted in the preset's own sediment tone, so the deposits read as
+    // material rather than as a bleach — which is what a bright preset like
+    // arctic would otherwise blow out to.
+    //
+    // The ridge map arrives already scaled by each band's own sediment
+    // opacity, so there is no opacity to read here: how much alluvium a band
+    // deposits is baked in upstream, and all that is left is which of the
+    // three *tones* to paint it with.
+    if (abs(in.ridge) > 0.0) {
         // Ascending edges only; descending ramps are written as 1 - smoothstep.
         // WGSL itself defines reversed edges, but implementations lower
         // `smoothstep` onto the HLSL/GLSL intrinsic, where they are undefined —
@@ -359,8 +372,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // reads as "no erosion at all" on rugged terrain, where almost
         // nothing is flat.
         let settles = 1.0 - 0.65 * smoothstep(0.35, 0.80, slope);
-        let sediment = textureLoad(material_tex, vec2<i32>(8, 0), 0).rgb;
-        albedo = mix(albedo, sediment, in_crease * settles * sediment_opacity);
+        // A deposit is sorted by how far it has travelled: frost debris in a
+        // summit couloir, washed grit mid-slope, fine mixed silt on a valley
+        // floor. Same lines the erosion filter bands on, so the tone changes
+        // exactly where the carving does.
+        let treeline = textureLoad(env, vec2<i32>(6, 0), 0).r;
+        let snow_blend = textureLoad(env, vec2<i32>(7, 0), 0).gb;
+        // `in.height`, not `land_alt`: the filter banded on the raw normalized
+        // relief, and the tone has to change where the carving did. The
+        // palette's own windows rescale above the waterline; these do not.
+        let bw = zone_weights(in.height, treeline, snow_blend.x, snow_blend.y);
+        let sediment = textureLoad(material_tex, vec2<i32>(9, 0), 0).rgb * bw.x
+            + textureLoad(material_tex, vec2<i32>(10, 0), 0).rgb * bw.y
+            + textureLoad(material_tex, vec2<i32>(11, 0), 0).rgb * bw.z;
+        albedo = mix(albedo, sediment, in_crease * settles);
     }
 
     // ---- rock, up close --------------------------------------------------
@@ -370,8 +395,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // giveaway that sedimentary rock has been painted rather than deposited is
     // that its bedding is perfectly horizontal and perfectly smooth. So three
     // cheap disruptions, weighted by how much the palette wants them (material
-    // texel 9's alpha — snow wants none, red rock wants all of it).
-    let detail = textureLoad(material_tex, vec2<i32>(9, 0), 0).a;
+    // texel 8's alpha — snow wants none, red rock wants all of it).
+    let detail = textureLoad(material_tex, vec2<i32>(8, 0), 0).a;
     if (detail > 0.0) {
         // `in.view` is eye − world and the eye is in the environment table, so
         // the world position comes back without another interstage slot.
@@ -450,7 +475,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             above < 0.0,
         );
         let beach = clamp(band * gentle, 0.0, 1.0);
-        let sand = textureLoad(material_tex, vec2<i32>(9, 0), 0).rgb;
+        let sand = textureLoad(material_tex, vec2<i32>(8, 0), 0).rgb;
         albedo = mix(albedo, sand, beach);
 
         // Wet ground is darker, because water fills the pores and light that

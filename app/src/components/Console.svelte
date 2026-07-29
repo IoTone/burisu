@@ -5,7 +5,7 @@
   // here routes through repl(), so it's undoable like any edit, and every
   // discrete edit (from here or the palettes) lands in the macro transcript,
   // which Save writes out as a replayable `.muse` script.
-  import { repl, transcript, clearTranscript } from '../engine.js';
+  import { repl, transcript, clearTranscript, saveTranscript } from '../engine.js';
 
   let { onclose } = $props();
 
@@ -96,17 +96,7 @@
     }
   }
 
-  function download() {
-    const body = transcript();
-    if (!body.trim()) return;
-    const blob = new Blob([body + '\n'], { type: 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'scene.muse';
-    a.click();
-    URL.revokeObjectURL(url);
-  }
+  const download = saveTranscript;
 
   async function loadFile(e) {
     const file = e.target.files?.[0];

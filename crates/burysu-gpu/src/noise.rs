@@ -22,32 +22,63 @@ struct NoiseUniforms {
     _pad: f32,
 }
 
+/// Mirrors `Zone` in erosion.wgsl. Eight scalars, so the array stride is a
+/// multiple of 16 under either side's layout rules.
+#[repr(C)]
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
+struct ZoneUniforms {
+    on: u32,
+    strength: f32,
+    gully_weight: f32,
+    slope_onset: f32,
+    flat_guard: f32,
+    sediment: f32,
+    _pad0: f32,
+    _pad1: f32,
+}
+
+impl From<&burysu_core::ErosionZone> for ZoneUniforms {
+    fn from(z: &burysu_core::ErosionZone) -> Self {
+        let s = z.shape;
+        Self {
+            on: u32::from(z.on),
+            strength: s.strength,
+            gully_weight: s.gully_weight,
+            slope_onset: s.slope_onset,
+            flat_guard: s.flat_guard,
+            sediment: s.sediment,
+            _pad0: 0.0,
+            _pad1: 0.0,
+        }
+    }
+}
+
 /// Mirrors `FilterParams` in erosion.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct FilterUniforms {
     size: u32,
-    /// Derived from the map size, not dialled — see `erosion::effective_octaves`.
-    octaves: u32,
     seed: u32,
+    /// Filled on the GPU from the reduction buffer, not by the host. Two
+    /// scalars rather than a `vec2f`, so there is no alignment rule for the
+    /// two sides to disagree about; the copy lands at `range_lo`.
+    range_lo: f32,
+    range_hi: f32,
+    /// Both derived from `scale`, which is shared by the whole map — see
+    /// `ErosionFilter::scale` for why it could not be per band.
+    octaves: u32,
     stencil: u32,
-    strength: f32,
     scale: f32,
     detail: f32,
-    gully_weight: f32,
     rounding: f32,
-    slope_onset: f32,
-    flat_guard: f32,
-    /// Keeps the scalar count even so `range` lands where the shader reads it
-    /// — see the note in erosion.wgsl.
-    _pad: f32,
+    treeline: f32,
+    snowline: f32,
+    blend: f32,
     altitude_bias: f32,
     strata_amount: f32,
     strata_steps: f32,
     strata_tilt: f32,
-    /// Filled on the GPU from the reduction buffer, not by the host. Fourteen
-    /// 4-byte scalars precede it, so its offset is already vec2f-aligned.
-    range: [f32; 2],
+    zones: [ZoneUniforms; 3],
 }
 
 const NUM_GROUPS: u64 = 64;
@@ -615,7 +646,7 @@ impl NoiseGen {
         let st = strata.sanitized();
         // The pass carries two operators now — the bedding and the gullies —
         // and either one alone is reason to run it.
-        if p.strength <= 0.0 && st.is_off() {
+        if p.is_off() && st.is_off() {
             // No gullies means no ridge map. Returning without saying so would
             // leave the previous run's ridges in the buffer, and the material
             // would keep painting sediment down gullies that are no longer
@@ -632,22 +663,22 @@ impl NoiseGen {
             0,
             bytemuck::bytes_of(&FilterUniforms {
                 size: self.size,
-                octaves: burysu_core::erosion::effective_octaves(self.size, &p),
                 seed,
-                stencil: burysu_core::erosion::stencil_radius(self.size, &p),
-                strength: p.strength,
+                range_lo: 0.0,
+                range_hi: 1.0,
+                octaves: burysu_core::erosion::effective_octaves(self.size, p.scale),
+                stencil: burysu_core::erosion::stencil_radius(self.size, p.scale),
                 scale: p.scale,
                 detail: p.detail,
-                gully_weight: p.gully_weight,
                 rounding: p.rounding,
-                slope_onset: p.slope_onset,
-                flat_guard: p.flat_guard,
-                _pad: 0.0,
+                treeline: p.treeline,
+                snowline: p.snowline,
+                blend: p.blend,
                 altitude_bias: p.altitude_bias,
                 strata_amount: st.amount,
                 strata_steps: st.steps,
                 strata_tilt: st.tilt,
-                range: [0.0, 1.0],
+                zones: std::array::from_fn(|b| (&p.zones[b]).into()),
             }),
         );
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -660,7 +691,7 @@ impl NoiseGen {
             &self.minmax_buf,
             0,
             &self.fp_buf,
-            std::mem::offset_of!(FilterUniforms, range) as u64,
+            std::mem::offset_of!(FilterUniforms, range_lo) as u64,
             8,
         );
         {

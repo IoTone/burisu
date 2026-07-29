@@ -158,7 +158,9 @@ compose:  terrain <style> [scale=..] [seed=..] · water [level=..] · sky <prese
           material <name> · <shape> [xN] · clear
 shape:    structure island|coast|rift|dome|crater|plain [amount=] [size=] [warp=]
           bedding [off] [amount=] [beds=] [dip=]
-          filter [off] [strength=] [gully=] [concentration=] [sediment=]
+          filter [off] [gully=] [concentration=] [treeline=] [snowline=]
+          filter zone=lowland|montane|alpine [on|off] [strength=] [protect=]
+                 [sediment=]   (gully size is one setting for the whole map)
           plants [off] [density=] [size=] [bare=] [steep=]
                  (bare: leave the flats bare · steep: where they give up a slope)
           erode [thermal|hydraulic] [light|medium|heavy]
@@ -388,6 +390,67 @@ mod tests {
             "moonscape should set a night sky: {:?}",
             p.compiled.commands
         );
+    }
+
+    /// Naming a band narrows what the line touches — and nothing else. The
+    /// two failure modes worth pinning are the obvious one (the edit leaks
+    /// into the other bands) and the quiet one (retuning a band that is off
+    /// switches it back on, so a person who turned the lowlands off finds them
+    /// eroding again the next time they touch a slider).
+    #[test]
+    fn a_named_band_is_the_only_band_the_line_touches() {
+        let mut scene = scene_with_default_terrain();
+        let apply = |scene: &mut Scene, line: &str| {
+            let p = plan(line, scene);
+            assert!(p.understood, "{line:?} was not understood");
+            let mut doc = Document::default();
+            doc.scene = scene.clone();
+            for c in p.compiled.commands {
+                doc.dispatch(c).unwrap();
+            }
+            *scene = doc.scene;
+        };
+        let filter = |scene: &Scene| {
+            let ObjectKind::Terrain { erosion, .. } = &scene.objects[0].kind else {
+                unreachable!()
+            };
+            erosion.expect("filter lost")
+        };
+
+        apply(
+            &mut scene,
+            "filter zone=alpine strength=1.4 sediment=0.1 gully=0.05",
+        );
+        let e = filter(&scene);
+        let d = burysu_core::ErosionShape::default();
+        assert_eq!(e.zones[burysu_core::ALPINE].shape.strength, 1.4);
+        assert_eq!(e.zones[burysu_core::ALPINE].shape.sediment, 0.1);
+        // …and the gully size, which is not a band setting, landed on the
+        // filter regardless of the zone the line named.
+        assert_eq!(e.scale, 0.05);
+        for b in [burysu_core::LOWLAND, burysu_core::MONTANE] {
+            assert_eq!(e.zones[b].shape.strength, d.strength, "band {b} moved");
+            assert_eq!(e.zones[b].shape.sediment, d.sediment, "band {b} moved");
+        }
+
+        apply(&mut scene, "filter zone=lowland off");
+        assert!(!filter(&scene).zones[burysu_core::LOWLAND].on);
+        // …and it stays off through a retune of its own numbers.
+        apply(&mut scene, "filter zone=lowland strength=0.2");
+        let e = filter(&scene);
+        assert!(!e.zones[burysu_core::LOWLAND].on, "retuning switched it on");
+        assert_eq!(e.zones[burysu_core::LOWLAND].shape.strength, 0.2);
+        apply(&mut scene, "filter zone=lowland on");
+        assert!(filter(&scene).zones[burysu_core::LOWLAND].on);
+
+        // No zone: all three at once, and `off` means the whole filter.
+        apply(&mut scene, "filter strength=0.9");
+        assert!(filter(&scene).zones.iter().all(|z| z.shape.strength == 0.9));
+        apply(&mut scene, "filter off");
+        let ObjectKind::Terrain { erosion, .. } = &scene.objects[0].kind else {
+            unreachable!()
+        };
+        assert!(erosion.is_none(), "`filter off` left a filter behind");
     }
 
     #[test]

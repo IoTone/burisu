@@ -44,51 +44,66 @@ Bryce was an accessibility nightmare; we keep the mood *and* pass WCAG AA.
 
 ## 4. Application Anatomy
 
-Single-window app, one main workspace, three full-screen labs.
+Single window, three columns. Left is where you *say* what you want, centre is
+what you get, right is where you tune it. Nothing takes the screen over.
 
 ```
-┌───────────────────────────────────────────────────────────────────────┐
-│ ◉ burysu   ( Create )( Edit )( Sky&Fog )              scene.burysu ⌄  │  A
-├─────────┬─────────────────────────────────────────────────────────────┤
-│ PRESETS │                                                             │
-│ ┌─────┐ │                                                             │
-│ │ ▒▒▒ │ │                                                             │
-│ ├─────┤ │                                                             │
-│ │ ▒▒▒ │ │                    3D VIEWPORT                              │  B
-│ ├─────┤ │              (canvas, engine-owned)                         │
-│ │ ▒▒▒ │ │                                                             │
-│ └─────┘ │                                        ┌────────┐           │
-│  NANO   │                                        │ gizmo/ │           │
-│ ┌─────┐ │                                        │ sel HUD│           │
-│ │ ◪   │ │                                        └────────┘           │
-│ └─────┘ │                                                             │
-├─────────┴──────┬───────────────────────────────┬──────────────────────┤
-│  ⊕ trackball   │  ▶ Render  ⏸ ⏹   □ 1080p ⌄   │ 512² · 34fps · 210MB │  C
-│  ✛ pan  ⤢ zoom │  progress ▓▓▓░░░░ 23% 12spp   │                      │
-└────────────────┴───────────────────────────────┴──────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────┐
+│ ◉ burysu  ↶ ↷ │ new save open script │ hm↓ hm↑    adapter · ?keys · ▶Render │  A
+├──────────────┬─────────────────────────────────┬─────────────────────────┤
+│              │                                 │ ▾ SCENE                 │
+│              │                                 │  [presets] [+ objects]  │
+│              │                                 │ ▾ LAND                  │
+│  ASSISTANT   │        3D VIEWPORT              │  generator · structure  │
+│              │   (canvas, engine-owned)        │  bedding · erosion      │  B
+│  ┌────────┐  │                                 │  plants · water         │
+│  │ plan   │  │              ┌────────┐         │ ▾ MATERIAL              │
+│  │ card   │  │              │ gizmo/ │         │ ▸ SKY & LIGHT           │
+│  └────────┘  │              │ sel HUD│         │ ▸ OBJECTS               │
+│  ✦ describe… │              └────────┘         │ ▸ CAMERA                │
+├──────────────┴─────────────────────────────────┴─────────────────────────┤
+│ 1 object · Ridged · seed 0 · 256² · undo 3   clear-day   ▸ terrain   60fps │  C
+└──────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **A — Top bar.** The three Bryce-style mode palettes. *Create* shows a row of
-  object pebbles (terrain, water, ground, sphere, cube, cylinder, cone, torus,
-  light). *Edit* shows transform tools + lab entry points for the selection.
-  *Sky & Fog* shows sun, haze, fog, cloud controls inline and the Sky Lab button.
-  Right side: document menu (new/open/save/export), settings, help.
-- **B — Workspace.** Left rail: context-sensitive preset column (materials for a
-  selected object, terrains in Create mode, skies in Sky mode) and the **nano
-  preview** — a small progressively-traced thumbnail of the *final* look, the
-  Bryce signature. Viewport fills the rest.
-- **C — Bottom bar.** Camera controls (trackball ball, pan, zoom, view presets),
-  render transport (start/pause/stop, resolution, progress with samples-per-pixel),
-  and a status readout (terrain res, fps, memory) that doubles as our perf
-  conscience on the Pi.
+- **A — Header.** Document state and document verbs: undo/redo, new/save/open,
+  the `.muse` script recorder, heightmap import/export, the adapter in use, the
+  shortcut sheet, and Render. Nothing here shapes the landscape — that is the
+  settings column's job, and a control in two places is a control you look for
+  twice.
+- **B — Workspace.** Three columns. The **assistant** is a docked panel rather
+  than a bar floating over the picture: it is a place you work, with the
+  conversation growing upward from the input. The **viewport** takes the rest.
+  The **settings column** is every control that shapes the scene, in the order
+  the engine applies them — scene, land, material, sky, objects, camera.
 
-Panels collapse: below 900px width the preset rail becomes an overlay drawer.
+  Collapsible sections, not tabs. These are consecutive stages of one filter
+  chain: bedding runs before the erosion filter, plants read the material, the
+  water level is a percentile of the terrain's own heights. Tabs would sever
+  those adjacencies or force the same control into two places. Several sections
+  open at once, because tuning one stage almost always means watching another.
+  Three are open at boot — a starting point, the ground, and what it is made
+  of.
+- **C — Bottom bar.** Information, and nothing you can press. The engine's own
+  `status_line` (objects, generator, seed, resolution, undo depth), the sky, the
+  selection, and the frame rate. A status line you can click is one you have to
+  read twice to know whether you can.
 
-## 5. The Labs
+Below 900px the assistant folds away and the console (`` ` ``) reaches
+everything it does; the settings column stays, because it is what you came for.
 
-Full-screen takeovers that slide up over the workspace (Bryce's deep-dive pattern),
-each with **live preview left, controls right**, and Apply / Cancel — plus
-non-modal escape: Esc always cancels, changes preview live before Apply.
+**What this replaced.** Three full-screen Labs that slid over the workspace with
+Apply/Cancel, and a mode bar (*Create* / *Edit* / *Sky & Fog*) that swapped the
+header palette and the preset rail together. Both were takeovers: you could not
+see the erosion sliders and the material at the same time, and the mode you were
+in decided what the left rail was for. The Apply/Cancel pair is a real loss and
+a deliberate one — a panel that is always open cannot have it. Undo is what it
+was, and every control here dispatches one ordinary undoable command.
+
+## 5. The settings sections
+
+Formerly the Labs. Same controls, no takeover: they are sections of the right
+column, and the preview is the viewport that was always there.
 
 ### 5.1 Terrain Lab
 - Large 2D heightmap canvas (paint view) + 3D preview toggle.
