@@ -76,11 +76,11 @@ context-sensitive preset rail, live viewport, status bar.*
   transport) GPU kernels, dialled as *amounts* rather than applied by repeated
   clicks — the passes live in the document and re-run over a fresh base, so the
   sliders go back down as well as up.
-- **Painting**, on five channels: raise, soften, and one mask per erosion band —
-  so a band's settings can be applied where you point instead of only where the
-  altitude puts them. Strokes are stored as *paths*, not pixels, so the document
-  stays kilobytes, the mask is resolution-independent, a whole drag is one undo
-  step, and the generator, beds, gullies and plants all stay live underneath.
+- **Painting**, two signed brushes: *height* raises and carves, *relief*
+  softens and sharpens. Strokes are stored as *paths*, not pixels, so the
+  document stays kilobytes, the mask is resolution-independent, a whole drag is
+  one undo step, and the generator, beds, gullies and plants all stay live
+  underneath.
 - 16-bit grayscale heightmap **PNG import/export**.
 
 | ![Terrain Lab](docs/img/m4-terrain-lab.jpg) | ![Eroded terrain](docs/img/m3-eroded.jpg) |

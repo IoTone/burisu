@@ -163,16 +163,16 @@ compose:  terrain <style> [scale=..] [seed=..] · water [level=..] · sky <prese
           material <name> · <shape> [xN] · clear
 shape:    structure island|coast|rift|dome|crater|plain [amount=] [size=] [warp=]
           bedding [off] [amount=] [beds=] [dip=]
-          filter [off] [gully=] [concentration=] [treeline=] [snowline=]
-          filter zone=lowland|montane|alpine [on|off] [strength=] [protect=]
+          filter [off] [gully=] [concentration=] [lower=] [upper=]
+          filter zone=valley|hillside|summit [on|off] [strength=] [protect=]
                  [sediment=]   (gully size is one setting for the whole map)
           plants [off] [density=] [size=] [bare=] [steep=]
                  (bare: leave the flats bare · steep: where they give up a slope)
           erode [thermal|hydraulic] [light|medium|heavy] [passes=N]
-paint:    paint ground|smooth|lowland|montane|alpine [radius=] [hardness=]
-                [flow=] [plus|minus] u,v u,v ...
-          paint clear [target]   (ground raises/carves, smooth softens, a band
-                name says where that band's erosion applies)
+paint:    paint ground|smooth [radius=] [hardness=] [flow=] [plus|minus]
+                u,v u,v ...
+          paint clear [target]   (two signed brushes: ground raises and
+                carves, smooth softens and sharpens)
 water:    level level=0.4 · level deep   (moves it; `water` adds one)
 camera:   flyby [orbit|flyover|through_valley] [duration=12s] · orbit
 objects:  list · select <id|none> · move <id> [to|by] x y z · remove <id>
