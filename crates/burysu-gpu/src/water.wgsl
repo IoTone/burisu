@@ -42,13 +42,17 @@ const FOAM: vec3<f32> = vec3<f32>(0.82, 0.88, 0.90);
 // alone is the wrong measure: a wide flooded flat is a lagoon, and reading it
 // as surf turns the whole basin white.
 //
-// Thin, and then thinner. Surf is a *line*, and at this map's scale it is a
-// line a few metres wide against a landscape kilometres across; anything
-// broader stops reading as breaking water and starts reading as a white border
-// drawn around the island. The band that survives is close to a pixel at
-// normal viewing distance, which is right — from a kilometre up, breaking
-// water is a thread.
-const SURF: f32 = 0.0034;
+// Thin, because surf is a *line* — at this map's scale a line a few metres
+// wide against a landscape kilometres across, and anything much broader stops
+// reading as breaking water and starts reading as a white border drawn around
+// the island.
+//
+// Thin is not the same as invisible, though. At 0.0034 the band was under a
+// pixel at normal viewing distance and the ragged edge that makes it read as
+// water had nowhere to happen: what survived was an aliased dotted line. A
+// little over a pixel is enough for the swash to show, and still nowhere near
+// a border.
+const SURF: f32 = 0.0046;
 // Ripple slope. Water is nearly flat; the reflection does the work.
 const RIPPLE: f32 = 0.0022;
 // The depth at which the bottom stops existing, in world units.
