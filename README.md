@@ -41,6 +41,19 @@ context-sensitive preset rail, live viewport, status bar.*
   Rune Skovbo Johansen's [Fast and Gorgeous Erosion
   Filter](https://blog.runevision.com/2026/03/fast-and-gorgeous-erosion-filter.html).
   Gullies read best over a smooth base — 3–4 generator octaves.
+- **Bedding**: flat-lying rock beds, terraced into the heights *before* the
+  erosion filter, so gullies cut down through the benches rather than being
+  laid over them. This is what a mountain is missing to be a mesa — fractal
+  noise makes self-similar relief, and canyon country is not self-similar, it
+  is stratigraphy. Three controls: amount, bed count (fewer means taller
+  cliffs), and dip. Dip is the one that decides whether it reads as geology:
+  level beds trace the terrain's own contours and look like a topographic map,
+  and a few degrees of tilt turns the same bands into rock.
+- **Erosion concentration**: which end of the hill the water works on. Alpine
+  relief is cut from the top, where the ice and the runoff are; badlands and
+  canyon country are cut from the bottom, where the base level is falling and
+  the cliffs retreat upward. Mid-slope keeps the strength the slider says
+  either way, so the control redistributes the carving rather than adding it.
 - **Simulated erosion**: thermal (talus-gated) and hydraulic (simplified
   transport) GPU kernels, dialled as *amounts* rather than applied by repeated
   clicks — the passes live in the document and re-run over a fresh base, so the
@@ -65,6 +78,21 @@ context-sensitive preset rail, live viewport, status bar.*
 | ![Dusk](docs/img/m3-dusk.jpg) | ![Sky Lab](docs/img/m4-sky-design.jpg) |
 |---|---|
 | *Dusk preset* | *Sky Lab: custom clouds, fog, and sky colors* |
+
+### Water
+- Water is a **surface**, not a blue plane: the shader reads the terrain
+  underneath each fragment and colours it by how deep the water is there, so
+  shallows are green and the depths are nearly black, and raising the level
+  darkens the whole lake rather than just moving its edge. Fresnel-weighted sky
+  reflection (the same horizon-to-zenith ramp the sky dome draws, so the two
+  cannot drift), sun glint, and crossing wave trains whose octaves fade out at
+  the distance where they stop being resolvable — the horizon stays glassy
+  instead of ringing with moiré.
+- The surf line is the *horizontal* run to where the bed breaks the surface,
+  not the depth: surf gathers on steep shores and a wide flooded flat stays a
+  lagoon.
+- The plane carries out past the terrain, so one object and one control is a
+  lake below the ridges and a sea above them.
 
 ### Materials
 - Four-layer procedural materials blended by altitude and slope windows;
@@ -177,6 +205,7 @@ Full setup, measurements, and the reasons behind every flag:
 | M2 | Document model, command API, undo, picking | ✅ |
 | M3 | Sky, shadows, clouds, materials, erosion | ✅ |
 | M4 | Svelte workspace, Labs, gizmos, autosave/recovery | 🔨 build complete; UX hallway test remaining |
+| M4.6 | Landforms (bedding, concentration), water surface, debt paydown | ✅ |
 | M-AI | Muse assistant (Scene Intent DSL, REPL, LLM tiers) & flyby | 🔨 Tier 0 + REPL/control surface done; LLM tiers + flyby remain |
 | M5 | Progressive ray-traced final renderer | — |
 | M6 | Hardening & 1.0 | — |
@@ -201,3 +230,6 @@ is *not* evidence of visible output (we learned that the hard way).
   app) runs a 30-test WebGPU bisect on any suspect device.
 - Hydraulic erosion is a simplified transport model (full water/sediment
   pipe model planned with renderer polish).
+- Water does not refract what is under it — the bed's colour comes from the
+  depth, not from reading the frame behind the surface. That needs a copy of
+  the colour target, which the Pi tier cannot spare.

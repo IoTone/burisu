@@ -100,6 +100,7 @@ fn boot_scene() -> Scene {
             size: 256,
             height_scale: 0.55,
             material: "verdant".into(),
+            strata: None,
             erosion: None,
             thermal_passes: 0,
             hydraulic_passes: 0,
@@ -135,7 +136,14 @@ fn corpus() -> Vec<Case> {
         only("green hills", &[Terrain(Hills, None)]),
         only("a prairie", &[Terrain(Plains, None)]),
         only("flat plains", &[Terrain(Plains, None)]),
-        only("a plateau", &[Terrain(Plains, None)]),
+        // A plateau is a tableland, which is the bedded-rock landform and
+        // not the flat one — the two differ by having cliffs.
+        only("a plateau", &[Terrain(Mesa, None)]),
+        only("mesas", &[Terrain(Mesa, None)]),
+        only("red buttes", &[Terrain(Mesa, None)]),
+        only("a canyon", &[Terrain(Canyon, None)]),
+        only("badlands", &[Terrain(Canyon, None)]),
+        only("a deep gorge", &[Terrain(Canyon, None)]),
         only("sand dunes", &[Terrain(Dunes, None)]),
         only("a desert", &[Terrain(Dunes, None)]),
         only("a moonscape", &[Terrain(Moonscape, None)]),
@@ -159,7 +167,7 @@ fn corpus() -> Vec<Case> {
             "gentle rolling hills",
             &[Terrain(Hills, Some(Scale::Small))],
         ),
-        only("a low plateau", &[Terrain(Plains, Some(Scale::Small))]),
+        only("a low plateau", &[Terrain(Mesa, Some(Scale::Small))]),
         // ---- water ----
         only("a lake", &[Water(ValleyFloor)]),
         only("the sea", &[Water(ValleyFloor)]),

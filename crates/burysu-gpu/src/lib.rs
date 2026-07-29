@@ -14,10 +14,23 @@ use std::collections::HashMap;
 
 use burysu_core::srgb_to_linear;
 use burysu_core::{
-    ErosionFilter, ErosionKind, Heightmap, NoiseParams, ObjectKind, Scene, Sky, TerrainSource,
+    ErosionFilter, ErosionKind, Heightmap, NoiseParams, ObjectKind, Scene, Sky, Strata,
+    TerrainSource,
 };
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use mesh::{MeshData, MeshKind};
+
+/// The whole input to the terrain chain: generate → bed → erode → thermal →
+/// hydraulic. Every one of these changing means re-deriving from a fresh base,
+/// and none of them changing means there is nothing to do.
+type TerrainKey = (
+    TerrainSource,
+    u32,
+    Option<Strata>,
+    Option<ErosionFilter>,
+    u32,
+    u32,
+);
 
 const GRID_N: u32 = 256;
 /// Ceiling on simulated-erosion passes. The document holds an amount, not a
@@ -28,6 +41,8 @@ pub const MAX_SIM_PASSES: u32 = 240;
 const MATERIAL_TEXELS: u32 = 10;
 /// FSD §5 device-tier default (Pi keeps 1024²).
 const SHADOW_MAP_SIZE: u32 = 1024;
+/// Width of the environment table. See `write_environment` for the layout.
+const ENV_TEXELS: u32 = 12;
 const EXTENT: f32 = 2.0;
 /// Height scale to draw water and objects against when no terrain is visible.
 /// Shared with the picker rather than copied, so a click always lands where
@@ -85,8 +100,11 @@ struct ObjectDraw {
     mats_tex: wgpu::Texture,
     color_buf: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    water_bind_group: wgpu::BindGroup,
     shadow_bind_group: wgpu::BindGroup,
     transparent: bool,
+    /// Drawn by the water pipeline, which shades against the terrain under it.
+    water: bool,
 }
 
 pub struct Renderer {
@@ -118,10 +136,13 @@ pub struct Renderer {
     mesh_bgl: wgpu::BindGroupLayout,
     mesh_opaque: wgpu::RenderPipeline,
     mesh_transparent: wgpu::RenderPipeline,
+    water_bgl: wgpu::BindGroupLayout,
+    water_pipeline: wgpu::RenderPipeline,
     meshes: HashMap<MeshKind, GpuMesh>,
     object_draws: Vec<ObjectDraw>,
-    /// (source, size) of the currently mirrored terrain, to skip regens.
-    terrain_cache: Option<(TerrainSource, u32, Option<ErosionFilter>, u32, u32)>,
+    /// Everything that decides the heights, so an unrelated document change
+    /// does not re-run the chain.
+    terrain_cache: Option<TerrainKey>,
     terrain_visible: bool,
     terrain_height_scale: f32,
     selected: Option<burysu_core::ObjectId>,
@@ -280,7 +301,11 @@ impl Renderer {
                 view_formats: &[],
             })
         };
-        let env_tex = small_tex("environment", 8, 1);
+        // Twelve texels, of which `write_environment` owns 0..7. Texel 10 is
+        // written by a buffer-to-texture copy from the normalisation uniform
+        // (the CPU never learns those numbers — the GPU reduction produces
+        // them) and texel 11 per frame; nothing writes both, deliberately.
+        let env_tex = small_tex("environment", ENV_TEXELS, 1);
         let invvp_tex = small_tex("inverse vp", 4, 1);
         // Terrain material layers: 2 texels per layer × 4 (material.rs).
         let material_tex = small_tex("material", MATERIAL_TEXELS, 1);
@@ -332,6 +357,19 @@ impl Renderer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
                 min_binding_size: None,
+            },
+            count: None,
+        };
+        // Unfilterable float, always: every lookup in this engine is a
+        // `textureLoad` at an integer texel, and comparison samplers are off
+        // the V3D risk list entirely.
+        let texture_entry = |binding, visibility| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
             },
             count: None,
         };
@@ -559,6 +597,70 @@ impl Renderer {
         };
         let mesh_opaque = make_mesh_pipeline(false);
         let mesh_transparent = make_mesh_pipeline(true);
+
+        // --- Water: the mesh bindings plus the heightmap it shades against.
+        let water_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("water"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("water.wgsl").into()),
+        });
+        let water_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("water bgl"),
+            entries: &[
+                // The tint reaches the fragment stage here rather than through
+                // an interstage slot, because water reads it as a flag (see
+                // `object_color`) and not as a colour to interpolate.
+                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                texture_entry(1, wgpu::ShaderStages::VERTEX),
+                texture_entry(2, wgpu::ShaderStages::FRAGMENT),
+                texture_entry(3, wgpu::ShaderStages::FRAGMENT),
+                texture_entry(4, wgpu::ShaderStages::FRAGMENT),
+            ],
+        });
+        let water_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("water"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("water layout"),
+                    bind_group_layouts: &[&water_bgl],
+                    push_constant_ranges: &[],
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: &water_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: 24,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &water_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth24Plus,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
 
         // --- Sky dome (M3) ---
         let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -798,6 +900,8 @@ impl Renderer {
             mesh_bgl,
             mesh_opaque,
             mesh_transparent,
+            water_bgl,
+            water_pipeline,
             meshes,
             object_draws: Vec::new(),
             terrain_cache: None,
@@ -851,6 +955,7 @@ impl Renderer {
                 size,
                 height_scale,
                 material,
+                strata,
                 erosion,
                 thermal_passes,
                 hydraulic_passes,
@@ -862,7 +967,7 @@ impl Renderer {
             self.terrain_height_scale = *height_scale;
             let thermal = (*thermal_passes).min(MAX_SIM_PASSES);
             let hydraulic = (*hydraulic_passes).min(MAX_SIM_PASSES);
-            let cache_key = (source.clone(), *size, *erosion, thermal, hydraulic);
+            let cache_key = (source.clone(), *size, *strata, *erosion, thermal, hydraulic);
             if self.terrain_cache.as_ref() != Some(&cache_key) {
                 // Everything downstream of the generator is non-destructive:
                 // the whole chain re-runs over a freshly generated base every
@@ -881,8 +986,21 @@ impl Renderer {
                         0
                     }
                 };
-                if let Some(filter) = erosion {
-                    self.apply_erosion_filter(filter, seed);
+                // One pass carries both the bedding and the gullies, and
+                // either one alone is reason to run it: the strata operator
+                // shapes the input the filter then cuts into.
+                if erosion.is_some() || strata.is_some() {
+                    self.apply_erosion_filter(
+                        &erosion.unwrap_or(ErosionFilter {
+                            strength: 0.0,
+                            ..ErosionFilter::default()
+                        }),
+                        &strata.unwrap_or(Strata {
+                            amount: 0.0,
+                            ..Strata::default()
+                        }),
+                        seed,
+                    );
                 }
                 // Talus relaxation before transport: thermal decides where the
                 // loose material is, hydraulic decides where it goes.
@@ -913,11 +1031,18 @@ impl Renderer {
             let Some(mesh) = MeshKind::for_object(&obj.kind) else {
                 continue;
             };
+            let water = matches!(obj.kind, ObjectKind::WaterPlane { .. });
             let mut color = object_color(&obj.kind);
             if self.selected == Some(obj.id) {
                 // Selection tint: push toward white, keep water translucent.
                 for c in color[..3].iter_mut() {
                     *c = (*c + 0.35).min(1.0);
+                }
+                // …except on water, whose shader decides its own colour from
+                // depth and sky and never reads the tint. It reads the alpha
+                // instead: above 0.6 means selected (water.wgsl).
+                if water {
+                    color[3] = 0.75;
                 }
             }
             let (base_scale, extra_translation) = obj.kind.placement(self.terrain_height_scale);
@@ -940,11 +1065,62 @@ impl Renderer {
             draw.mesh = mesh;
             draw.model = model;
             draw.transparent = color[3] < 1.0;
+            draw.water = water;
             slot += 1;
         }
         self.object_draws.truncate(slot);
         self.shadow_dirty = true;
         Ok(())
+    }
+
+    /// The water pipeline's bindings for one pooled slot. Split out because
+    /// the heightmap texture is *replaced* when the terrain changes size, and
+    /// a bind group that names the old one keeps a dead texture alive and
+    /// shades the lake against a heightmap nobody is looking at.
+    fn make_water_bind_group(
+        &self,
+        mats_tex: &wgpu::Texture,
+        color_buf: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        let mats_view = mats_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("water bg"),
+            layout: &self.water_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: color_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&mats_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(
+                        &self
+                            .env_tex
+                            .create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(
+                        &self
+                            .shadow_map
+                            .create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(
+                        &self
+                            .hm_texture
+                            .create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+            ],
+        })
     }
 
     /// A fresh pooled object slot: the per-object matrix texture, the colour
@@ -1005,6 +1181,7 @@ impl Renderer {
                 },
             ],
         });
+        let water_bind_group = self.make_water_bind_group(&mats_tex, &color_buf);
         let mats_view = mats_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let shadow_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("object shadow bg"),
@@ -1027,8 +1204,10 @@ impl Renderer {
             mats_tex,
             color_buf,
             bind_group,
+            water_bind_group,
             shadow_bind_group,
             transparent: false,
+            water: false,
         }
     }
 
@@ -1077,9 +1256,9 @@ impl Renderer {
     /// texture. Unlike `erode`, this is *not* an edit the user snapshots — it
     /// is re-applied from the document's parameters after every regenerate,
     /// so undo is just the ordinary `SetKind` that changed them.
-    pub fn apply_erosion_filter(&mut self, filter: &ErosionFilter, seed: u32) {
+    pub fn apply_erosion_filter(&mut self, filter: &ErosionFilter, strata: &Strata, seed: u32) {
         self.noise
-            .erosion_filter(&self.device, &self.queue, filter, seed);
+            .erosion_filter(&self.device, &self.queue, filter, strata, seed);
         self.sync_to_texture();
     }
 
@@ -1200,6 +1379,14 @@ impl Renderer {
                 &self.mvp_tex,
                 &self.hm_texture,
             );
+            // The pooled water slots name the heightmap that just went away.
+            for i in 0..self.object_draws.len() {
+                let bg = self.make_water_bind_group(
+                    &self.object_draws[i].mats_tex,
+                    &self.object_draws[i].color_buf,
+                );
+                self.object_draws[i].water_bind_group = bg;
+            }
         }
         // norm.z = heightmap texel size (min/max land via buffer copy below).
         self.queue.write_buffer(
@@ -1413,6 +1600,30 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
+        // Env texel 11 = camera eye + the terrain's height scale. The water
+        // shader needs the eye for its view vector and the scale to turn a
+        // normalised heightmap sample into a world height; the fragment stage
+        // reads only textures, so both ride here.
+        let eye = camera.eye();
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.env_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 11, y: 0, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice(&[eye.x, eye.y, eye.z, self.terrain_height_scale]),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(16),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
         let vp = camera.view_proj(self.aspect);
         write_matrix_row(&self.queue, &self.mvp_tex, 0, &vp);
         write_matrix_row(&self.queue, &self.invvp_tex, 0, &vp.inverse());
@@ -1423,6 +1634,41 @@ impl Renderer {
             write_matrix_row(&self.queue, &draw.mats_tex, 0, &(vp * draw.model));
             write_matrix_row(&self.queue, &draw.mats_tex, 2, &(sun_vp * draw.model));
         }
+    }
+
+    /// Publish the heightmap's normalisation range into the environment table
+    /// (texel 10), where a fragment stage can read it.
+    ///
+    /// It cannot simply be written: the min/max pair is produced by the GPU
+    /// reduction and lands in `norm_buf` by a buffer-to-buffer copy, so the
+    /// CPU has never seen the numbers. A 16-byte buffer-to-texture copy per
+    /// frame is cheaper than a readback and cannot go stale.
+    fn publish_norm(&self, encoder: &mut wgpu::CommandEncoder) {
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.norm_buf,
+                // `None`, not 16: a *buffer-to-texture* row stride must be a
+                // multiple of 256, which one rgba32float texel is not. The
+                // field is only required when the copy has more than one row,
+                // and this one never will.
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: None,
+                    rows_per_image: None,
+                },
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.env_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 10, y: 0, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
     }
 
     /// Sun-view depth prepass feeding `shadow_factor` in the main shaders.
@@ -1535,18 +1781,26 @@ impl Renderer {
             } else {
                 &self.mesh_opaque
             };
-            let mut pipeline_set = false;
+            let mut bound = None;
             for draw in self
                 .object_draws
                 .iter()
                 .filter(|d| d.transparent == transparent)
             {
-                if !pipeline_set {
+                // Water has its own pipeline: it shades against the terrain
+                // underneath rather than lambert-lighting a flat tint, so it
+                // binds the heightmap and reads its own colour out of depth.
+                let (pipeline, bind_group) = if draw.water {
+                    (&self.water_pipeline, &draw.water_bind_group)
+                } else {
+                    (pipeline, &draw.bind_group)
+                };
+                if bound != Some(draw.water) {
                     pass.set_pipeline(pipeline);
-                    pipeline_set = true;
+                    bound = Some(draw.water);
                 }
                 let mesh = &self.meshes[&draw.mesh];
-                pass.set_bind_group(0, &draw.bind_group, &[]);
+                pass.set_bind_group(0, bind_group, &[]);
                 pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
                 pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.index_count, 0, 0..1);
@@ -1574,6 +1828,7 @@ impl Renderer {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        self.publish_norm(&mut encoder);
         if redraw_shadow {
             self.encode_shadow_pass(&mut encoder);
         }
@@ -1610,6 +1865,7 @@ impl Renderer {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        self.publish_norm(&mut encoder);
         if redraw_shadow {
             self.encode_shadow_pass(&mut encoder);
         }

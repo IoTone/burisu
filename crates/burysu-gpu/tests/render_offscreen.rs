@@ -79,6 +79,7 @@ fn scene_mirror_renders_objects() {
             size: 128,
             height_scale: 0.55,
             material: String::new(),
+            strata: None,
             erosion: None,
             thermal_passes: 0,
             hydraulic_passes: 0,
@@ -142,6 +143,7 @@ fn sediment_and_erosion_amounts_reach_the_frame() {
         size: 128,
         height_scale: 0.55,
         material: String::new(),
+        strata: None,
         erosion: Some(ErosionFilter {
             sediment,
             ..ErosionFilter::default()
@@ -222,6 +224,7 @@ fn zero_strength_erases_the_sediment_it_drew() {
         size: 128,
         height_scale: 0.55,
         material: String::new(),
+        strata: None,
         erosion,
         thermal_passes: 0,
         hydraulic_passes: 0,
@@ -310,6 +313,7 @@ fn hidden_terrain_does_not_move_the_water() {
                 // Deliberately not the default: a stale value would show.
                 height_scale: 1.1,
                 material: String::new(),
+                strata: None,
                 erosion: None,
                 thermal_passes: 0,
                 hydraulic_passes: 0,
@@ -423,6 +427,7 @@ fn a_coarse_heightmap_renders_the_same_landform_as_a_fine_one() {
                 size,
                 height_scale: 0.55,
                 material: String::new(),
+                strata: None,
                 erosion: None,
                 thermal_passes: 0,
                 hydraulic_passes: 0,
@@ -462,4 +467,95 @@ fn a_coarse_heightmap_renders_the_same_landform_as_a_fine_one() {
         hi - lo
     };
     assert!(spread > 60, "coarse frame green spans only {spread} levels");
+}
+
+/// Water is shaded against the terrain underneath it, not filled with a tint.
+/// The properties that distinguish the two: raising the level has to change
+/// the *colour* of water that was already there (it got deeper), and the
+/// surface has to vary across itself (shallows, depths, surf) rather than
+/// being one flat blue.
+#[test]
+fn water_reads_its_colour_from_the_terrain_beneath_it() {
+    use burysu_core::{Command, Document, NoiseParams, ObjectKind, TerrainSource, Transform};
+
+    let _gpu = burysu_gpu::gpu_test_lock();
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let Some(mut renderer) =
+        pollster::block_on(async { Renderer::new_offscreen(&instance, 320, 240).await.ok() })
+    else {
+        burysu_gpu::no_adapter("render_offscreen");
+        return;
+    };
+    // Low over the water, where a lake is most of the frame.
+    let camera = OrbitCamera {
+        pitch: 0.22,
+        dist: 2.4,
+        ..OrbitCamera::default()
+    };
+
+    let mut doc = Document::default();
+    doc.dispatch(Command::AddObject {
+        name: "terrain".into(),
+        kind: ObjectKind::Terrain {
+            source: TerrainSource::Procedural(NoiseParams::default()),
+            size: 256,
+            height_scale: 0.55,
+            material: String::new(),
+            strata: None,
+            erosion: None,
+            thermal_passes: 0,
+            hydraulic_passes: 0,
+        },
+        transform: Transform::default(),
+    })
+    .unwrap();
+    doc.dispatch(Command::AddObject {
+        name: "water".into(),
+        kind: ObjectKind::WaterPlane { level: 0.30 },
+        transform: Transform::default(),
+    })
+    .unwrap();
+    let water_id = doc.scene.objects[1].id;
+
+    let render = |r: &mut Renderer, doc: &Document| {
+        r.sync_scene(&doc.scene).unwrap();
+        pollster::block_on(r.render_offscreen(&camera, 1.0, false)).unwrap()
+    };
+    let shallow = render(&mut renderer, &doc);
+
+    // Deepen it. Under a flat tint this moves the waterline and nothing else;
+    // shaded against the bed, everything that was already wet gets darker too.
+    doc.dispatch(Command::SetKind {
+        id: water_id,
+        kind: ObjectKind::WaterPlane { level: 0.42 },
+    })
+    .unwrap();
+    let deep = render(&mut renderer, &doc);
+
+    let changed = shallow
+        .chunks_exact(4)
+        .zip(deep.chunks_exact(4))
+        .filter(|(a, b)| (a[2] as i32 - b[2] as i32).abs() > 6)
+        .count();
+    let share = changed as f32 / (320.0 * 240.0);
+    assert!(
+        share > 0.10,
+        "raising the water level repainted only {share:.3} of the frame — \
+         the surface is not reading depth from the terrain"
+    );
+
+    // And the surface is not one colour: count how many distinct blue levels
+    // the water region spans.
+    let mut seen = [false; 256];
+    for px in deep.chunks_exact(4) {
+        // Water is the blue-dominant part of the frame; terrain is not.
+        if px[2] as i32 > px[0] as i32 + 12 {
+            seen[px[2] as usize] = true;
+        }
+    }
+    let levels = seen.iter().filter(|s| **s).count();
+    assert!(
+        levels > 40,
+        "the water spans only {levels} blue levels — that is a flat fill"
+    );
 }

@@ -2,7 +2,7 @@
 //! (FSD §7) — same contract as the noise kernels. Needs any Vulkan/Metal/DX
 //! adapter; lavapipe is enough. Skips with a note when no adapter exists.
 
-use burysu_core::{erosion, generate_raw, ErosionFilter, NoiseKind, NoiseParams};
+use burysu_core::{erosion, generate_raw, ErosionFilter, NoiseKind, NoiseParams, Strata};
 use burysu_gpu::NoiseGen;
 
 const SIZE: u32 = 256;
@@ -44,10 +44,22 @@ fn gpu_device() -> Option<Gpu> {
 }
 
 /// Same base map the GPU gets: generator output, normalized to [0,1].
-fn cpu_reference(params: &NoiseParams, filter: &ErosionFilter, seed: u32) -> Vec<f32> {
+fn cpu_reference(
+    params: &NoiseParams,
+    strata: &Strata,
+    filter: &ErosionFilter,
+    seed: u32,
+) -> Vec<f32> {
     let mut data = generate_raw(SIZE, params);
-    erosion::apply(&mut data, SIZE, filter, seed);
+    erosion::apply(&mut data, SIZE, strata, filter, seed);
     data
+}
+
+fn no_beds() -> Strata {
+    Strata {
+        amount: 0.0,
+        ..Strata::default()
+    }
 }
 
 #[test]
@@ -59,9 +71,10 @@ fn gpu_filter_matches_cpu_reference() {
     let gen = NoiseGen::new(&device, SIZE);
 
     let cases = [
-        ("default", ErosionFilter::default()),
+        ("default", no_beds(), ErosionFilter::default()),
         (
             "sharp",
+            no_beds(),
             ErosionFilter {
                 strength: 0.9,
                 scale: 0.1,
@@ -73,6 +86,7 @@ fn gpu_filter_matches_cpu_reference() {
         ),
         (
             "soft",
+            no_beds(),
             ErosionFilter {
                 strength: 0.3,
                 scale: 0.3,
@@ -83,9 +97,32 @@ fn gpu_filter_matches_cpu_reference() {
                 ..ErosionFilter::default()
             },
         ),
+        // The two operators added after the filter: the bedding that shapes
+        // the input, and the bias that decides which end of the hill it cuts.
+        ("bedded", Strata::default(), ErosionFilter::default()),
+        (
+            "alpine",
+            no_beds(),
+            ErosionFilter {
+                altitude_bias: 0.85,
+                ..ErosionFilter::default()
+            },
+        ),
+        (
+            "badlands",
+            Strata {
+                amount: 0.8,
+                steps: 22.0,
+                tilt: -0.6,
+            },
+            ErosionFilter {
+                altitude_bias: -0.7,
+                ..ErosionFilter::default()
+            },
+        ),
     ];
 
-    for (name, filter) in cases {
+    for (name, strata, filter) in cases {
         for (kind, seed) in [(NoiseKind::Ridged, 0u32), (NoiseKind::Fbm, 7)] {
             let params = NoiseParams {
                 kind,
@@ -94,13 +131,14 @@ fn gpu_filter_matches_cpu_reference() {
                 ..NoiseParams::default()
             };
             gen.generate(&device, &queue, &params);
-            gen.erosion_filter(&device, &queue, &filter, seed);
+            gen.erosion_filter(&device, &queue, &filter, &strata, seed);
             let gpu = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
-            let cpu = cpu_reference(&params, &filter, seed);
+            let cpu = cpu_reference(&params, &strata, &filter, seed);
             check(name, kind, seed, "height", &gpu, &cpu);
 
             let gpu_ridge = pollster::block_on(gen.read_ridge(&device, &queue)).unwrap();
-            let cpu_ridge = erosion::ridge_map(&generate_raw(SIZE, &params), SIZE, &filter, seed);
+            let cpu_ridge =
+                erosion::ridge_map(&generate_raw(SIZE, &params), SIZE, &strata, &filter, seed);
             check(name, kind, seed, "ridge", &gpu_ridge, &cpu_ridge);
         }
     }
@@ -142,8 +180,42 @@ fn zero_strength_leaves_the_heightmap_alone() {
             strength: 0.0,
             ..ErosionFilter::default()
         },
+        &no_beds(),
         0,
     );
     let after = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
     assert_eq!(before, after);
+}
+
+/// The bedding operator shares the filter's pass, so it has to run when the
+/// filter itself is switched off — the two are separate controls and either
+/// one alone is a reason to do the work.
+#[test]
+fn bedding_applies_without_any_erosion() {
+    let Some((_gpu, device, queue)) = gpu_device() else {
+        burysu_gpu::no_adapter("erosion");
+        return;
+    };
+    let gen = NoiseGen::new(&device, SIZE);
+    let params = NoiseParams::default();
+    let off = ErosionFilter {
+        strength: 0.0,
+        ..ErosionFilter::default()
+    };
+    gen.generate(&device, &queue, &params);
+    let before = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
+    gen.erosion_filter(&device, &queue, &off, &Strata::default(), 0);
+    let after = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
+    assert_ne!(before, after, "bedding did nothing without erosion");
+
+    let mut cpu = generate_raw(SIZE, &params);
+    erosion::apply(&mut cpu, SIZE, &Strata::default(), &off, 0);
+    check(
+        "bedding alone",
+        NoiseKind::Ridged,
+        0,
+        "height",
+        &after,
+        &cpu,
+    );
 }

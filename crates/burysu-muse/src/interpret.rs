@@ -207,7 +207,7 @@ fn word_count(w: &str) -> Option<u32> {
 fn style_material(s: Style) -> Material {
     match s {
         Style::Mountains | Style::Hills | Style::Plains => Material::Verdant,
-        Style::Dunes => Material::Desert,
+        Style::Dunes | Style::Mesa | Style::Canyon => Material::Desert,
         Style::Moonscape | Style::Volcano => Material::Volcanic,
         Style::Snowy => Material::Arctic,
     }

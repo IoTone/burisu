@@ -195,6 +195,7 @@ mod tests {
                 size: 64 << (rng.next() % 4),
                 height_scale: rng.f32(),
                 material: String::new(),
+                strata: None,
                 erosion: None,
                 thermal_passes: 0,
                 hydraulic_passes: 0,

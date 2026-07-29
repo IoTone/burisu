@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::erosion::ErosionFilter;
+use crate::strata::Strata;
 use crate::terrain::NoiseParams;
 
 /// Stable per-document object identity. Never reused within a document —
@@ -55,6 +56,11 @@ pub enum ObjectKind {
         /// serde default keeps pre-material `.burysu` files loading.
         #[serde(default)]
         material: String,
+        /// Sedimentary bedding (`strata::Strata`), applied to the generated
+        /// heights *before* the erosion filter, so gullies cut down through
+        /// the benches rather than being laid over them. `None` = off.
+        #[serde(default)]
+        strata: Option<Strata>,
         /// Non-destructive erosion filter, re-applied after every generate or
         /// import (`erosion::ErosionFilter`). `None` = off, which is also what
         /// documents written before the filter existed deserialize to.
@@ -99,8 +105,13 @@ impl ObjectKind {
     pub fn placement(&self, terrain_height_scale: f32) -> ([f32; 3], [f32; 3]) {
         match self {
             ObjectKind::Terrain { .. } => ([1.0; 3], [0.0; 3]),
+            // Wider than the terrain on purpose. A water plane the size of
+            // the map ends in mid-air at the edge of the slab; carried out to
+            // the horizon, the same object is a lake when the level is below
+            // the ridges and a sea when it is above them, which is the one
+            // control Bryce gave it too.
             ObjectKind::WaterPlane { level } => {
-                ([1.0; 3], [0.0, level * terrain_height_scale, 0.0])
+                ([6.0, 1.0, 6.0], [0.0, level * terrain_height_scale, 0.0])
             }
             ObjectKind::GroundPlane => ([4.0, 1.0, 4.0], [0.0; 3]),
             ObjectKind::Sphere => ([0.25; 3], [0.0; 3]),

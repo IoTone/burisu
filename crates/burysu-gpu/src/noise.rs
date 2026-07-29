@@ -3,7 +3,7 @@
 //! tests can validate GPU output against the burysu-core CPU reference
 //! without a window (FSD §7).
 
-use burysu_core::{ErosionFilter, ErosionKind, NoiseKind, NoiseParams};
+use burysu_core::{ErosionFilter, ErosionKind, NoiseKind, NoiseParams, Strata};
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -33,7 +33,11 @@ struct FilterUniforms {
     gully_weight: f32,
     rounding: f32,
     slope_onset: f32,
-    /// Filled on the GPU from the reduction buffer, not by the host. Ten
+    altitude_bias: f32,
+    strata_amount: f32,
+    strata_steps: f32,
+    strata_tilt: f32,
+    /// Filled on the GPU from the reduction buffer, not by the host. Fourteen
     /// 4-byte scalars precede it, so its offset is already vec2f-aligned.
     range: [f32; 2],
 }
@@ -485,10 +489,14 @@ impl NoiseGen {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         params: &ErosionFilter,
+        strata: &Strata,
         seed: u32,
     ) {
         let p = params.sanitized();
-        if p.strength <= 0.0 {
+        let st = strata.sanitized();
+        // The pass carries two operators now — the bedding and the gullies —
+        // and either one alone is reason to run it.
+        if p.strength <= 0.0 && st.is_off() {
             // No gullies means no ridge map. Returning without saying so would
             // leave the previous run's ridges in the buffer, and the material
             // would keep painting sediment down gullies that are no longer
@@ -514,6 +522,10 @@ impl NoiseGen {
                 gully_weight: p.gully_weight,
                 rounding: p.rounding,
                 slope_onset: p.slope_onset,
+                altitude_bias: p.altitude_bias,
+                strata_amount: st.amount,
+                strata_steps: st.steps,
+                strata_tilt: st.tilt,
                 range: [0.0, 1.0],
             }),
         );

@@ -14,3 +14,5 @@ futures-channel = "0.3"
 
 [dev-dependencies]
 pollster = "0.4"
+# `examples/shot.rs` only — a rendered frame you can look at.
+png = "0.17"
