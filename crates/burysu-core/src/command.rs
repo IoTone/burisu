@@ -488,6 +488,7 @@ mod tests {
             material: String::new(),
             strata: None,
             erosion: None,
+            vegetation: None,
             thermal_passes: 0,
             hydraulic_passes: 0,
         }

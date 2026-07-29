@@ -148,6 +148,7 @@ fn lower(action: &Action, scene: &Scene, displayed: Option<&Heightmap>) -> Resul
                             altitude_bias: bias,
                             ..ErosionFilter::default()
                         }),
+                        vegetation: None,
                         thermal_passes: 0,
                         hydraulic_passes: 0,
                     },

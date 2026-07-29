@@ -19,6 +19,8 @@ import init, {
   burysu_project,
   burysu_set_transform,
   burysu_set_kind,
+  burysu_scene_presets,
+  burysu_apply_scene_preset,
   burysu_effective_sky,
   burysu_set_sky,
   burysu_muse,
@@ -213,6 +215,16 @@ export function captureCoalesce() {
   const coalescing = gesture && gestureEdited;
   if (gesture) gestureEdited = true;
   return coalescing;
+}
+
+/** The starter scenes the Create rail offers. */
+export function scenePresets() {
+  return JSON.parse(burysu_scene_presets());
+}
+
+/** Apply a starter scene — several commands, one undo step. */
+export function applyScenePreset(id) {
+  burysu_apply_scene_preset(id);
 }
 
 /** Rewrite the first terrain's kind through a mutator (procedural edits). */

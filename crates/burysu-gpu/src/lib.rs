@@ -6,6 +6,7 @@
 mod camera;
 mod mesh;
 mod noise;
+pub mod veg;
 
 pub use camera::OrbitCamera;
 pub use noise::NoiseGen;
@@ -138,6 +139,10 @@ pub struct Renderer {
     mesh_transparent: wgpu::RenderPipeline,
     water_bgl: wgpu::BindGroupLayout,
     water_pipeline: wgpu::RenderPipeline,
+    vegetation: veg::Vegetation,
+    /// Bumped whenever the heights change, so the scatter re-places without
+    /// having to compare a heightmap against itself.
+    terrain_generation: u64,
     meshes: HashMap<MeshKind, GpuMesh>,
     object_draws: Vec<ObjectDraw>,
     /// Everything that decides the heights, so an unrelated document change
@@ -875,6 +880,17 @@ impl Renderer {
 
         let depth_view = create_depth(&device, width, height);
 
+        let vegetation = veg::Vegetation::new(
+            &device,
+            &queue,
+            format,
+            &mvp_tex,
+            &env_tex,
+            &shadow_map,
+            &hm_texture,
+            &norm_buf,
+        );
+
         let mut renderer = Self {
             target,
             device,
@@ -902,6 +918,8 @@ impl Renderer {
             mesh_transparent,
             water_bgl,
             water_pipeline,
+            vegetation,
+            terrain_generation: 0,
             meshes,
             object_draws: Vec::new(),
             terrain_cache: None,
@@ -957,6 +975,7 @@ impl Renderer {
                 material,
                 strata,
                 erosion,
+                vegetation,
                 thermal_passes,
                 hydraulic_passes,
             } = &obj.kind
@@ -965,6 +984,11 @@ impl Renderer {
             };
             self.write_material(material);
             self.terrain_height_scale = *height_scale;
+            // norm.w = height scale. The vegetation vertex stage reads this
+            // uniform to put a plant on the ground, and a storage buffer is
+            // not reachable from a vertex stage in compatibility mode.
+            self.queue
+                .write_buffer(&self.norm_buf, 12, bytemuck::cast_slice(&[*height_scale]));
             let thermal = (*thermal_passes).min(MAX_SIM_PASSES);
             let hydraulic = (*hydraulic_passes).min(MAX_SIM_PASSES);
             let cache_key = (source.clone(), *size, *strata, *erosion, thermal, hydraulic);
@@ -1013,6 +1037,45 @@ impl Renderer {
                 self.terrain_cache = Some(cache_key);
             }
             self.sediment = erosion.map_or(0.0, |e| e.sanitized().sediment);
+
+            // The scatter. Placement runs on the GPU off the finished heights,
+            // so all the document carries is how much and how big; what grows
+            // and where comes from the material and the ground.
+            match vegetation {
+                Some(v) => {
+                    let v = v.sanitized();
+                    // Nothing grows below the waterline. The level is in the
+                    // same normalized units the placement kernel works in.
+                    let water = scene
+                        .objects
+                        .iter()
+                        .filter(|o| !o.hidden)
+                        .find_map(|o| match o.kind {
+                            ObjectKind::WaterPlane { level } => Some(level),
+                            _ => None,
+                        })
+                        .unwrap_or(-1.0);
+                    self.vegetation.place(
+                        &self.device,
+                        &self.queue,
+                        &self.norm_buf,
+                        veg::PlacementKey {
+                            terrain_generation: self.terrain_generation,
+                            density: v.density,
+                            scale: v.scale,
+                            water_level: water,
+                            mix: veg::mix_for(material),
+                        },
+                        *size,
+                        *height_scale,
+                        seed_of(source),
+                    );
+                }
+                None => self.vegetation.clear(),
+            }
+        }
+        if terrain.is_none() {
+            self.vegetation.clear();
         }
         // After the terrain, which is where the sediment opacity comes from.
         self.write_environment(&scene.sky);
@@ -1379,6 +1442,14 @@ impl Renderer {
                 &self.mvp_tex,
                 &self.hm_texture,
             );
+            self.vegetation.heightmap_changed(
+                &self.device,
+                &self.mvp_tex,
+                &self.env_tex,
+                &self.shadow_map,
+                &self.hm_texture,
+                &self.norm_buf,
+            );
             // The pooled water slots name the heightmap that just went away.
             for i in 0..self.object_draws.len() {
                 let bg = self.make_water_bind_group(
@@ -1389,19 +1460,17 @@ impl Renderer {
             }
         }
         // norm.z = heightmap texel size (min/max land via buffer copy below).
-        self.queue.write_buffer(
-            &self.norm_buf,
-            8,
-            bytemuck::cast_slice(&[size as f32, 0.0f32]),
-        );
+        self.queue
+            .write_buffer(&self.norm_buf, 8, bytemuck::cast_slice(&[size as f32]));
     }
 
     /// Copy the freshly generated heights + min/max into what the render
     /// pipeline reads. GPU-to-GPU only; no readback.
     fn sync_to_texture(&mut self) {
         // Every height mutation ends here, and every one of them moves what
-        // the sun map has to contain.
+        // the sun map has to contain — and what the scatter is standing on.
         self.shadow_dirty = true;
+        self.terrain_generation += 1;
         let size = self.noise.size();
         let mut encoder = self
             .device
@@ -1774,6 +1843,11 @@ impl Renderer {
                 pass.draw_indexed(0..self.tri_index_count, 0, 0..1);
             }
         }
+        // The scatter stands on the terrain, so it is drawn with it — after
+        // the opaque ground and before anything translucent.
+        if self.terrain_visible && !wireframe && self.vegetation.is_placed() {
+            self.vegetation.draw(&mut pass);
+        }
         // Scene objects: opaque first, then transparent (water) on top.
         for transparent in [false, true] {
             let pipeline = if transparent {
@@ -2053,6 +2127,17 @@ pub fn compat_limits() -> wgpu::Limits {
         max_compute_workgroup_size_x: 128,
         max_compute_workgroup_size_y: 128,
         ..wgpu::Limits::downlevel_defaults()
+    }
+}
+
+/// The seed a terrain source implies, for anything that needs to re-roll with
+/// it. An imported heightmap has none, and gets a constant — the point of a
+/// seed is that changing it changes the picture, and importing a PNG twice has
+/// to give the same scatter both times.
+fn seed_of(source: &TerrainSource) -> u32 {
+    match source {
+        TerrainSource::Procedural(p) => p.seed,
+        TerrainSource::ImportedPng { .. } => 0,
     }
 }
 

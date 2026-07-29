@@ -66,6 +66,12 @@ pub enum ObjectKind {
         /// documents written before the filter existed deserialize to.
         #[serde(default)]
         erosion: Option<ErosionFilter>,
+        /// Scattered plants (`Vegetation`). Placement happens on the GPU from
+        /// the finished heights, so this is two numbers rather than a list of
+        /// transforms — nothing about where each plant stands belongs in the
+        /// document, only how much and how big.
+        #[serde(default)]
+        vegetation: Option<Vegetation>,
         /// Simulated-erosion passes, likewise non-destructive: the renderer
         /// re-runs them over a freshly generated base whenever they change,
         /// so these are *amounts* you can dial down again, not a tally of how
@@ -157,6 +163,38 @@ impl Default for Sky {
             sun_azimuth: 60.0,
             sun_elevation: 40.0,
             params: None,
+        }
+    }
+}
+
+/// Plant scatter over the terrain. Which species grow, and where, comes from
+/// the material preset and the ground itself (`material_vegetation`, and the
+/// altitude/slope windows in the placement kernel) — so this is the two things
+/// the ground cannot decide.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Vegetation {
+    /// 0 = bare, 1 = as thick as the ground will carry.
+    pub density: f32,
+    /// Size multiplier over each species' own nominal size.
+    pub scale: f32,
+}
+
+impl Default for Vegetation {
+    fn default() -> Self {
+        Self {
+            density: 0.85,
+            scale: 1.0,
+        }
+    }
+}
+
+impl Vegetation {
+    pub fn sanitized(&self) -> Self {
+        let f = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { lo };
+        Self {
+            density: f(self.density, 0.0, 1.0),
+            scale: f(self.scale, 0.2, 3.0),
         }
     }
 }

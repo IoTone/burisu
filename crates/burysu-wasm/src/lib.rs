@@ -302,6 +302,7 @@ fn default_terrain() -> Command {
             material: String::new(),
             strata: None,
             erosion: None,
+            vegetation: None,
             thermal_passes: 0,
             hydraulic_passes: 0,
         },
@@ -530,6 +531,7 @@ pub fn burysu_import_heightmap(bytes: &[u8]) -> Result<(), JsValue> {
                 // erode the already-eroded heights a second time.
                 strata: None,
                 erosion: None,
+                vegetation: None,
                 thermal_passes: 0,
                 hydraulic_passes: 0,
             },
@@ -578,6 +580,7 @@ fn erode_by(a: &SharedApp, kind: ErosionKind, add: i64) {
         material,
         strata,
         erosion,
+        vegetation,
         thermal_passes,
         hydraulic_passes,
     } = terrain
@@ -596,6 +599,7 @@ fn erode_by(a: &SharedApp, kind: ErosionKind, add: i64) {
         material: material.clone(),
         strata: *strata,
         erosion: *erosion,
+        vegetation: *vegetation,
         thermal_passes: thermal,
         hydraulic_passes: hydraulic,
     };
@@ -640,6 +644,43 @@ pub fn burysu_erosion_defaults() -> String {
 #[wasm_bindgen]
 pub fn burysu_strata_defaults() -> String {
     serde_json::to_string(&burysu_core::Strata::default()).unwrap_or_default()
+}
+
+/// The starter scenes the Create rail offers: id, label and a one-line note.
+#[wasm_bindgen]
+pub fn burysu_scene_presets() -> String {
+    let list: Vec<_> = burysu_core::SCENE_PRESETS
+        .iter()
+        .map(|p| serde_json::json!({ "id": p.id, "label": p.label, "note": p.note }))
+        .collect();
+    serde_json::Value::Array(list).to_string()
+}
+
+/// Apply a starter scene. It is several commands — the terrain, sometimes the
+/// water, always the sky — and one undo step, because to the user it was one
+/// click.
+#[wasm_bindgen]
+pub fn burysu_apply_scene_preset(id: &str) {
+    with_app(|app| {
+        let commands = burysu_core::scene_preset(id, &app.doc.scene);
+        app.doc.begin_group();
+        let mut applied = 0usize;
+        for c in commands {
+            if app.commit(c).is_ok() {
+                applied += 1;
+            }
+        }
+        app.doc.end_group();
+        if applied > 0 {
+            app.after_change();
+        }
+    });
+}
+
+/// Defaults for the plant scatter, same contract as the other two.
+#[wasm_bindgen]
+pub fn burysu_vegetation_defaults() -> String {
+    serde_json::to_string(&burysu_core::Vegetation::default()).unwrap_or_default()
 }
 
 /// The ceiling on simulated-erosion passes, so the UI's slider range comes
@@ -1241,6 +1282,7 @@ fn attach_input(
                                     material,
                                     strata: None,
                                     erosion: None,
+                                    vegetation: None,
                                     thermal_passes: 0,
                                     hydraulic_passes: 0,
                                 },
@@ -1294,6 +1336,7 @@ fn attach_input(
                     material,
                     strata,
                     erosion,
+                    vegetation,
                     thermal_passes,
                     hydraulic_passes,
                 } = kind
@@ -1316,6 +1359,7 @@ fn attach_input(
                         material: new_material,
                         strata: *strata,
                         erosion: *erosion,
+                        vegetation: *vegetation,
                         thermal_passes: *thermal_passes,
                         hydraulic_passes: *hydraulic_passes,
                     },
