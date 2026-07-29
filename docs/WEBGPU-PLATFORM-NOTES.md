@@ -166,3 +166,71 @@ point; our diag page is most of the way there.
 2. Every claim of "it renders" is backed by pixels, not frame counters.
 3. `app/diag.html` rides along in the repo: before blaming our code on a
    new device, run the bisect and read the console.
+
+## WGSL house rules
+
+Distilled from the bug catalog above plus a spec audit. Every one of these has
+either already bitten us or is the same shape as something that has.
+
+4. **Never call `pow` with a base that can reach zero.** WGSL specifies `pow`
+   as computed via `exp2(y * log2(x))`, and `log2(0)` is −∞ — which the
+   Finite Math Assumption converts into an *indeterminate value*, permitted to
+   be anything and permitted to differ between two evaluations of the same
+   expression. Write `pow(max(x, 1e-8), y)`, or use algebra: `x * x` and
+   `x * sqrt(x)` are both cheaper than `pow` as well as safer. A negative base
+   is outside the domain entirely.
+5. **`smoothstep` edges always ascend**; write descending ramps as
+   `1.0 - smoothstep(lo, hi, x)`. Note the reason, because it generalises:
+   WGSL itself only makes `edge0 == edge1` indeterminate, but implementations
+   lower `smoothstep` onto the HLSL/GLSL intrinsic, and *those* languages
+   declare reversed edges undefined. **Any builtin whose backend counterpart
+   has a narrower domain can be UB in practice while looking defined in the
+   spec.**
+6. **Parenthesise every `&`, `^`, `|`, `<<`, `>>` operand that is not a bare
+   identifier, literal, index or unary expression** — and never chain `<<`,
+   `<` or `==` with itself. This is a grammar consequence, not a style
+   preference: bitwise expressions take *unary* operands, so `a * b ^ c` and
+   `a + b & c` cannot parse at all. naga accepts some of these; Dawn does not
+   (bug B5).
+7. **Compute workgroups are 8×8 (64 invocations).** Compatibility mode's
+   *default* limit is 128, not 256, and so is the per-dimension maximum. Every
+   kernel is 8×8 or smaller, and the reduction that genuinely wants a wide
+   workgroup uses 128. We used to ship 16×16 (256) and a 256-wide reduction,
+   which worked on the Pi only because its adapter reported above the floor —
+   an accident, not a guarantee. `burysu_gpu::compat_limits()` now *requests*
+   the compatibility floor, so a kernel that outgrows it fails to create its
+   pipeline on the desktop, where someone will see it.
+8. **No `var<storage>` reachable from a `@vertex` entry point.**
+   `maxStorageBuffersInVertexStage` is **0** in compatibility mode, and the
+   effective limit is the *minimum* of that and the per-stage limit — so
+   raising `max_storage_buffers_per_shader_stage` cannot buy vertex access.
+   wgpu 24's `Limits` has no field for it, so nothing catches this: it
+   validates natively, passes every test, and draws nothing on the Pi.
+9. **Derivatives go in uniform control flow.** naga compiles fragment
+   uniformity analysis out entirely (`DISABLE_UNIFORMITY_REQ_FOR_FRAGMENT_STAGE`);
+   Dawn makes a violation a shader-creation error. So `fwidth`, `dpdx`,
+   `dpdy` and `textureSample` under a varying-dependent branch pass every
+   native test and blank the browser. Hoist them above the branch, or use
+   `textureSampleLevel` / `textureSampleGrad` / `textureLoad`, which carry no
+   uniformity requirement. Compat additionally forbids the `*Fine` variants.
+10. **One stage owns gamma, and it is named.** The pipeline works in linear
+   light and the sRGB transfer function must be applied exactly once. An
+   `-srgb` target does it in hardware; a canvas cannot, because
+   `getPreferredCanvasFormat` is specified to return only `rgba8unorm` or
+   `bgra8unorm` and there is no sRGB canvas format in WebGPU at all. **The
+   obvious workaround — an sRGB *view* via `viewFormats` — is unavailable
+   here:** a view differing only in sRGB-ness requires the
+   `core-features-and-limits` feature, and compatibility mode is defined as
+   having no features. So the shader encodes when the target will not
+   (`shader_must_encode`, env texel 7). Every colour literal in a shader, and
+   every clear value, is therefore linear.
+11. **Bit-identical CPU/GPU hashing means integer operations only.** No
+   floats, no transcendentals, and scale by a power-of-two reciprocal rather
+   than dividing — WGSL guarantees division only to 2.5 ULP, `sqrt` is not
+   correctly rounded, and `sin`/`cos` carry an absolute error of 2⁻¹¹, about
+   half the mantissa.
+12. **Guard every division and every `normalize`.** `normalize` of a
+   zero-length vector is out of domain, hence indeterminate. `clamp` with
+   `low > high` is unspecified between two different formulations.
+13. **A shader defends its own invariants.** Relying on a clamp several crates
+   away means the guarantee is invisible at the point that needs it.

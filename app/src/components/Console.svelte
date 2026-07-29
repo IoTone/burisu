@@ -5,7 +5,7 @@
   // here routes through repl(), so it's undoable like any edit, and every
   // discrete edit (from here or the palettes) lands in the macro transcript,
   // which Save writes out as a replayable `.muse` script.
-  import { repl, transcript, clearTranscript } from '../engine.js';
+  import { repl, transcript, clearTranscript, saveTranscript } from '../engine.js';
 
   let { onclose } = $props();
 
@@ -38,7 +38,13 @@
   function submit() {
     const line = input.trim();
     if (!line) return;
-    if (line === 'clear' || line === 'cls') {
+    // Terminal words mean terminal things here. `reset` in particular used to
+    // fall through to the parser, which aliased it to a scene wipe — the
+    // safe-sounding word was the destructive one, and the button labelled
+    // reset did the harmless thing. All three clear the scrollback here;
+    // the scene-clearing verb reaches the engine from the Muse bar and the
+    // `?repl=` bridge, where nobody types it out of terminal reflex.
+    if (line === 'clear' || line === 'cls' || line === 'reset') {
       entries = [];
       input = '';
       return;
@@ -82,25 +88,24 @@
         return r.ok ? 'redone' : 'nothing to redo';
       case 'select':
         return r.selected == null ? 'selection cleared' : `selected #${r.selected}`;
-      case 'plan':
+      case 'plan': {
         if (!r.understood) return "didn't understand — try naming terrain, water, sky, a material, or a shape";
-        return (r.echo ?? []).join('; ') + (r.applied ? ` (${r.applied} applied)` : '');
+        // Two ways to say the same thing, and each surface gets the one the
+        // other cannot give it. A typed DSL line is already the language, so
+        // answering it in the language would just be a spellcheck — answer in
+        // prose, which confirms the *meaning*. A phrase was not the language,
+        // so answer with the line that was: it says exactly what was
+        // understood, it is shorter than the prose, and it is the only way
+        // anyone finds out this console has a syntax without reading help.
+        const body = r.source === 'dsl' ? (r.echo ?? []).join('; ') : (r.dsl ?? '');
+        return body + (r.applied ? ` (${r.applied} applied)` : '');
+      }
       default:
         return '';
     }
   }
 
-  function download() {
-    const body = transcript();
-    if (!body.trim()) return;
-    const blob = new Blob([body + '\n'], { type: 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'scene.muse';
-    a.click();
-    URL.revokeObjectURL(url);
-  }
+  const download = saveTranscript;
 
   async function loadFile(e) {
     const file = e.target.files?.[0];

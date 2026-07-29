@@ -18,12 +18,21 @@ import init, {
   burysu_new,
   burysu_project,
   burysu_set_transform,
+  burysu_set_kind,
+  burysu_scene_presets,
+  burysu_land_shapes,
+  burysu_apply_scene_preset,
+  burysu_flyby,
+  burysu_flyby_stop,
   burysu_effective_sky,
   burysu_set_sky,
   burysu_muse,
   burysu_repl,
   burysu_transcript,
   burysu_clear_transcript,
+  burysu_set_brush,
+  burysu_clear_paint,
+  burysu_brush_limits,
 } from '../pkg/burysu.js';
 
 /** Latest engine snapshot: { scene, selected, undo_depth, can_redo, status_line, error } */
@@ -184,14 +193,167 @@ export function firstTerrain(snap) {
   return snap?.scene?.objects?.find((o) => typeof o.kind === 'object' && 'Terrain' in o.kind) ?? null;
 }
 
+/** The structural shapes the generator offers. */
+export function landShapes() {
+  return JSON.parse(burysu_land_shapes());
+}
+
+/** First water plane in the snapshot scene, or null. */
+export function firstWater(snap) {
+  return (
+    snap?.scene?.objects?.find((o) => typeof o.kind === 'object' && 'WaterPlane' in o.kind) ?? null
+  );
+}
+
+/**
+ * Move the water. The level is in normalized terrain-height units, which is
+ * what makes it scene-relative: 0 is the lowest ground on the map and 1 the
+ * highest, so the same number means the same thing after the terrain is
+ * regenerated at a different scale.
+ */
+/**
+ * Edit the water plane. `patch` names only the fields that move; everything
+ * else is carried over from the object that is already there.
+ *
+ * `set_kind` replaces the whole kind, so spelling one field means the others
+ * take their serde defaults — moving the level would silently reset the shore
+ * back to 1.
+ */
+export function editWater(snap, patch, coalesce = false) {
+  const w = firstWater(snap);
+  if (!w) return;
+  const kind = { WaterPlane: { ...w.kind.WaterPlane, ...patch } };
+  burysu_set_kind(w.id, JSON.stringify(kind), coalesce);
+}
+
+export function setWaterLevel(snap, level, coalesce = false) {
+  editWater(snap, { level }, coalesce);
+}
+
+/** Flood or drain the scene. */
+export function toggleWater(snap) {
+  const w = firstWater(snap);
+  if (w) dispatch({ cmd: 'remove_object', id: w.id });
+  else addObject('water', { WaterPlane: { level: 0.35, shore: 1 } }, 0);
+}
+
+// A pointer held down inside a Lab is one gesture, and one gesture is one
+// undo step. The Labs debounce their sliders, so a slow drag is a stream of
+// kind edits; without this, undoing a drag meant pressing undo an unknowable
+// number of times. Arrow-key and typed edits never open a gesture, so they
+// stay discrete — which is what a user means by them.
+let gesture = false;
+let gestureEdited = false;
+
+export function beginGesture() {
+  gesture = true;
+  gestureEdited = false;
+}
+
+export function endGesture() {
+  gesture = false;
+}
+
+/**
+ * Whether an edit *scheduled now* continues the open undo step.
+ *
+ * Labs debounce, so this has to be asked when the slider moves, not when the
+ * dispatch fires: the last edit of a drag lands after the pointer is already
+ * up, and asking then would open a new step for it.
+ */
+export function captureCoalesce() {
+  const coalescing = gesture && gestureEdited;
+  if (gesture) gestureEdited = true;
+  return coalescing;
+}
+
+/**
+ * Fly the camera. `kind` is 'orbit', 'flyover' or 'through_valley'.
+ *
+ * Not an edit: it changes no document state, so there is nothing for undo to
+ * take back and nothing lands in the macro transcript. Grabbing the camera
+ * stops it.
+ */
+export function flyby(kind, seconds = 12) {
+  burysu_flyby(kind, seconds);
+}
+
+export function stopFlyby() {
+  burysu_flyby_stop();
+}
+
+// ---- the brush -----------------------------------------------------------
+//
+// The brush lives in the engine, not in the panel, because the strokes are
+// captured in the viewport by the Rust side: it is the thing holding the
+// pointer, so it has to be the thing that knows what the brush is loaded with.
+// The panel sends settings down and reads the brush back off the snapshot, the
+// same one-way flow as everything else here.
+
+/** Radius bounds and the closed list of paint targets, from the rasterizer. */
+export function brushLimits() {
+  return JSON.parse(burysu_brush_limits());
+}
+
+/**
+ * Set any part of the brush. Fields left out are left alone.
+ *
+ * The panel presents a strength and a ± toggle; the document holds one signed
+ * number, because a signed number is what the mask multiplies by. Splitting it
+ * for display and joining it here keeps the toggle from being a second piece of
+ * state that could disagree with the slider.
+ */
+export function setBrush(patch) {
+  const error = burysu_set_brush(JSON.stringify(patch));
+  if (error) toast(error, 'error');
+}
+
+/** Erase one channel's strokes, or the whole painting. One undo step. */
+export function clearPaint(target) {
+  burysu_clear_paint(target ?? undefined);
+}
+
+/** The starter scenes the Create rail offers. */
+export function scenePresets() {
+  return JSON.parse(burysu_scene_presets());
+}
+
+/** Apply a starter scene — several commands, one undo step. */
+export function applyScenePreset(id) {
+  burysu_apply_scene_preset(id);
+}
+
 /** Rewrite the first terrain's kind through a mutator (procedural edits). */
-export function editTerrain(snap, mutate) {
+export function editTerrain(snap, mutate, coalesce = false) {
   const t = firstTerrain(snap);
   if (!t) return;
   const k = structuredClone(t.kind.Terrain);
   mutate(k);
-  dispatch({ cmd: 'set_kind', id: t.id, kind: { Terrain: k } });
+  burysu_set_kind(t.id, JSON.stringify({ Terrain: k }), coalesce);
 }
+
+/**
+ * Adopt a sky preset — its parameters *and* its sun elevation.
+ *
+ * With a physical atmosphere the sun's angle is what a time of day *is*: the
+ * colours are not chosen, they fall out of how much air the light has come
+ * through. Setting only the name gave four identical skies.
+ */
+export function applySkyPreset(snap, name) {
+  setSky(snap, (s) => {
+    s.preset = name;
+    s.params = null;
+    s.sun_elevation = SKY_SUN_ELEVATION[name] ?? 52.0;
+  });
+}
+
+// Mirrors `Sky::preset_sun_elevation`.
+const SKY_SUN_ELEVATION = {
+  'clear-day': 52.0,
+  dusk: 2.5,
+  night: -7.0,
+  overcast: 34.0,
+};
 
 export function setSky(snap, mutate) {
   const sky = structuredClone(snap.scene.sky);
@@ -228,6 +390,20 @@ export function repl(line) {
 export const transcript = () => burysu_transcript();
 /** Start a fresh recording. */
 export const clearTranscript = () => burysu_clear_transcript();
+
+/** Download the transcript as `scene.muse`. Shared by the header and the
+ * console's `save .muse`, so the two cannot drift on the file name. */
+export function saveTranscript() {
+  const body = transcript();
+  if (!body.trim()) return;
+  const blob = new Blob([body + '\n'], { type: 'text/plain' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'scene.muse';
+  a.click();
+  URL.revokeObjectURL(url);
+}
 
 /** Live external-control connection status, for a UI indicator. */
 export const replBridge = writable({ url: null, state: 'closed' });

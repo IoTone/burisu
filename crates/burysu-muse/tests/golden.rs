@@ -9,9 +9,9 @@
 //! Every positive phrase is also run end-to-end through `plan()` against a
 //! scene to prove the interpreted actions actually compile.
 
-use burysu_core::{Command, Document, ObjectKind, Scene};
+use burysu_core::{Command, Document, LandShape, ObjectKind, Scene};
 use burysu_muse::dsl::{Amount, Erosion, Level, Material, Scale, Shape, SkyPreset, Style};
-use burysu_muse::{interpret, plan, Action};
+use burysu_muse::{interpret, parse_line, plan, Action};
 
 /// One expected fact about an interpretation. A case lists the facts that must
 /// hold; matching is "contains" unless the case is marked exact.
@@ -26,6 +26,15 @@ enum Want {
     Object(Shape, u32),
     Flyby(burysu_muse::dsl::FlybyKind),
     Clear,
+    /// A whole scene by name.
+    Preset(&'static str),
+    /// Large-scale structure of this shape.
+    Structure(LandShape),
+    /// Plants — `true` means "take them away".
+    Plants(bool),
+    /// Plants that keep off the flat ground.
+    PlantsOnSlopes,
+    Bedding,
 }
 
 struct Case {
@@ -55,13 +64,20 @@ fn satisfied_by(want: &Want, a: &Action) -> bool {
         (Want::Terrain(s, sc), Action::Terrain { style, scale, .. }) => {
             style == s && sc.map(|x| x == *scale).unwrap_or(true)
         }
-        (Want::Water(l), Action::Water { level }) => level == l,
+        (Want::Water(l), Action::Water { level, .. }) => level == l,
         (Want::Sky(p), Action::Sky { preset }) => preset == p,
         (Want::Material(m), Action::Material { material }) => material == m,
-        (Want::Erode(k, am), Action::Erode { kind, amount }) => kind == k && amount == am,
+        (Want::Erode(k, am), Action::Erode { kind, amount, .. }) => kind == k && amount == am,
         (Want::Object(sh, n), Action::Object { shape, count }) => shape == sh && count == n,
         (Want::Flyby(k), Action::Flyby { kind, .. }) => kind == k,
         (Want::Clear, Action::Clear) => true,
+        (Want::Preset(n), Action::Preset { name }) => name == n,
+        (Want::Structure(sh), Action::Structure { shape, .. }) => shape == sh,
+        (Want::Plants(off), Action::Plants { off: o, .. }) => o == off,
+        (Want::PlantsOnSlopes, Action::Plants { bare_flats, .. }) => {
+            bare_flats.is_some_and(|b| b > 0.3)
+        }
+        (Want::Bedding, Action::Bedding { .. }) => true,
         _ => false,
     }
 }
@@ -100,6 +116,12 @@ fn boot_scene() -> Scene {
             size: 256,
             height_scale: 0.55,
             material: "verdant".into(),
+            strata: None,
+            erosion: None,
+            vegetation: None,
+            thermal_passes: 0,
+            hydraulic_passes: 0,
+            paint: Vec::new(),
         },
         transform: Default::default(),
     })
@@ -120,7 +142,10 @@ fn corpus() -> Vec<Case> {
     use Style::*;
     // Everything but Want::Material, which would collide with the dsl Material
     // enum; those few cases spell it `Want::Material(..)`.
-    use Want::{Clear, Erode, Flyby, Object, Sky, Terrain, Water};
+    use Want::{
+        Bedding, Clear, Erode, Flyby, Object, Plants, PlantsOnSlopes, Preset, Sky, Structure,
+        Terrain, Water,
+    };
 
     vec![
         // ---- terrain styles (alias coverage) ----
@@ -132,7 +157,14 @@ fn corpus() -> Vec<Case> {
         only("green hills", &[Terrain(Hills, None)]),
         only("a prairie", &[Terrain(Plains, None)]),
         only("flat plains", &[Terrain(Plains, None)]),
-        only("a plateau", &[Terrain(Plains, None)]),
+        // A plateau is a tableland, which is the bedded-rock landform and
+        // not the flat one — the two differ by having cliffs.
+        only("a plateau", &[Terrain(Mesa, None)]),
+        only("mesas", &[Terrain(Mesa, None)]),
+        only("red buttes", &[Terrain(Mesa, None)]),
+        only("a canyon", &[Terrain(Canyon, None)]),
+        only("badlands", &[Terrain(Canyon, None)]),
+        only("a deep gorge", &[Terrain(Canyon, None)]),
         only("sand dunes", &[Terrain(Dunes, None)]),
         only("a desert", &[Terrain(Dunes, None)]),
         only("a moonscape", &[Terrain(Moonscape, None)]),
@@ -156,7 +188,34 @@ fn corpus() -> Vec<Case> {
             "gentle rolling hills",
             &[Terrain(Hills, Some(Scale::Small))],
         ),
-        only("a low plateau", &[Terrain(Plains, Some(Scale::Small))]),
+        only("a low plateau", &[Terrain(Mesa, Some(Scale::Small))]),
+        // ---- whole scenes by name ----
+        only("make it a fjord", &[Preset("fjord")]),
+        only("an island", &[Preset("island")]),
+        only("monument valley", &[Preset("monument")]),
+        only("the ashfields preset", &[Preset("ashfields")]),
+        only("foothills", &[Preset("foothills")]),
+        // …but the words that are also terrain styles keep their older
+        // meaning unless the phrase asks for a scene.
+        only("a canyon", &[Terrain(Canyon, None)]),
+        only("the canyon preset", &[Preset("canyon")]),
+        // ---- the tunable layers ----
+        c("a rift valley", &[Structure(LandShape::Rift)]),
+        c("a caldera", &[Structure(LandShape::Crater)]),
+        c("a coastline", &[Structure(LandShape::Coast)]),
+        c("forested hills", &[Terrain(Hills, None), Plants(false)]),
+        c("bare mountains", &[Terrain(Mountains, None), Plants(true)]),
+        c("dense forest", &[Plants(false)]),
+        // "on the slopes" is a request about *where*, and density cannot
+        // answer it — the whole reason `bare_flats` exists.
+        c("trees on the slopes", &[Plants(false), PlantsOnSlopes]),
+        c("layered rock", &[Bedding]),
+        // ---- flyby: navigational, never creative ----
+        only("fly through the valley", &[Flyby(FlybyKind::ThroughValley)]),
+        only("fly over the mountains", &[Flyby(FlybyKind::Flyover)]),
+        only("orbit the scene", &[Flyby(FlybyKind::Orbit)]),
+        only("circle around", &[Flyby(FlybyKind::Orbit)]),
+        only("make a flyby", &[Flyby(FlybyKind::Orbit)]),
         // ---- water ----
         only("a lake", &[Water(ValleyFloor)]),
         only("the sea", &[Water(ValleyFloor)]),
@@ -297,6 +356,38 @@ fn golden_utterances_all_compile() {
     }
 }
 
+/// Everything the *natural-language* side produces has to be writable in the
+/// typed language and readable back — the property `print`'s own corpus states
+/// over hand-written lines, widened to every phrase in this file.
+///
+/// It is the round trip that makes the two surfaces one language rather than
+/// two. It also means the console can answer "mountains and a lake" by showing
+/// what it understood as DSL, without that answer being a paraphrase: the line
+/// it prints is a line that would rebuild the same actions.
+#[test]
+fn every_golden_utterance_can_be_written_down_and_read_back() {
+    for case in corpus() {
+        for action in interpret(case.text).actions {
+            let line = burysu_muse::print_action(&action);
+            let back = parse_line(&line)
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "{:?} printed `{line}`, which does not parse: {e}",
+                        case.text
+                    )
+                })
+                .unwrap_or_else(|| {
+                    panic!("{:?} printed `{line}`, which parsed to nothing", case.text)
+                });
+            assert_eq!(
+                action, back,
+                "{:?} printed `{line}` and came back changed",
+                case.text
+            );
+        }
+    }
+}
+
 #[test]
 fn nonsense_is_not_understood() {
     for text in [
@@ -315,4 +406,112 @@ fn nonsense_is_not_understood() {
             "should not have understood: {text:?}"
         );
     }
+}
+
+/// A style owns the generator, the size and the palette. It does not own the
+/// erosion settings — reshaping a terrain that has been tuned in the Erosion
+/// panel must not throw that tuning away, the same rule `material` follows.
+#[test]
+fn reshaping_a_terrain_keeps_its_erosion() {
+    use burysu_core::{ErosionFilter, ErosionShape, TerrainSource};
+
+    let mut scene = boot_scene();
+    let id = scene.objects[0].id;
+    let tuned = ErosionFilter::uniform(ErosionShape {
+        strength: 1.2,
+        ..ErosionShape::default()
+    });
+    if let ObjectKind::Terrain {
+        erosion,
+        thermal_passes,
+        ..
+    } = &mut scene.objects[0].kind
+    {
+        *erosion = Some(tuned);
+        *thermal_passes = 60;
+    }
+
+    let plan = burysu_muse::plan("mountains", &scene);
+    let commands = &plan.compiled.commands;
+    assert!(!commands.is_empty(), "no commands for `mountains`");
+    let mut saw_terrain = false;
+    for c in commands {
+        let Command::SetKind {
+            id: cid,
+            kind:
+                ObjectKind::Terrain {
+                    source,
+                    erosion,
+                    thermal_passes,
+                    ..
+                },
+        } = c
+        else {
+            continue;
+        };
+        assert_eq!(*cid, id);
+        saw_terrain = true;
+        assert!(
+            matches!(source, TerrainSource::Procedural(_)),
+            "the style should still have reshaped the generator"
+        );
+        assert_eq!(*erosion, Some(tuned), "the erosion filter was discarded");
+        assert_eq!(*thermal_passes, 60, "the erosion passes were discarded");
+    }
+    assert!(saw_terrain, "`mountains` reshaped no terrain");
+}
+
+/// `reset` must not delete the scene. The console binds it — with `clear` and
+/// `cls` — to wiping the scrollback, and `docs/CONSOLE.md` promises that, so
+/// aliasing it to `Action::Clear` in the typed grammar made the safe-sounding
+/// word the destructive one for anyone reaching the engine another way.
+#[test]
+fn reset_is_not_a_scene_wipe() {
+    let scene = boot_scene();
+    let plan = burysu_muse::plan("reset", &scene);
+    assert!(
+        !plan
+            .compiled
+            .commands
+            .iter()
+            .any(|c| matches!(c, Command::RemoveObject { .. })),
+        "`reset` removed objects"
+    );
+    // `clear` still means what the vocabulary says it means.
+    let plan = burysu_muse::plan("clear", &scene);
+    assert!(
+        plan.understood,
+        "`clear` should still be the scene-clearing verb"
+    );
+}
+
+/// A style may suggest an atmosphere, but a *terrain* line must not detach a
+/// sky the user has customised — same rule as it not discarding their erosion.
+#[test]
+fn a_terrain_style_leaves_a_customised_sky_alone() {
+    let mut scene = boot_scene();
+    // Customise the sky: `params: Some(..)` is what "no longer following the
+    // preset" means (`Sky::is_linked`).
+    scene.sky.params = Some(burysu_core::Sky::preset_params("dusk"));
+    let plan = burysu_muse::plan("moonscape", &scene);
+    assert!(
+        !plan
+            .compiled
+            .commands
+            .iter()
+            .any(|c| matches!(c, Command::SetSky { .. })),
+        "a terrain style overwrote a customised sky"
+    );
+
+    // With a linked sky it still carries its atmosphere.
+    let mut linked = boot_scene();
+    linked.sky.params = None;
+    let plan = burysu_muse::plan("moonscape", &linked);
+    assert!(
+        plan.compiled
+            .commands
+            .iter()
+            .any(|c| matches!(c, Command::SetSky { .. })),
+        "moonscape lost its night sky"
+    );
 }

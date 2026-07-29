@@ -2,7 +2,9 @@
 //! (FSD §7). Needs any Vulkan/Metal/DX adapter — lavapipe (CPU) is enough,
 //! which is what CI installs. Skips with a note when no adapter exists.
 
-use burysu_core::{erode_reference, generate_raw, ErosionKind, NoiseKind, NoiseParams};
+use burysu_core::{
+    erode_reference, generate_raw, ErosionKind, LandShape, Landform, NoiseKind, NoiseParams,
+};
 use burysu_gpu::NoiseGen;
 
 const SIZE: u32 = 256;
@@ -10,7 +12,16 @@ const SIZE: u32 = 256;
 /// multiply-adds; allow a small absolute tolerance on [0, ~2] values.
 const TOLERANCE: f32 = 2e-4;
 
-fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+/// The lock comes back with the device: it has to outlive it, or two
+/// tests build devices concurrently and the driver falls over.
+type Gpu = (
+    std::sync::MutexGuard<'static, ()>,
+    wgpu::Device,
+    wgpu::Queue,
+);
+
+fn gpu_device() -> Option<Gpu> {
+    let gpu = burysu_gpu::gpu_test_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -22,42 +33,56 @@ fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         &wgpu::DeviceDescriptor {
             label: Some("gpu_noise test"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults(),
+            // The app's limits, so a kernel that would fail to create
+            // its pipeline on the Pi fails here too.
+            required_limits: burysu_gpu::compat_limits(),
             memory_hints: wgpu::MemoryHints::default(),
         },
         None,
     ))
     .ok()
+    .map(|(device, queue)| (gpu, device, queue))
 }
 
 #[test]
 fn gpu_matches_cpu_reference() {
-    let Some((device, queue)) = gpu_device() else {
-        eprintln!("gpu_noise: no GPU adapter available, skipping");
+    let Some((_gpu, device, queue)) = gpu_device() else {
+        burysu_gpu::no_adapter("gpu_noise");
         return;
     };
     let mut gen = NoiseGen::new(&device, SIZE);
 
     for kind in [NoiseKind::Fbm, NoiseKind::Ridged, NoiseKind::Billow] {
         for seed in [0u32, 7] {
-            let params = NoiseParams {
-                kind,
-                seed,
-                ..NoiseParams::default()
-            };
-            gen.generate(&device, &queue, &params);
-            let gpu = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
-            let cpu = generate_raw(SIZE, &params);
-            assert_eq!(gpu.len(), cpu.len());
+            // Every structural shape, and the domain warp, on both sides. The
+            // shape is a second non-fractal layer over the generator, so it is
+            // a second chance for the two implementations to disagree.
+            for shape in LandShape::ALL {
+                let params = NoiseParams {
+                    kind,
+                    seed,
+                    landform: Landform {
+                        shape,
+                        amount: 0.8,
+                        radius: 0.65,
+                        warp: 0.4,
+                    },
+                    ..NoiseParams::default()
+                };
+                gen.generate(&device, &queue, &params);
+                let gpu = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
+                let cpu = generate_raw(SIZE, &params);
+                assert_eq!(gpu.len(), cpu.len());
 
-            let mut max_err = 0.0f32;
-            for (g, c) in gpu.iter().zip(&cpu) {
-                max_err = max_err.max((g - c).abs());
+                let mut max_err = 0.0f32;
+                for (g, c) in gpu.iter().zip(&cpu) {
+                    max_err = max_err.max((g - c).abs());
+                }
+                assert!(
+                    max_err <= TOLERANCE,
+                    "{kind:?} seed {seed} {shape:?}: GPU/CPU max abs diff {max_err} > {TOLERANCE}"
+                );
             }
-            assert!(
-                max_err <= TOLERANCE,
-                "{kind:?} seed {seed}: GPU/CPU max abs diff {max_err} > {TOLERANCE}"
-            );
         }
     }
 
@@ -79,8 +104,8 @@ fn gpu_matches_cpu_reference() {
 
 #[test]
 fn gpu_erosion_matches_cpu_reference() {
-    let Some((device, queue)) = gpu_device() else {
-        eprintln!("gpu_noise: no GPU adapter available, skipping");
+    let Some((_gpu, device, queue)) = gpu_device() else {
+        burysu_gpu::no_adapter("gpu_noise");
         return;
     };
     let gen = NoiseGen::new(&device, 128);
@@ -107,38 +132,44 @@ fn gpu_erosion_matches_cpu_reference() {
 }
 
 #[test]
-fn gpu_brush_raises_center() {
-    let Some((device, queue)) = gpu_device() else {
-        eprintln!("gpu_noise: no GPU adapter available, skipping");
+fn gpu_ground_paint_raises_under_the_stroke() {
+    let Some((_gpu, device, queue)) = gpu_device() else {
+        burysu_gpu::no_adapter("gpu_noise");
         return;
     };
-    let gen = NoiseGen::new(&device, 128);
+    let mut gen = NoiseGen::new(&device, 128);
     gen.generate(&device, &queue, &NoiseParams::default());
     let before = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
-    gen.brush(&device, &queue, [0.5, 0.5], 0.1, 0.2);
+    let masks = burysu_core::paint::rasterize(&[burysu_core::Stroke {
+        target: burysu_core::PaintTarget::Ground,
+        brush: burysu_core::Brush {
+            radius: 0.1,
+            hardness: 0.4,
+            flow: 1.0,
+        },
+        points: vec![[0.5, 0.5]],
+    }]);
+    gen.upload_paint(&queue, &masks);
+    gen.paint_ground(&device, &queue);
     let after = pollster::block_on(gen.read_back(&device, &queue)).unwrap();
     let center = 64 * 128 + 64;
     let corner = 2 * 128 + 2;
-    // Pixel (64,64) sits at uv 64/127 ≈ 0.504, so the gaussian gives
-    // slightly under the full 0.2 amount.
-    let d = (64.0 / 127.0f32 - 0.5) / 0.1;
-    let expected = 0.2 * (-3.0 * 2.0 * d * d).exp();
     assert!(
-        (after[center] - before[center] - expected).abs() < 1e-3,
-        "center bump wrong: {} → {} (expected +{expected})",
+        after[center] > before[center],
+        "the ground under the stroke did not rise: {} → {}",
         before[center],
         after[center]
     );
     assert!(
         (after[corner] - before[corner]).abs() < 1e-6,
-        "corner should be untouched"
+        "a corner nobody painted moved"
     );
 }
 
 #[test]
 fn gpu_minmax_reduction_matches_cpu() {
-    let Some((device, queue)) = gpu_device() else {
-        eprintln!("gpu_noise: no GPU adapter available, skipping");
+    let Some((_gpu, device, queue)) = gpu_device() else {
+        burysu_gpu::no_adapter("gpu_noise");
         return;
     };
     let gen = NoiseGen::new(&device, SIZE);

@@ -12,8 +12,10 @@
       ['g', 'toggle 256² / 512²'],
       ['m', 'cycle material preset'],
       ['t / h', 'thermal / hydraulic erosion'],
-      ['shift+click', 'raise terrain'],
-      ['ctrl+click', 'carve terrain'],
+      ['b', 'arm / stow the brush'],
+      ['[ ]  (brush armed)', 'smaller / larger brush — otherwise they swing the sun'],
+      ['drag (brush armed)', 'paint height or relief'],
+      ['any other button', 'orbit, even while the brush is armed'],
     ]],
     ['Sky', [
       ['s', 'cycle sky preset'],

@@ -14,6 +14,16 @@ if ! node -e 'process.exit(+process.versions.node.split(".")[0] >= 18 ? 0 : 1)' 
     || { echo "ERROR: Node >=18 required (nvm install --lts)"; exit 1; }
 fi
 
+# diag.html bisects a suspect device by compiling "the app's verbatim
+# terrain.wgsl". That was only true while someone remembered to copy it: the
+# checked-in copy had drifted back to the M1 shader, so the diagnostic could
+# pass on a device the real shader fails on — the one thing it exists to catch.
+# Copy it every build instead, and keep the copy out of git.
+# The pipeline prepends the shared lattice hash, so the copy has to as well or
+# diag.html compiles a shader that references an undefined function.
+cat crates/burysu-gpu/src/lattice.wgsl crates/burysu-gpu/src/terrain.wgsl \
+  > app/public/terrain.wgsl
+
 wasm-pack build crates/burysu-wasm \
   --release --target web --no-typescript \
   --out-dir ../../app/pkg --out-name burysu

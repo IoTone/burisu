@@ -1,19 +1,24 @@
 <script>
-  import { snapshot, adapterInfo } from '../engine.js';
-  let { onshortcuts } = $props();
+  // Information only. Nothing in this bar is pressable — the verbs moved to
+  // the header and the settings column, and a status line you can click is a
+  // status line you have to read twice to know whether you can.
+  import { snapshot } from '../engine.js';
+
+  let scene = $derived($snapshot?.scene);
+  let objects = $derived(scene?.objects ?? []);
+  let selected = $derived(
+    $snapshot?.selected != null ? objects.find((o) => o.id === $snapshot.selected) : null
+  );
 </script>
 
 <footer>
-  <span class="cam muted">drag orbit · wheel zoom · click select · shift/ctrl-click brush</span>
-  <button class="keys" onclick={onshortcuts} title="Keyboard shortcuts (?)">? keys</button>
-  <span class="render muted" title="The progressive final renderer arrives at M5">
-    ▶ Render <span class="soon">M5</span>
-  </span>
-  <span class="status">
-    <span>{$snapshot?.status_line ?? ''}</span>
-    <span id="fps">— fps</span>
-    <span class="muted adapter" title={$adapterInfo}>{$adapterInfo}</span>
-  </span>
+  <!-- `status_line` is the engine's own summary — object count, generator,
+       seed, resolution, undo depth. Restating any of it here would be two
+       places to read the same fact and two places for it to go stale. -->
+  <span>{$snapshot?.status_line ?? ''}</span>
+  {#if scene?.sky?.preset}<span class="muted">{scene.sky.preset}</span>{/if}
+  {#if selected}<span class="sel">▸ {selected.name}</span>{/if}
+  <span class="status"><span id="fps">— fps</span></span>
 </footer>
 
 <style>
@@ -27,14 +32,6 @@
     font-size: 12px;
   }
   .muted { color: var(--muted); }
-  .render { flex: none; }
-  .soon {
-    border: 1px solid var(--line);
-    border-radius: 4px;
-    padding: 0 5px;
-    font-size: 10px;
-    letter-spacing: 0.06em;
-  }
   .status {
     margin-left: auto;
     display: flex;
@@ -43,12 +40,5 @@
     min-width: 0;
   }
   #fps { color: var(--accent); font-variant-numeric: tabular-nums; }
-  .adapter {
-    max-width: 26ch;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .cam { flex: none; }
-  @media (max-width: 1100px) { .cam { display: none; } }
+  .sel { color: var(--accent); }
 </style>

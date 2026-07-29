@@ -34,7 +34,11 @@ pub fn interpret(text: &str) -> Interpretation {
     // --- flyby is navigational, not creative: "fly through the mountain"
     // means move the camera, so it's exclusive — incidental style words
     // ("the mountain") describe the target, they don't build terrain.
-    if has("flyby") || phrase("fly through") || phrase("fly over") || phrase("fly around") {
+    if has_any(&["flyby", "orbit", "circle"])
+        || phrase("fly through")
+        || phrase("fly over")
+        || phrase("fly around")
+    {
         let kind = if phrase("through") {
             FlybyKind::ThroughValley
         } else if phrase("over") {
@@ -54,6 +58,25 @@ pub fn interpret(text: &str) -> Interpretation {
 
     let mut actions = Vec::new();
     let mut matched = Vec::new();
+
+    // --- a whole scene by name ---
+    //
+    // First, and exclusive. These are the eight best-tuned looks in the
+    // product, and until now the assistant could not reach a single one of
+    // them — which is backwards for a design whose whole premise is that the
+    // quality lives in the presets and the model only has to pick from a menu.
+    // "Make it a fjord" is the request; the answer is the fjord.
+    let named = words.iter().find_map(|w| preset_from(&parse::singular(w)));
+    let asked = has_any(&["preset", "scene", "look"]);
+    if let Some(name) = named {
+        if asked || !STYLE_WORDS.contains(&name) {
+            return Interpretation {
+                actions: vec![Action::Preset { name: name.into() }],
+                matched: vec![name.into()],
+                understood: true,
+            };
+        }
+    }
 
     // --- terrain style + scale ---
     let mut style: Option<Style> = None;
@@ -76,6 +99,7 @@ pub fn interpret(text: &str) -> Interpretation {
             style,
             scale,
             seed: None,
+            height: None,
         });
     }
 
@@ -90,7 +114,9 @@ pub fn interpret(text: &str) -> Interpretation {
         } else {
             Level::ValleyFloor
         };
-        actions.push(Action::Water { level });
+        // Natural language never mentions the beach; the shore stays where it
+        // is rather than being reset by a sentence about a lake.
+        actions.push(Action::Water { level, shore: None });
         matched.push("water".into());
     }
 
@@ -127,6 +153,104 @@ pub fn interpret(text: &str) -> Interpretation {
         }
     }
 
+    // --- structure: what shape the land is, as distinct from what it is made
+    // of. Only the words that are not already terrain styles, so "a canyon"
+    // still means the canyon *style* (which sets a rift plus bedding plus a
+    // palette) rather than a bare rift over whatever was there.
+    for w in &words {
+        let sw = parse::singular(w);
+        if let Some(shape) = structure_from(&sw) {
+            actions.push(Action::Structure {
+                shape,
+                amount: None,
+                radius: None,
+                warp: None,
+            });
+            matched.push(sw);
+            break;
+        }
+    }
+
+    // --- plants ---
+    if has_any(&["bare", "barren", "bald", "lifeless", "deforested"]) {
+        actions.push(Action::Plants {
+            off: true,
+            density: None,
+            size: None,
+            bare_flats: None,
+            steep_limit: None,
+        });
+        matched.push("bare".into());
+    } else if has_any(&[
+        // Not "lush" or "green": those already mean the verdant *palette*, and
+        // a word that fires two actions makes the plan card read as though the
+        // assistant guessed twice.
+        "trees",
+        "tree",
+        "forest",
+        "forested",
+        "wooded",
+        "woods",
+        "plants",
+        "vegetation",
+        "overgrown",
+        "vegetated",
+        "shrubs",
+        "scrub",
+    ]) {
+        // Density runs to 5, so "dense" can mean it. It used to say 1.0, which
+        // was the top of the old range and is now merely the ordinary amount —
+        // the same word has to keep meaning "more than usual".
+        let density = if has_any(&["dense", "thick", "lush", "overgrown", "deep"]) {
+            Some(2.5)
+        } else if has_any(&["sparse", "scattered", "thin", "few"]) {
+            Some(0.3)
+        } else {
+            None
+        };
+        // "on the slopes", "on the hillsides" — a request about *where*, which
+        // the density control cannot answer, and the one phrasing that means
+        // the flats specifically.
+        let bare_flats = if has_any(&["slopes", "hillsides", "hillside", "flanks", "valleysides"]) {
+            Some(0.6)
+        } else {
+            None
+        };
+        // "clinging", "on the cliffs" — plants that hold ground they should
+        // not. The steepness limit is the only control that can say it.
+        let steep_limit = if has_any(&["clinging", "cliffs", "crags", "windswept"]) {
+            Some(1.4)
+        } else {
+            None
+        };
+        actions.push(Action::Plants {
+            off: false,
+            density,
+            size: None,
+            bare_flats,
+            steep_limit,
+        });
+        matched.push("plants".into());
+    }
+
+    // --- bedded rock ---
+    if has_any(&[
+        "bedded",
+        "strata",
+        "stratified",
+        "layered",
+        "terraced",
+        "banded",
+    ]) {
+        actions.push(Action::Bedding {
+            off: false,
+            amount: None,
+            steps: None,
+            tilt: None,
+        });
+        matched.push("bedding".into());
+    }
+
     // --- erosion ---
     if has_any(&[
         "erode",
@@ -153,7 +277,11 @@ pub fn interpret(text: &str) -> Interpretation {
         } else {
             Amount::Medium
         };
-        actions.push(Action::Erode { kind, amount });
+        actions.push(Action::Erode {
+            kind,
+            amount,
+            passes: None,
+        });
         matched.push("erosion".into());
     }
 
@@ -203,11 +331,43 @@ fn word_count(w: &str) -> Option<u32> {
     }
 }
 
+/// Scene presets reachable by name. Two of them collide with terrain styles
+/// (`canyon`, `moonscape`, `alpine`), and for those the bare word keeps its
+/// older meaning unless the phrase says "preset" or "scene" — otherwise
+/// "a canyon at dusk" would stop honouring the sky.
+const STYLE_WORDS: [&str; 3] = ["canyon", "moonscape", "alpine"];
+
+fn preset_from(w: &str) -> Option<&'static str> {
+    Some(match w {
+        "alpine" => "alpine",
+        "foothill" | "foothills" => "foothills",
+        "canyon" => "canyon",
+        "monument" => "monument",
+        "island" | "isle" | "archipelago" => "island",
+        "fjord" | "fiord" => "fjord",
+        "ashfield" | "ashfields" => "ashfields",
+        "moonscape" => "moonscape",
+        _ => return None,
+    })
+}
+
+/// Structural shapes that are *not* already terrain-style words.
+fn structure_from(w: &str) -> Option<burysu_core::LandShape> {
+    use burysu_core::LandShape as L;
+    Some(match w {
+        "coast" | "coastline" | "shore" | "seaside" => L::Coast,
+        "rift" | "graben" | "trench" => L::Rift,
+        "dome" | "uplift" | "massif" | "shield" => L::Dome,
+        "crater" | "caldera" => L::Crater,
+        _ => return None,
+    })
+}
+
 /// The material a style implies, so we don't emit a redundant Material action.
 fn style_material(s: Style) -> Material {
     match s {
         Style::Mountains | Style::Hills | Style::Plains => Material::Verdant,
-        Style::Dunes => Material::Desert,
+        Style::Dunes | Style::Mesa | Style::Canyon => Material::Desert,
         Style::Moonscape | Style::Volcano => Material::Volcanic,
         Style::Snowy => Material::Arctic,
     }

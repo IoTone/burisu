@@ -44,60 +44,99 @@ Bryce was an accessibility nightmare; we keep the mood *and* pass WCAG AA.
 
 ## 4. Application Anatomy
 
-Single-window app, one main workspace, three full-screen labs.
+Single window, two columns: the landscape, and the settings that shape it. The
+prompt bar floats over the first rather than owning a third. Nothing takes the
+screen over.
 
 ```
-┌───────────────────────────────────────────────────────────────────────┐
-│ ◉ burysu   ( Create )( Edit )( Sky&Fog )              scene.burysu ⌄  │  A
-├─────────┬─────────────────────────────────────────────────────────────┤
-│ PRESETS │                                                             │
-│ ┌─────┐ │                                                             │
-│ │ ▒▒▒ │ │                                                             │
-│ ├─────┤ │                                                             │
-│ │ ▒▒▒ │ │                    3D VIEWPORT                              │  B
-│ ├─────┤ │              (canvas, engine-owned)                         │
-│ │ ▒▒▒ │ │                                                             │
-│ └─────┘ │                                        ┌────────┐           │
-│  NANO   │                                        │ gizmo/ │           │
-│ ┌─────┐ │                                        │ sel HUD│           │
-│ │ ◪   │ │                                        └────────┘           │
-│ └─────┘ │                                                             │
-├─────────┴──────┬───────────────────────────────┬──────────────────────┤
-│  ⊕ trackball   │  ▶ Render  ⏸ ⏹   □ 1080p ⌄   │ 512² · 34fps · 210MB │  C
-│  ✛ pan  ⤢ zoom │  progress ▓▓▓░░░░ 23% 12spp   │                      │
-└────────────────┴───────────────────────────────┴──────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────┐
+│ ◉ burysu  ↶ ↷ │ new save open script │ hm↓ hm↑    adapter · ?keys · ▶Render │  A
+├────────────────────────────────────────────────┬─────────────────────────┤
+│                                                │ ▾ SCENE                 │
+│                                                │  [presets] [+ objects]  │
+│                 3D VIEWPORT                    │ ▾ LAND                  │
+│            (canvas, engine-owned)              │  generator · structure  │
+│                                                │ ▾ PAINT                 │  B
+│                       ┌────────┐               │  height · relief        │
+│                       │ gizmo/ │               │ ▾ MATERIAL              │
+│                       │ sel HUD│               │ ▸ SKY & LIGHT           │
+│                       └────────┘               │ ▸ CAMERA                │
+│        ╭─── ✦ describe… ────────────╮          │                         │
+│        ╰────────────────────────────╯          │                         │
+├────────────────────────────────────────────────┴─────────────────────────┤
+│ 1 object · Ridged · seed 0 · 256² · undo 3   clear-day   ▸ terrain   60fps │  C
+└──────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **A — Top bar.** The three Bryce-style mode palettes. *Create* shows a row of
-  object pebbles (terrain, water, ground, sphere, cube, cylinder, cone, torus,
-  light). *Edit* shows transform tools + lab entry points for the selection.
-  *Sky & Fog* shows sun, haze, fog, cloud controls inline and the Sky Lab button.
-  Right side: document menu (new/open/save/export), settings, help.
-- **B — Workspace.** Left rail: context-sensitive preset column (materials for a
-  selected object, terrains in Create mode, skies in Sky mode) and the **nano
-  preview** — a small progressively-traced thumbnail of the *final* look, the
-  Bryce signature. Viewport fills the rest.
-- **C — Bottom bar.** Camera controls (trackball ball, pan, zoom, view presets),
-  render transport (start/pause/stop, resolution, progress with samples-per-pixel),
-  and a status readout (terrain res, fps, memory) that doubles as our perf
-  conscience on the Pi.
+- **A — Header.** Document state and document verbs: undo/redo, new/save/open,
+  the `.muse` script recorder, heightmap import/export, the adapter in use, the
+  shortcut sheet, and Render. Nothing here shapes the landscape — that is the
+  settings column's job, and a control in two places is a control you look for
+  twice.
+- **B — Workspace.** The **viewport** takes the width; the **settings column**
+  is every control that shapes the scene, in the order the engine applies
+  them — scene, land, paint, material, sky, camera.
 
-Panels collapse: below 900px width the preset rail becomes an overlay drawer.
+  The **assistant** floats over the viewport, centred, near the bottom, and the
+  console takes the same space so only one of the two is ever up. It had a
+  docked column of its own for a while and that was wrong twice over: a prompt
+  belongs over the thing it is about, and a control used in bursts should not
+  hold a fifth of the width permanently.
 
-## 5. The Labs
+  Collapsible sections, not tabs. These are consecutive stages of one filter
+  chain: bedding runs before the erosion filter, plants read the material, the
+  water level is a percentile of the terrain's own heights. Tabs would sever
+  those adjacencies or force the same control into two places. Several sections
+  open at once, because tuning one stage almost always means watching another.
+  Three are open at boot — a starting point, the ground, and what it is made
+  of.
+- **C — Bottom bar.** Information, and nothing you can press. The engine's own
+  `status_line` (objects, generator, seed, resolution, undo depth), the sky, the
+  selection, and the frame rate. A status line you can click is one you have to
+  read twice to know whether you can.
 
-Full-screen takeovers that slide up over the workspace (Bryce's deep-dive pattern),
-each with **live preview left, controls right**, and Apply / Cancel — plus
-non-modal escape: Esc always cancels, changes preview live before Apply.
+Below 900px the settings column narrows but stays, because it is what you came
+for; the prompt bar floats over the viewport at any width.
+
+**What this replaced.** Three full-screen Labs that slid over the workspace with
+Apply/Cancel, and a mode bar (*Create* / *Edit* / *Sky & Fog*) that swapped the
+header palette and the preset rail together. Both were takeovers: you could not
+see the erosion sliders and the material at the same time, and the mode you were
+in decided what the left rail was for. The Apply/Cancel pair is a real loss and
+a deliberate one — a panel that is always open cannot have it. Undo is what it
+was, and every control here dispatches one ordinary undoable command.
+
+## 5. The settings sections
+
+Formerly the Labs. Same controls, no takeover: they are sections of the right
+column, and the preview is the viewport that was always there.
 
 ### 5.1 Terrain Lab
-- Large 2D heightmap canvas (paint view) + 3D preview toggle.
-- Left: generator stack — algorithm picker (fBm / ridged / billow / diamond-square),
+- Generator stack — algorithm picker (fBm / ridged / billow / diamond-square),
   seed dice button, octaves/gain/lacunarity sliders; "New random" is one click.
-- Brushes: raise / lower / smooth / flatten / noise; size & strength; applied on
-  the 2D canvas with instant 3D update.
-- Filters row: thermal erosion, hydraulic erosion, posterize/terrace, invert —
-  each opens a small parameter popover with live preview and Apply.
+- **No 2D heightmap paint view.** The original sketch had one, with a separate
+  canvas showing the mask as flat colour. It went, for the same reason the Labs
+  went: it is a second place to look at the thing you are already looking at.
+  You paint on the landscape and you watch the landscape change — a mask
+  rendered as a grey blob tells you where the brush went, which is what the
+  brush ring already tells you, and it does not tell you the one thing you
+  actually want to know, which is whether the result looks right. Sculpting and
+  masks live in **§5.5 Paint**.
+- Erosion filter block: on/off, then seven sliders — strength, gully size,
+  coverage, detail spread, gully weight, rounding, sediment. No collapsed
+  "advanced" drawer: a control worth shipping is worth showing, and one that
+  has to be hidden is usually one that should have been a constant. The set
+  was chosen by measurement, not taste — see the `ErosionFilter` doc comment
+  for what was cut and why. Non-destructive, so every control is an ordinary
+  undoable edit. Credits the technique inline —
+  [Fast and Gorgeous Erosion Filter](https://blog.runevision.com/2026/03/fast-and-gorgeous-erosion-filter.html).
+- Simulated erosion block: thermal and hydraulic **amounts**, one slider each.
+  Deliberately not a "run it again" button: an amount can be taken back down,
+  a button press can only ever add. The renderer re-derives the terrain from
+  the generator each time, so the slider is reversible and undo is a
+  two-integer patch rather than an embedded heightmap.
+- Filters row: posterize/terrace, invert — each opens a small parameter
+  popover with live preview and Apply.
 - Import/export heightmap PNG buttons.
 
 ### 5.2 Sky Lab
@@ -161,6 +200,69 @@ Flyby requests produce a plan card with a path overlay drawn in the viewport
 (waypoints are draggable pebbles), a ▶ preview-playback button, and an
 "Export video…" action wired to the render transport.
 
+### 5.5 Paint
+
+The one part of the document that is a decision rather than a rule. Everything
+else here is a generator, an operator or a threshold; this is where you point.
+
+- **Two brushes, four verbs.** *Height* raises and carves; *relief* softens and
+  sharpens. Both are signed, so two chips carry four verbs and there is no
+  eraser that behaves differently from the thing it erases. Relief is one
+  kernel with a sign — positive walks each texel toward its local mean,
+  negative walks it away — so sharpening is softening's exact inverse rather
+  than a second filter chosen to look opposite.
+- **Nothing else is a brush.** A brush is a direct instrument: you push the
+  ground and the ground moves, under the cursor, while you draw. A target that
+  changed which *rule* governs a region would be an indirect one — the result
+  would depend on parameters in another panel — so it belongs to that operator,
+  as a mask edited where the operator is edited. The tell is the panel: a
+  direct target needs one word, an indirect one needs a sentence. See
+  [ADR 0003](adr/0003-the-brush-moves-the-ground-and-nothing-else.md).
+- **Three numbers and a polarity.** Strength, size, edge, and a ± toggle. There
+  is no fourth number: size, edge and amount are the whole of a radial brush,
+  and everything a paint program adds beyond them — texture, scatter, angle,
+  jitter — exists to imitate a physical tip, which a mask saying *where a rule
+  applies* has none of. The toggle is separate from the strength because a
+  slider running −1 → 1 would put the useless value in the middle, give every
+  magnitude two positions, and make "a bit stronger" mean two different drag
+  directions depending on which half you were in.
+- **The painted mask and the band's altitude window are one number.** A user has
+  no reason to think of "where the altitude puts this band" and "where I painted
+  it" as separate things, so they are resolved into the single weight the band
+  reads. Positive paint is an *override* — interpolated toward a normalized
+  target, so the three weights still sum to exactly one and no terrace appears
+  along the edge of a stroke. Negative paint is a *removal*: it takes weight
+  away without giving it to anyone, which the filter already reads as "less
+  erosion here". Painting all three away is an off switch you can draw.
+- **A tool, not a mode.** One toggle arms the brush; while armed the first mouse
+  button paints and every other button still orbits, so the camera never becomes
+  unreachable and there is nothing to escape from. A ring on the ground shows
+  the reach, computed from the ray and the terrain it hits rather than guessed
+  from the slider — a size indicator that is wrong at every angle but straight
+  down is worse than none. It turns red when the polarity is negative.
+  `[` and `]` resize it without leaving the viewport, because size is the one
+  brush setting you change *between* strokes rather than before a run of them.
+  They step geometrically: the radius spans fifty to one, so a fixed step is
+  either useless at the small end or glacial at the large, and "a bit bigger"
+  means a proportion when the thing is a circle. Stowed, the same two keys
+  still swing the sun as they always did — which is what arming a tool means,
+  the panel says which state you are in, and the sun now has two sliders of its
+  own in the Sky Lab.
+- **Strokes, not pixels.** The document stores the path and the brush, never the
+  mask. Same choice the rest of the document makes, and the same four things
+  bought: a scene file stays kilobytes, a whole drag is one undo step, the
+  `.muse` transcript can print a stroke and read it back, and the mask is
+  resolution-independent — the 256² you tune at and the 2048² you render at get
+  the same painting rather than the same number of texels. A stroke is evaluated
+  as the brush falloff over the path's own distance field, so how fast the
+  pointer was sampled cannot change the result, and drawing slowly cannot dig
+  deeper than drawing quickly.
+- **Nothing is baked.** The generator, the beds, the gullies, the passes and the
+  plants all stay live underneath; reseeding keeps the painting, and the painting
+  survives a preset. This replaced a shift-click brush that wrote the heights and
+  then snapshotted the whole terrain into an embedded PNG — one click destroyed
+  every one of those.
+
 ## 6. Core Flows
 
 ### 6.1 First launch (the 30-second promise)
@@ -198,6 +300,10 @@ user steps up tiers in Settings.
 | MMB / Space+drag | Pan |
 | Wheel / pinch | Dolly |
 | LMB click | Select; drag gizmo handles to transform |
+| B | Arm / stow the brush |
+| LMB drag (brush armed) | Paint the armed channel; a whole drag is one undo step |
+| Any other button (brush armed) | Still orbits — the brush takes one button, not the viewport |
+| [ / ] | Swing the sun — or, while the brush is armed, resize it by a quarter |
 | G / R / S | Grab (move) / rotate / scale selected, axis keys X/Y/Z |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
 | Ctrl+D, Del | Duplicate, delete |

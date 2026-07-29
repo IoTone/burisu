@@ -92,6 +92,16 @@ pub fn pick_scene(scene: &Scene, ray: &Ray, terrain: Option<&TerrainPick>) -> Op
     let mut best: Option<PickHit> = None;
     let mut terrain_used = false;
     for obj in scene.objects.iter().filter(|o| !o.hidden) {
+        // Water is scenery, not an object you handle. It is a sheet carried
+        // out past the horizon with exactly one control — its level, which
+        // lives in the Land section next to the ground it floods. Selecting it
+        // offers a gizmo that would drag a horizon-wide plane sideways, and a
+        // highlight over the whole lower half of the picture; neither is a
+        // thing anyone wants, and both fire on a click aimed at the terrain
+        // beneath, which is the object that *was* wanted.
+        if matches!(obj.kind, ObjectKind::WaterPlane { .. }) {
+            continue;
+        }
         let t = match &obj.kind {
             ObjectKind::Terrain { height_scale, .. } => {
                 if terrain_used {
@@ -444,15 +454,29 @@ mod tests {
         assert!(pick_scene(&doc.scene, &ray([0.7, 0.0, -2.0], [0.0, 0.0, 1.0]), None).is_none());
     }
 
+    /// Water is scenery, not an object you handle. A click aimed at the sea
+    /// is a click aimed at whatever is under it — or at nothing.
+    ///
+    /// It has one control, its level, and that control lives in the Land
+    /// section beside the ground it floods. Selecting the sheet would offer a
+    /// gizmo that drags a horizon-wide plane sideways and a highlight across
+    /// the lower half of the picture, and it would do both on a click meant
+    /// for the terrain beneath.
     #[test]
-    fn water_plane_picks_at_its_level() {
+    fn water_is_never_selectable() {
         let mut doc = Document::default();
-        let id = add_obj(&mut doc, ObjectKind::WaterPlane { level: 0.5 }, [0.0; 3]);
-        // Water sits at level · DEFAULT_TERRAIN_HEIGHT_SCALE.
-        let expect_y = 0.5 * crate::scene::DEFAULT_TERRAIN_HEIGHT_SCALE;
-        let hit = pick_scene(&doc.scene, &ray([0.0, 2.0, 0.0], [0.0, -1.0, 0.0]), None).unwrap();
-        assert_eq!(hit.id, id);
-        assert!((hit.point[1] - expect_y).abs() < 1e-4, "{:?}", hit.point);
+        add_obj(&mut doc, ObjectKind::water(0.5), [0.0; 3]);
+        assert!(
+            pick_scene(&doc.scene, &ray([0.0, 2.0, 0.0], [0.0, -1.0, 0.0]), None).is_none(),
+            "a ray straight down onto the sea selected it"
+        );
+
+        // …and it does not shadow what is under it: a cube at the same spot is
+        // still the thing the click finds.
+        let cube = add_obj(&mut doc, ObjectKind::Cube, [0.0, 0.0, 0.0]);
+        let hit = pick_scene(&doc.scene, &ray([0.0, 2.0, 0.0], [0.0, -1.0, 0.0]), None)
+            .expect("the cube under the water should still pick");
+        assert_eq!(hit.id, cube);
     }
 
     #[test]
@@ -476,6 +500,12 @@ mod tests {
                 size: 64,
                 height_scale: 0.6,
                 material: String::new(),
+                strata: None,
+                erosion: None,
+                vegetation: None,
+                thermal_passes: 0,
+                hydraulic_passes: 0,
+                paint: Vec::new(),
             },
             [0.0; 3],
         );
