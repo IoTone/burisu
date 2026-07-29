@@ -75,6 +75,32 @@ pub fn material_beach(name: &str) -> [f32; 3] {
     }
 }
 
+/// The two altitude lines this palette actually paints at: where the ground
+/// cover gives way, and where the cap layer takes over.
+///
+/// The erosion filter carves in three altitude regions, and the whole reason
+/// they are worth having is that they are the regions you can *see*. Reading
+/// the lines off the palette rather than fixing them makes that true for every
+/// palette instead of only for the one they were tuned against: a desert's
+/// sand ends at 0.52 and its caprock starts at 0.45, an arctic palette's ice
+/// ends at 0.45 and its deep snow starts at 0.60. Fixed at verdant's 0.55 and
+/// 0.74, the middle region of a desert straddled two colours and its top
+/// region began a third of the way above where the rock actually changed.
+///
+/// Derived, not restated: layer 0's altitude ceiling and layer 3's altitude
+/// floor, in that order, sorted so the pair is always ascending. A palette
+/// whose two lines cross — legal, and the arctic one nearly does — yields a
+/// thin middle rather than an inverted one.
+pub fn material_bands(name: &str) -> [f32; 2] {
+    let l = material_layers(name);
+    let (a, b) = (l[GROUND_COVER].alt[1], l[3].alt[0]);
+    if a <= b {
+        [a, b]
+    } else {
+        [b, a]
+    }
+}
+
 /// The tone of the debris the erosion filter deposits in gully floors — a
 /// fifth, *placed* layer rather than a windowed one: the ridge map says where
 /// water has run, so the material paints those lines with the preset's own
@@ -87,7 +113,7 @@ pub fn material_beach(name: &str) -> [f32; 3] {
 /// drainage lines are where the ash has been scoured back to wet basalt.
 ///
 /// **Three tones, not one**, indexed by the erosion filter's own altitude
-/// bands (`erosion::LOWLAND`, `MONTANE`, `ALPINE`). A deposit is sorted by
+/// bands (`erosion::VALLEY`, `HILLSIDE`, `SUMMIT`). A deposit is sorted by
 /// how far it has travelled: what lies in a summit couloir is angular frost
 /// debris off the face above it, what lies on a mid-slope is coarse washed
 /// grit, and what reaches a valley floor has been ground fine and mixed with
@@ -139,6 +165,46 @@ pub fn material_rock_detail(name: &str) -> f32 {
         "volcanic" => 0.55,
         "arctic" => 0.0,
         _ => 0.22,
+    }
+}
+
+#[cfg(test)]
+mod band_tests {
+    use super::*;
+
+    /// The lines have to land on the palette's own colour changes, or the
+    /// promise the regions rest on — that the band you are tuning is the band
+    /// you can see — is only true for the palette they were tuned against.
+    #[test]
+    fn every_palette_lines_up_with_its_own_colours() {
+        for name in MATERIAL_PRESETS {
+            let [lo, hi] = material_bands(name);
+            let l = material_layers(name);
+            assert!(lo <= hi, "{name}: lines cross ({lo}, {hi})");
+            assert!(
+                (0.0..=1.0).contains(&lo) && (0.0..=1.0).contains(&hi),
+                "{name}: lines outside the height range"
+            );
+            // Both are a boundary the palette actually draws.
+            let drawn: Vec<f32> = l.iter().flat_map(|m| [m.alt[0], m.alt[1]]).collect();
+            for line in [lo, hi] {
+                assert!(
+                    drawn.iter().any(|d| (d - line).abs() < 1e-6),
+                    "{name}: {line} is not a boundary this palette paints at"
+                );
+            }
+        }
+    }
+
+    /// And they are not all the same, which is the point — a fixed pair would
+    /// have been right for one palette and wrong for three.
+    #[test]
+    fn the_palettes_disagree_about_where_their_lines_are() {
+        let all: Vec<[f32; 2]> = MATERIAL_PRESETS.iter().map(|n| material_bands(n)).collect();
+        assert!(
+            all.iter().any(|b| b != &all[0]),
+            "every palette wants the same two lines: {all:?}"
+        );
     }
 }
 

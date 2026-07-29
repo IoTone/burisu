@@ -158,15 +158,23 @@
      that appears over the picture. Column-reverse so the newest card sits
      against the input and the history grows upward, which is what every
      conversation surface does and what makes the scrollback readable. */
+  /* Floating over the viewport, centred, near the bottom — where it was
+     before it spent a while as a left-hand column. A prompt bar belongs over
+     the thing it is about: you type at the landscape, watch the landscape
+     change, and the bar goes away. Given a column of its own it became a
+     panel, which is a place you go rather than a thing you summon, and it took
+     a fifth of the width from the viewport permanently to hold a control used
+     in bursts. */
   .muse {
+    position: absolute;
+    left: 50%;
+    bottom: 14px;
+    transform: translateX(-50%);
+    width: min(560px, 90%);
     display: flex;
     flex-direction: column;
-    justify-content: flex-end;
     gap: 8px;
-    height: 100%;
-    min-height: 0;
-    padding: 12px;
-    overflow-y: auto;
+    z-index: 13;
   }
   .bar {
     display: flex;

@@ -227,7 +227,7 @@ fn lift_kind(kind: &ObjectKind, adding: bool) -> Vec<Say> {
                     // agree: a transcript that only printed the bands that
                     // differ would replay differently depending on what the
                     // defaults happened to be when it was read back.
-                    for (z, band) in [Zone::Lowland, Zone::Montane, Zone::Alpine]
+                    for (z, band) in [Zone::Valley, Zone::Hillside, Zone::Summit]
                         .into_iter()
                         .zip(e.zones)
                     {

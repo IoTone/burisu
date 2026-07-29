@@ -44,24 +44,26 @@ Bryce was an accessibility nightmare; we keep the mood *and* pass WCAG AA.
 
 ## 4. Application Anatomy
 
-Single window, three columns. Left is where you *say* what you want, centre is
-what you get, right is where you tune it. Nothing takes the screen over.
+Single window, two columns: the landscape, and the settings that shape it. The
+prompt bar floats over the first rather than owning a third. Nothing takes the
+screen over.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
 │ ◉ burysu  ↶ ↷ │ new save open script │ hm↓ hm↑    adapter · ?keys · ▶Render │  A
-├──────────────┬─────────────────────────────────┬─────────────────────────┤
-│              │                                 │ ▾ SCENE                 │
-│              │                                 │  [presets] [+ objects]  │
-│              │                                 │ ▾ LAND                  │
-│  ASSISTANT   │        3D VIEWPORT              │  generator · structure  │
-│              │   (canvas, engine-owned)        │  bedding · erosion      │  B
-│  ┌────────┐  │                                 │  plants · water         │
-│  │ plan   │  │              ┌────────┐         │ ▾ MATERIAL              │
-│  │ card   │  │              │ gizmo/ │         │ ▸ SKY & LIGHT           │
-│  └────────┘  │              │ sel HUD│         │ ▸ OBJECTS               │
-│  ✦ describe… │              └────────┘         │ ▸ CAMERA                │
-├──────────────┴─────────────────────────────────┴─────────────────────────┤
+├────────────────────────────────────────────────┬─────────────────────────┤
+│                                                │ ▾ SCENE                 │
+│                                                │  [presets] [+ objects]  │
+│                 3D VIEWPORT                    │ ▾ LAND                  │
+│            (canvas, engine-owned)              │  generator · structure  │
+│                                                │ ▾ PAINT                 │  B
+│                       ┌────────┐               │  height · relief        │
+│                       │ gizmo/ │               │ ▾ MATERIAL              │
+│                       │ sel HUD│               │ ▸ SKY & LIGHT           │
+│                       └────────┘               │ ▸ CAMERA                │
+│        ╭─── ✦ describe… ────────────╮          │                         │
+│        ╰────────────────────────────╯          │                         │
+├────────────────────────────────────────────────┴─────────────────────────┤
 │ 1 object · Ridged · seed 0 · 256² · undo 3   clear-day   ▸ terrain   60fps │  C
 └──────────────────────────────────────────────────────────────────────────┘
 ```
@@ -71,11 +73,15 @@ what you get, right is where you tune it. Nothing takes the screen over.
   shortcut sheet, and Render. Nothing here shapes the landscape — that is the
   settings column's job, and a control in two places is a control you look for
   twice.
-- **B — Workspace.** Three columns. The **assistant** is a docked panel rather
-  than a bar floating over the picture: it is a place you work, with the
-  conversation growing upward from the input. The **viewport** takes the rest.
-  The **settings column** is every control that shapes the scene, in the order
-  the engine applies them — scene, land, material, sky, objects, camera.
+- **B — Workspace.** The **viewport** takes the width; the **settings column**
+  is every control that shapes the scene, in the order the engine applies
+  them — scene, land, paint, material, sky, camera.
+
+  The **assistant** floats over the viewport, centred, near the bottom, and the
+  console takes the same space so only one of the two is ever up. It had a
+  docked column of its own for a while and that was wrong twice over: a prompt
+  belongs over the thing it is about, and a control used in bursts should not
+  hold a fifth of the width permanently.
 
   Collapsible sections, not tabs. These are consecutive stages of one filter
   chain: bedding runs before the erosion filter, plants read the material, the
@@ -89,8 +95,8 @@ what you get, right is where you tune it. Nothing takes the screen over.
   selection, and the frame rate. A status line you can click is one you have to
   read twice to know whether you can.
 
-Below 900px the assistant folds away and the console (`` ` ``) reaches
-everything it does; the settings column stays, because it is what you came for.
+Below 900px the settings column narrows but stays, because it is what you came
+for; the prompt bar floats over the viewport at any width.
 
 **What this replaced.** Three full-screen Labs that slid over the workspace with
 Apply/Cancel, and a mode bar (*Create* / *Edit* / *Sky & Fog*) that swapped the
@@ -199,12 +205,19 @@ Flyby requests produce a plan card with a path overlay drawn in the viewport
 The one part of the document that is a decision rather than a rule. Everything
 else here is a generator, an operator or a threshold; this is where you point.
 
-- **Five targets, one list.** `ground` raises and carves. `smooth` softens.
-  `lowland` / `montane` / `alpine` are the three erosion bands' masks — painting
-  one says *this band's settings apply here*, which is a different and far more
-  useful thing than a brush that deposits gullies: the band's own parameters
-  still decide what the gullies look like, so a painted region reads as part of
-  the same landscape rather than as something dropped onto it.
+- **Two brushes, four verbs.** *Height* raises and carves; *relief* softens and
+  sharpens. Both are signed, so two chips carry four verbs and there is no
+  eraser that behaves differently from the thing it erases. Relief is one
+  kernel with a sign — positive walks each texel toward its local mean,
+  negative walks it away — so sharpening is softening's exact inverse rather
+  than a second filter chosen to look opposite.
+- **Nothing else is a brush.** A brush is a direct instrument: you push the
+  ground and the ground moves, under the cursor, while you draw. A target that
+  changed which *rule* governs a region would be an indirect one — the result
+  would depend on parameters in another panel — so it belongs to that operator,
+  as a mask edited where the operator is edited. The tell is the panel: a
+  direct target needs one word, an indirect one needs a sentence. See
+  [ADR 0003](adr/0003-the-brush-moves-the-ground-and-nothing-else.md).
 - **Three numbers and a polarity.** Strength, size, edge, and a ± toggle. There
   is no fourth number: size, edge and amount are the whole of a radial brush,
   and everything a paint program adds beyond them — texture, scatter, angle,
@@ -227,6 +240,14 @@ else here is a generator, an operator or a threshold; this is where you point.
   the reach, computed from the ray and the terrain it hits rather than guessed
   from the slider — a size indicator that is wrong at every angle but straight
   down is worse than none. It turns red when the polarity is negative.
+  `[` and `]` resize it without leaving the viewport, because size is the one
+  brush setting you change *between* strokes rather than before a run of them.
+  They step geometrically: the radius spans fifty to one, so a fixed step is
+  either useless at the small end or glacial at the large, and "a bit bigger"
+  means a proportion when the thing is a circle. Stowed, the same two keys
+  still swing the sun as they always did — which is what arming a tool means,
+  the panel says which state you are in, and the sun now has two sliders of its
+  own in the Sky Lab.
 - **Strokes, not pixels.** The document stores the path and the brush, never the
   mask. Same choice the rest of the document makes, and the same four things
   bought: a scene file stays kilobytes, a whole drag is one undo step, the
@@ -279,8 +300,10 @@ user steps up tiers in Settings.
 | MMB / Space+drag | Pan |
 | Wheel / pinch | Dolly |
 | LMB click | Select; drag gizmo handles to transform |
+| B | Arm / stow the brush |
 | LMB drag (brush armed) | Paint the armed channel; a whole drag is one undo step |
 | Any other button (brush armed) | Still orbits — the brush takes one button, not the viewport |
+| [ / ] | Swing the sun — or, while the brush is armed, resize it by a quarter |
 | G / R / S | Grab (move) / rotate / scale selected, axis keys X/Y/Z |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
 | Ctrl+D, Del | Duplicate, delete |

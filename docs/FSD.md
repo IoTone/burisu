@@ -107,7 +107,11 @@ Requirements are numbered `FR-<area>-<n>`. "Shall" = required for v1.0.
 - **FR-TER-3a** The system shall provide a non-simulated **erosion filter** that
   adds branching gullies and ridges in a single compute pass over any heightmap,
   with its parameters held in the document and re-applied after every regenerate
-  (non-destructive). It shall also emit a ridge map that places sediment in the
+  (non-destructive). It shall carve in three altitude regions — **valley**,
+  **hillside** and **summit**, the three stages of a sediment budget — whose
+  boundaries default to the two altitudes the active material palette changes
+  colour at, so the region being tuned is the region that can be seen. See
+  [ADR 0004](adr/0004-erosion-regions-are-a-sediment-budget.md). It shall also emit a ridge map that places sediment in the
   gully floors, at an opacity the user controls. Its octave count shall be
   derived from the map resolution rather than dialled, so no setting can ask
   for detail the map cannot carry.
@@ -115,9 +119,19 @@ Requirements are numbered `FR-<area>-<n>`. "Shall" = required for v1.0.
   after Clay John's *Eroded Terrain Noise* and Felix Westin's fork —
   <https://blog.runevision.com/2026/03/fast-and-gorgeous-erosion-filter.html>. Implemented from the published description; see
   `crates/burysu-core/src/erosion.rs` for what we do differently and why.
-- **FR-TER-4** The Terrain Lab shall support brush editing of the heightmap: raise,
-  lower, smooth, flatten, noise — with size/strength/falloff, applied via compute
-  shader at interactive rates.
+  Rationale for this requirement and the FR-TER-3 amendment above:
+  [ADR 0001](adr/0001-erosion-as-a-filter-not-a-bake.md). For why the octave
+  count is derived rather than dialled, and which controls were cut:
+  [ADR 0002](adr/0002-controls-are-cut-by-measurement.md).
+- **FR-TER-4** The system shall support brush editing of the terrain with
+  size/strength/falloff, applied via compute shader at interactive rates and
+  held in the document as strokes rather than as pixels, so it is
+  non-destructive and resolution-independent. **Two brushes, both signed**:
+  *height* raises and carves, *relief* softens and sharpens. Between them these
+  are the two independent things a hand can do to a surface — where it is, and
+  how crisply it is cut — and anything further is a rule, which belongs to the
+  operator that owns it rather than to the brush. See
+  [ADR 0003](adr/0003-the-brush-moves-the-ground-and-nothing-else.md).
 - **FR-TER-5** The system shall import a grayscale PNG (8/16-bit) as a heightmap and
   export the current heightmap as 16-bit PNG.
 - **FR-TER-6** All destructive terrain operations shall participate in undo/redo.

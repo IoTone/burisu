@@ -65,28 +65,11 @@ struct FilterParams {
   strata_amount: f32,
   strata_steps: f32,
   strata_tilt: f32,
-  // Whether any band mask was painted. Without it every texel of an unpainted
-  // map would pay three bilinear fetches to read zero — twelve million loads
-  // at 2048², for nothing.
-  paint_zones: u32,
-  _pad0: u32,
-  _pad1: u32,
-  _pad2: u32,
-  // Twenty scalars above, so `zones` starts at a 16-byte boundary. Plain
+  // Sixteen scalars above, so `zones` starts at a 16-byte boundary. Plain
   // scalars only, here and in `Zone`: a `vec2f` or `vec3f` padding member
   // imposes an alignment `#[repr(C)]` does not, and the dispatch refuses the
   // buffer with a size that is four bytes short.
   zones: array<Zone, 3>,
-  // The three band masks, at burysu_core::paint::PAINT_RES² each, ground and
-  // smooth excluded — those two are read by the kernels in noise.wgsl.
-  //
-  // Riding in the tail of the parameter block rather than in a buffer of their
-  // own, because compatibility mode allows four storage buffers per compute
-  // stage and this kernel already uses all four. A runtime-sized array as the
-  // last member costs no binding, and the host writes the header and the mask
-  // region separately — so dragging a slider still moves eighty bytes, not
-  // three megabytes.
-  mask: array<f32>,
 };
 
 @group(0) @binding(0) var<storage, read> F: FilterParams;
@@ -106,6 +89,8 @@ const OCTAVE_ONSET: f32 = 1.25;
 const INPUT_ROUNDING: f32 = 0.1;
 const RIDGE_INPUT_ONSET: f32 = 2.24;
 const RIDGE_OCTAVE_ONSET: f32 = 1.5;
+// Half-width of the flat guard's rounded corner, as a fraction of the guard.
+const FLAT_GUARD_SOFT: f32 = 0.5;
 // Promoted out of the UI — see the Rust reference for the measurements.
 const STRATA_RISER: f32 = 0.34;
 const LACUNARITY: f32 = 2.0;
@@ -113,6 +98,16 @@ const GAIN: f32 = 0.62;
 const ASSUMED_SLOPE: f32 = 1.5;
 const EPS: f32 = 1e-6;
 const TAU: f32 = 6.2831853;
+
+// `x` floored at zero with a corner of half-width `k` rounded onto it. Mirrors
+// `soft_floor` in the Rust reference, which carries the reasoning. `k <= 0`
+// takes the same early return on both sides, so a guard of zero is bit-exact
+// against the `max` this replaced.
+fn soft_floor(x: f32, k: f32) -> f32 {
+  if (k <= 0.0) { return max(x, 0.0); }
+  let h = clamp(0.5 + 0.5 * x / k, 0.0, 1.0);
+  return x * h + k * h * (1.0 - h);
+}
 
 fn ease_out(t: f32) -> f32 {
   let v = 1.0 - clamp(t, 0.0, 1.0);
@@ -201,7 +196,9 @@ fn erosion_at(Z: Zone, uv: vec2f, height: f32, grad: vec2f) -> vec2f {
 
   let slope = max(length(grad), EPS);
   // The foot of the ramp — see the Rust reference.
-  let open = max(slope - Z.flat_guard, 0.0);
+  // Rounded, not clipped — see `soft_floor` in the Rust reference for why a
+  // plain `max` puts a crease along every protected region's edge.
+  let open = soft_floor(slope - Z.flat_guard, Z.flat_guard * FLAT_GUARD_SOFT);
   let input_rounding = F.rounding * INPUT_ROUNDING * Z.slope_onset;
   var mask = ease_out(round_toe(open * Z.slope_onset, input_rounding));
 
@@ -297,58 +294,11 @@ fn zone_weights(height: f32) -> vec3f {
   return vec3f(1.0 - tree, tree - snow, snow);
 }
 
-const PAINT_RES: i32 = 512;
-
-// Bilinear on one band mask, edges clamped. Mirrors `Masks::sample`.
-fn band_mask(channel: i32, uv: vec2f) -> f32 {
-  let n = PAINT_RES;
-  let base = channel * n * n;
-  let last = f32(n - 1);
-  let fx = uv.x * last;
-  let fy = uv.y * last;
-  let x0 = clamp(i32(floor(fx)), 0, n - 1);
-  let y0 = clamp(i32(floor(fy)), 0, n - 1);
-  let x1 = min(x0 + 1, n - 1);
-  let y1 = min(y0 + 1, n - 1);
-  let tx = clamp(fx - f32(x0), 0.0, 1.0);
-  let ty = clamp(fy - f32(y0), 0.0, 1.0);
-  let a = F.mask[base + y0 * n + x0];
-  let b = F.mask[base + y0 * n + x1];
-  let c = F.mask[base + y1 * n + x0];
-  let d = F.mask[base + y1 * n + x1];
-  let top = a + tx * (b - a);
-  let bot = c + tx * (d - c);
-  return top + ty * (bot - top);
-}
-
-fn painted(uv: vec2f) -> vec3f {
-  if (F.paint_zones == 0u) {
-    return vec3f(0.0);
-  }
-  return vec3f(band_mask(0, uv), band_mask(1, uv), band_mask(2, uv));
-}
-
-// The band weights with the painting folded in. Mirrors
-// `erosion::zone_weights_painted`, which carries the reasoning: positive paint
-// is an *override* interpolated toward a normalized target distribution (so the
-// three still sum to one and no terrace appears along a painted edge), negative
-// paint is a *removal* that drops the total and so fades the amount.
-fn zone_weights_painted(height: f32, paint: vec3f) -> vec3f {
-  let base = zone_weights(height);
-  let pos = max(paint, vec3f(0.0));
-  let sum_pos = pos.x + pos.y + pos.z;
-  var w = base;
-  if (sum_pos > 0.0) {
-    w = mix(base, pos / sum_pos, min(sum_pos, 1.0));
-  }
-  return w * (vec3f(1.0) - clamp(-paint, vec3f(0.0), vec3f(1.0)));
-}
-
 // The shape to carve this texel with: the three bands interpolated at this
 // altitude, or `on == 0` where no band is live. Mirrors `banded` in the Rust
 // reference, which carries the reasoning for the live/character split.
-fn blended(height: f32, paint: vec3f) -> Zone {
-  let w = zone_weights_painted(height, paint);
+fn blended(height: f32) -> Zone {
+  let w = zone_weights(height);
   var out = Zone(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
   var live = 0.0;
   for (var b = 0u; b < 3u; b++) {
@@ -399,8 +349,7 @@ fn erosion_main(@builtin(global_invocation_id) gid: vec3u) {
   // The mask is sampled over texel centres while the filter's own `uv` runs
   // over cell corners; the two answer different questions and need different
   // divisors. See the Rust reference.
-  let mask_uv = vec2f(f32(gid.x), f32(gid.y)) / f32(max(F.size, 2u) - 1u);
-  let Z = blended(h, painted(mask_uv));
+  let Z = blended(h);
   var e = vec2f(0.0);
   if (Z.on != 0u && Z.strength > 0.0) {
     e = erosion_at(Z, uv, h, grad_at(x, y, i32(F.stencil), inv_range));

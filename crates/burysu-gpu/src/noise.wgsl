@@ -325,11 +325,10 @@ fn beach_main(@builtin(global_invocation_id) gid: vec3u) {
   heights[i] = range.x + terrace(unit, EP.water) * span;
 }
 
-// ---- painted masks: the ground channels ----
+// ---- painted masks ----
 //
-// The band channels are read by the erosion filter instead, out of the tail of
-// its own parameter block — see erosion.wgsl for why they had to travel that
-// way rather than as a fifth buffer.
+// Two channels, both signed: height displaces, relief sharpens or softens.
+// Nothing else in the renderer reads them (ADR 0003).
 //
 // This replaced a single-click gaussian brush that wrote the heights and then
 // had the host snapshot the whole terrain into an embedded PNG. That made one
@@ -411,8 +410,11 @@ fn smooth_main(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.x >= PP.size || gid.y >= PP.size) { return; }
   let i = gid.y * PP.size + gid.x;
   let h = erode_src[i];
+  // Signed: positive walks the texel toward the local mean (a blur), negative
+  // walks it away (an unsharp mask). One kernel, one sign — see
+  // `burysu_core::paint::apply_smooth`, which this mirrors.
   let w = mask_at(1u, paint_uv(gid)) * PP.amount;
-  if (w <= 0.0) {
+  if (w == 0.0) {
     erode_dst[i] = h;
     return;
   }

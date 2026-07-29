@@ -42,7 +42,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::paint::Masks;
 use crate::strata::Strata;
 use crate::terrain::lattice;
 
@@ -173,7 +172,7 @@ impl ErosionShape {
 /// One altitude band: a shape, and whether that band erodes at all.
 ///
 /// Off is not "carve nothing here" written as zero strength — it is a real
-/// switch, and it fades with the band's own weight, so turning the alpine band
+/// switch, and it fades with the band's own weight, so turning the summit region
 /// off leaves the erosion dying away toward the peaks rather than ending on a
 /// contour line.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -194,50 +193,57 @@ impl Default for ErosionZone {
 
 /// The bands, in the order they stack up a hillside. Indices into
 /// [`ErosionFilter::zones`].
-pub const LOWLAND: usize = 0;
-pub const MONTANE: usize = 1;
-pub const ALPINE: usize = 2;
+pub const VALLEY: usize = 0;
+pub const HILLSIDE: usize = 1;
+pub const SUMMIT: usize = 2;
 /// Band names as the console and the assistant spell them.
-pub const ZONE_NAMES: [&str; 3] = ["lowland", "montane", "alpine"];
+pub const ZONE_NAMES: [&str; 3] = ["valley", "hillside", "summit"];
 
-/// The erosion filter: three altitude bands and the controls they share.
+/// The erosion filter: three altitude regions and the controls they share.
 ///
-/// **Why bands.** A mountain does not weather the same way from the bottom to
-/// the top, and the eye knows it. Geomorphology names the three regimes:
+/// **Why regions, and why these three.** Follow a grain of rock down a
+/// hillside and it passes through three places, which is the whole argument:
 ///
-/// * Below the treeline, transport is **diffusive** — soil creep, with roots
-///   and regolith binding the surface. Rate goes with the local gradient
-///   rather than with concentrated flow, which rounds hillslopes off convex
-///   and leaves broad hollows instead of gullies.
-/// * Between the lines, it is **advective**: water on bare rock, drag on
-///   particles, flow concentrating into channels that incise. Valley bottoms
-///   come out concave. This is the branching gully country the filter was
-///   built for, and it is why the montane band is the one that keeps the
-///   filter's own defaults.
-/// * Above the snowline there is little running water. Frost shattering
-///   splits rock along cracks and drops angular debris into talus at the foot
-///   of the faces, and ice abrades and plucks — sharp arêtes and horns rather
-///   than rounded crests, and only where the ground is steep enough to shed.
+/// * **Summit.** Material is *removed*. Bare rock sheds; frost and gravity
+///   strip it and nothing arrives to replace what leaves. Summits come out
+///   sharp, and only where the ground is steep enough to shed at all.
+/// * **Hillside.** Material is *in transit*. Water concentrates into channels
+///   and incises them, and this is the branching gully country the filter was
+///   built for — which is why the hillside keeps the filter's own defaults.
+/// * **Valley.** Material *arrives and stays*. Grade drops, flow spreads, and
+///   the debris from everything above settles out. Valleys come out concave
+///   and filled rather than cut.
 ///
-/// One parameter set applied from sea level to the summit gets at most one of
-/// those three right. Written from the published descriptions of the processes
-/// — see `earthsurface.readthedocs.io/en/latest/hillslope.html` on diffusive
-/// versus advective transport, and Britannica's *Periglacial landforms* and
-/// Wikipedia's *Glacial landform* on frost shattering, talus, cirques and
-/// arêtes — and then tuned by eye in our own units, as with the filter itself.
+/// Named for the place, not for the process: *source*, *transport* and *sink*
+/// are what they are, and nobody can picture them. `slope` was rejected for
+/// the middle one on the same ground — the filter already uses that word for
+/// steepness, in `slope_onset` and in the material's own windows, and one word
+/// meaning two things one panel apart is worse than a longer one.
 ///
-/// So the same seven controls exist three times, keyed to the same thing the
-/// material's palette is keyed to — normalized altitude — with the two lines
-/// between them exposed as [`treeline`](Self::treeline) and
-/// [`snowline`](Self::snowline). The three weights are an exact partition of
-/// unity (see [`zone_weights`]), so the filter's total strength is whatever
-/// the bands say and nothing leaks in the transitions.
+/// That is a **sediment budget**, not a climate: source, transport, sink. It
+/// is why the three want different settings, why the sediment tone differs
+/// between them (`material_sediment` — dark organic alluvium in the bottoms,
+/// scree dust on the tops), and why a single parameter set applied from sea
+/// level to the summit gets at most one of the three right.
 ///
-/// **What the bands do not each get.** `altitude_bias` and `sediment` are
-/// shared. The bias is a smooth global tilt across the whole relief and
-/// per-band it would collapse into a second strength slider; the sediment is
-/// an opacity on the material, and per-band control of it comes free anyway,
-/// because a band that is off deposits no ridge for the material to paint.
+/// **Not biomes.** These were once named for the treeline and the snowline.
+/// Trees and snow are climate, and climate is the wrong axis: an arctic
+/// palette has no green lowland, a desert has no snowline, and neither fact
+/// changes where the debris ends up. Rock does not care what grows on it.
+///
+/// **Where the lines go.** On normalized altitude, at the two heights the
+/// *material palette itself* changes colour ([`crate::material_bands`]) — so
+/// the region you are tuning is the region you can see, for every palette
+/// rather than for the one the numbers were first tuned against. The two are
+/// exposed as [`treeline`](Self::treeline) and [`snowline`](Self::snowline);
+/// the field names are what documents have always carried, and the language
+/// spells them `lower` and `upper`. The three weights are an exact partition
+/// of unity (see [`zone_weights`]), so the filter's total strength is whatever
+/// the regions say and nothing leaks in the transitions.
+///
+/// **What the regions do not each get.** `altitude_bias` is shared: it is a
+/// smooth global tilt across the whole relief, and per region it would
+/// collapse into a second strength slider.
 ///
 /// **Where the lines are measured.** On the filter's *input* surface — the
 /// generator output, normalized and bedded — not on its own result. The
@@ -282,14 +288,17 @@ pub struct ErosionFilter {
     /// and 11.3 for gully weight. All three describe what the gullies *look
     /// like*; the band settings describe where and how much.
     pub rounding: f32,
-    /// Lowland, montane, alpine — see [`LOWLAND`], [`MONTANE`], [`ALPINE`].
+    /// Valley, hillside, summit — see [`VALLEY`], [`HILLSIDE`], [`SUMMIT`].
     pub zones: [ErosionZone; 3],
-    /// Normalized altitude where the lowland band gives way to the montane —
-    /// the height the green stops at.
+    /// Normalized altitude where the valley gives way to the hillside —
+    /// the lower of the two lines. Defaults to where the material palette's
+    /// ground cover stops ([`crate::material_bands`]). Named `treeline` because
+    /// documents have always carried that; the language spells it `lower`.
     pub treeline: f32,
-    /// Normalized altitude where the montane band gives way to the alpine.
-    /// Sanitized to never fall below the treeline; equal to it means no
-    /// montane band at all, which is the honest reading of "no middle".
+    /// Normalized altitude where the hillside gives way to the summit — the
+    /// upper line, defaulting to where the palette's cap layer takes over.
+    /// Sanitized to never fall below the lower line; equal to it means no
+    /// hillside at all, which is the honest reading of "no middle".
     pub snowline: f32,
     /// Half-width of the crossfade at both lines, in normalized altitude.
     /// Defaults to the same 0.08 the material uses for its own windows, so
@@ -298,7 +307,7 @@ pub struct ErosionFilter {
     /// Where on the hillside the carving concentrates, −1..1.
     ///
     /// A real landscape does not erode uniformly. Which end takes it hardest
-    /// is what tells two landforms apart: alpine relief is cut from the top,
+    /// is what tells two landforms apart: summit-led relief is cut from the top,
     /// where the ice and the runoff are and the rock is bare, and its valleys
     /// are floored with the debris. Badlands and canyon country are cut from
     /// the bottom, where the base level is falling and the cliffs are retreating
@@ -372,7 +381,7 @@ impl ErosionFilter {
             treeline,
             // Ordering is load-bearing, not cosmetic: `zone_weights` is a
             // partition of unity only while the lines are in order, and a
-            // snowline below the treeline would hand the montane band a
+            // snowline below the treeline would hand the hillside a
             // negative weight and carve the middle of the hill upward.
             snowline: f(self.snowline, 0.0, 1.0).max(treeline),
             blend: f(self.blend, 0.005, 0.4),
@@ -445,8 +454,8 @@ impl From<Wire> for ErosionFilter {
     }
 }
 
-/// The three band weights at a normalized altitude, in [`LOWLAND`],
-/// [`MONTANE`], [`ALPINE`] order.
+/// The three band weights at a normalized altitude, in [`VALLEY`],
+/// [`HILLSIDE`], [`SUMMIT`] order.
 ///
 /// Written as differences of one monotone ramp rather than as three separate
 /// windows, which makes the partition exact by construction: the three sum to
@@ -457,64 +466,12 @@ impl From<Wire> for ErosionFilter {
 /// not introduce.
 ///
 /// Requires sanitized lines (`snowline >= treeline`); out of order, the
-/// montane weight goes negative.
+/// hillside weight goes negative.
 pub fn zone_weights(height: f32, p: &ErosionFilter) -> [f32; 3] {
     let ramp = |line: f32| smoothstep(line - p.blend, line + p.blend, height);
     let tree = ramp(p.treeline);
     let snow = ramp(p.snowline);
     [1.0 - tree, tree - snow, snow]
-}
-
-/// The band weights with a painted override folded in, and how much of this
-/// texel is claimed at all.
-///
-/// A band's mask has two halves that a user has no reason to think of as
-/// separate — where the altitude puts it, and where they painted it — so this
-/// resolves them into the single number the band actually reads. The altitude
-/// window is the default; paint is the correction.
-///
-/// **Positive paint is an override, not an addition.** Adding a painted weight
-/// to the altitude weights would say "alpine *as well as* lowland here", and
-/// the result is the average of two bands, which is not what anyone means when
-/// they paint one of them. Instead the positive paint is read as a *target
-/// distribution* — normalized, so painting one band asks for that band and
-/// painting two asks for the mixture — and the altitude weights are
-/// interpolated toward it. Mixing two distributions gives a distribution, so
-/// the sum is still exactly one and the partition survives, which the crossfade
-/// depends on: a sum that dipped to 0.9 would leave a terrace along the painted
-/// edge, and a painted edge is precisely where one would be noticed.
-///
-/// **Negative paint is a removal.** It takes weight away without giving it to
-/// anyone, so the total drops below one — and that is already the filter's
-/// vocabulary for "less erosion here", the same thing switching a band off
-/// does across its own altitudes. Painting all three away is how you protect
-/// a lakebed or a plateau outright.
-///
-/// Returns the weights and their sum; [`banded`] uses the sum to fade the
-/// *amount* while leaving the character alone.
-pub fn zone_weights_painted(height: f32, paint: [f32; 3], p: &ErosionFilter) -> [f32; 3] {
-    let base = zone_weights(height, p);
-    let mut pos = [0.0f32; 3];
-    let mut sum_pos = 0.0;
-    for b in 0..3 {
-        pos[b] = paint[b].max(0.0);
-        sum_pos += pos[b];
-    }
-    let mut w = base;
-    if sum_pos > 0.0 {
-        let t = sum_pos.min(1.0);
-        let inv = 1.0 / sum_pos;
-        for b in 0..3 {
-            w[b] = lerp(base[b], pos[b] * inv, t);
-        }
-    }
-    for b in 0..3 {
-        // `1 - neg`, so a full negative stroke removes the band entirely and a
-        // half one halves it. Weights are non-negative going in and the factor
-        // is in [0,1], so nothing here can go below zero.
-        w[b] *= 1.0 - (-paint[b]).clamp(0.0, 1.0);
-    }
-    w
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -552,6 +509,9 @@ const INPUT_ROUNDING: f32 = 0.1;
 /// come out thin.
 const RIDGE_INPUT_ONSET: f32 = 2.24;
 const RIDGE_OCTAVE_ONSET: f32 = 1.5;
+/// Half-width of the flat guard's rounded corner, as a fraction of the guard
+/// itself — see [`soft_floor`].
+const FLAT_GUARD_SOFT: f32 = 0.5;
 // The four parameters promoted out of the UI. Each is set to the value that
 // measured best over its old slider range.
 
@@ -679,7 +639,14 @@ pub fn sample(
     // The foot of the ramp. Both masks read this rather than the raw slope, so
     // protected ground loses its sediment as well as its gullies — no gully,
     // no alluvium.
-    let open = (slope - p.flat_guard).max(0.0);
+    //
+    // Rounded, not clipped. A plain `max` is continuous in value but not in
+    // slope: the instant the guard is crossed the ramp goes from flat to
+    // rising, and the eye reads a discontinuous *derivative* as an edge. That
+    // edge follows a slope isoline all the way around every protected region,
+    // which is the contour-following crease the rest of this filter is built
+    // to avoid.
+    let open = soft_floor(slope - p.flat_guard, p.flat_guard * FLAT_GUARD_SOFT);
 
     // Mask: 1 = this octave carves, 0 = it fades to the target instead.
     let input_rounding = rounding * INPUT_ROUNDING * p.slope_onset;
@@ -868,6 +835,24 @@ fn round_toe(t: f32, width: f32) -> f32 {
     }
 }
 
+/// `x` floored at zero with a corner of half-width `k` rounded onto it: the
+/// standard quadratic smooth-max, exact outside `±k` and continuous in slope
+/// everywhere.
+///
+/// `k` is a *fraction of the guard* rather than an absolute width, which buys
+/// two things. A guard of 1.5 gets a transition proportional to itself instead
+/// of one tuned for some other value. And a guard of zero — the default, and
+/// what every document written before the control existed carries — takes the
+/// early return and is bit-identical to the `max` it replaces, so no preset,
+/// no golden and no parity case moves.
+fn soft_floor(x: f32, k: f32) -> f32 {
+    if k <= 0.0 {
+        return x.max(0.0);
+    }
+    let h = clamp01(0.5 + 0.5 * x / k);
+    x * h + k * h * (1.0 - h)
+}
+
 /// `t` raised to a power about the far end instead of the near one.
 fn pow_inv(t: f32, power: f32) -> f32 {
     1.0 - (1.0 - clamp01(t)).powf(power)
@@ -951,34 +936,19 @@ fn normalized(data: &[f32]) -> Vec<f32> {
 /// input, so the gradient the filter steers off is the *terraced* surface —
 /// laying the two on top of each other in the other order gives benches with
 /// gullies painted across them rather than cut through them.
-pub fn apply(
-    data: &mut [f32],
-    size: u32,
-    strata: &Strata,
-    params: &ErosionFilter,
-    masks: &Masks,
-    seed: u32,
-) {
+pub fn apply(data: &mut [f32], size: u32, strata: &Strata, params: &ErosionFilter, seed: u32) {
     let p = params.sanitized();
     let mut src = normalized(data);
     crate::strata::apply(&mut src, size, strata);
     let shared = Shared::of(&p, size);
     let r = stencil_radius(size, p.scale);
     let inv = 1.0 / size as f32;
-    // The mask is sampled in texel-centre space (see `Masks::sample`) while
-    // the filter's own `uv` runs over cell corners, so the two need different
-    // divisors. They are different questions: the filter's uv only has to be a
-    // consistent position to hash, the mask's has to land where the pointer
-    // was.
-    let mask_inv = 1.0 / (size.max(2) - 1) as f32;
     for y in 0..size {
         for x in 0..size {
             let i = (y * size + x) as usize;
             let uv = [x as f32 * inv, y as f32 * inv];
-            let paint = masks.zones([x as f32 * mask_inv, y as f32 * mask_inv]);
             let grad = gradient_at(&src, size, x, y, r);
-            let s = banded(src[i], paint, &p)
-                .map(|shape| sample(uv, src[i], grad, &shape, shared, seed));
+            let s = banded(src[i], &p).map(|shape| sample(uv, src[i], grad, &shape, shared, seed));
             data[i] = src[i] + s.map_or(0.0, |s| s.height);
         }
     }
@@ -990,14 +960,14 @@ pub fn apply(
 ///
 /// The decomposition is deliberate. `live` is how much of this altitude is
 /// claimed by a band that is switched on; the *character* is the average of
-/// those bands alone, so switching the alpine band off does not drag the
+/// those bands alone, so switching the summit region off does not drag the
 /// montane band's numbers toward zero and change what its gullies look like.
 /// The *amount* is then scaled by `live`, so the carving fades out across the
 /// crossfade instead of ending on a contour. All three on gives `live == 1`
 /// and the plain weighted average, which is the case every existing scene is
 /// in.
-fn banded(height: f32, paint: [f32; 3], p: &ErosionFilter) -> Option<ErosionShape> {
-    let w = zone_weights_painted(height, paint, p);
+fn banded(height: f32, p: &ErosionFilter) -> Option<ErosionShape> {
+    let w = zone_weights(height, p);
     let mut shape = ErosionShape::ZERO;
     let mut live = 0.0;
     for (b, zone) in p.zones.iter().enumerate() {
@@ -1024,7 +994,6 @@ pub fn ridge_map(
     size: u32,
     strata: &Strata,
     params: &ErosionFilter,
-    masks: &Masks,
     seed: u32,
 ) -> Vec<f32> {
     let p = params.sanitized();
@@ -1033,15 +1002,13 @@ pub fn ridge_map(
     let shared = Shared::of(&p, size);
     let r = stencil_radius(size, p.scale);
     let inv = 1.0 / size as f32;
-    let mask_inv = 1.0 / (size.max(2) - 1) as f32;
     let mut out = vec![0.0; (size * size) as usize];
     for y in 0..size {
         for x in 0..size {
             let i = (y * size + x) as usize;
             let uv = [x as f32 * inv, y as f32 * inv];
-            let paint = masks.zones([x as f32 * mask_inv, y as f32 * mask_inv]);
             let grad = gradient_at(&src, size, x, y, r);
-            out[i] = banded(src[i], paint, &p).map_or(0.0, |shape| {
+            out[i] = banded(src[i], &p).map_or(0.0, |shape| {
                 sample(uv, src[i], grad, &shape, shared, seed).ridge
             });
         }
@@ -1062,26 +1029,6 @@ mod tests {
         }
     }
 
-    // Unpainted forms of the three entry points, shadowing the glob import
-    // above. Almost every test here predates painting and is about something
-    // else; threading an empty mask through each one would add a wrong-looking
-    // argument to fifty call sites and hide the handful of tests that are
-    // actually about paint. Those call `super::` directly.
-    fn apply(data: &mut [f32], size: u32, strata: &Strata, params: &ErosionFilter, seed: u32) {
-        super::apply(data, size, strata, params, &Masks::blank(), seed)
-    }
-    fn ridge_map(
-        data: &[f32],
-        size: u32,
-        strata: &Strata,
-        params: &ErosionFilter,
-        seed: u32,
-    ) -> Vec<f32> {
-        super::ridge_map(data, size, strata, params, &Masks::blank(), seed)
-    }
-    fn banded(height: f32, p: &ErosionFilter) -> Option<ErosionShape> {
-        super::banded(height, [0.0; 3], p)
-    }
     use crate::terrain::{generate_raw, NoiseParams};
 
     /// A smooth base — the filter's job is to *supply* the fine relief, so
@@ -1165,7 +1112,7 @@ mod tests {
         let mut after = before.clone();
         apply(&mut after, 128, &no_beds(), &p, 11);
         let mut budget = 0.0;
-        let mut s = p.zones[MONTANE].shape.strength * p.scale;
+        let mut s = p.zones[HILLSIDE].shape.strength * p.scale;
         for _ in 0..effective_octaves(128, p.scale) {
             budget += s;
             s *= GAIN;
@@ -1281,7 +1228,7 @@ mod tests {
         let src = base(size);
         let all_on = ErosionFilter::default();
         let mut no_alpine = all_on;
-        no_alpine.zones[ALPINE].on = false;
+        no_alpine.zones[SUMMIT].on = false;
 
         let (mut a, mut b) = (src.clone(), src.clone());
         apply(&mut a, size, &no_beds(), &all_on, 5);
@@ -1295,9 +1242,9 @@ mod tests {
         for i in 0..src.len() {
             let w = zone_weights(src[i], &all_on);
             let d = (a[i] - b[i]).abs();
-            if w[ALPINE] > 0.99 {
+            if w[SUMMIT] > 0.99 {
                 peak_moved = peak_moved.max(d);
-            } else if w[LOWLAND] > 0.99 {
+            } else if w[VALLEY] > 0.99 {
                 low_moved = low_moved.max(d);
             }
         }
@@ -1307,7 +1254,7 @@ mod tests {
         );
         assert!(
             low_moved < 1e-6,
-            "switching the alpine band off moved the lowlands by {low_moved}"
+            "switching the summit region off moved the lowlands by {low_moved}"
         );
     }
 
@@ -1322,7 +1269,7 @@ mod tests {
         for i in -20..=120 {
             let h = i as f32 / 100.0;
             let got = banded(h, &p).expect("every altitude is live");
-            let want = p.zones[MONTANE].shape;
+            let want = p.zones[HILLSIDE].shape;
             for (name, a, b) in [
                 ("strength", got.strength, want.strength),
                 ("gully_weight", got.gully_weight, want.gully_weight),
@@ -1341,14 +1288,14 @@ mod tests {
     #[test]
     fn an_off_band_fades_the_amount_not_the_character() {
         let mut p = ErosionFilter::default();
-        p.zones[ALPINE].shape.slope_onset = 1.9;
-        p.zones[ALPINE].on = false;
+        p.zones[SUMMIT].shape.slope_onset = 1.9;
+        p.zones[SUMMIT].on = false;
         let p = p.sanitized();
 
         // Deep in the montane band, nothing has changed at all.
         let mid = banded((p.treeline + p.snowline) * 0.5, &p).expect("montane is live");
-        assert!((mid.strength - p.zones[MONTANE].shape.strength).abs() < 1e-6);
-        assert!((mid.slope_onset - p.zones[MONTANE].shape.slope_onset).abs() < 1e-6);
+        assert!((mid.strength - p.zones[HILLSIDE].shape.strength).abs() < 1e-6);
+        assert!((mid.slope_onset - p.zones[HILLSIDE].shape.slope_onset).abs() < 1e-6);
 
         // Deep in the alpine band, nothing is carved at all.
         assert!(banded(1.0, &p).is_none(), "the off band still carved");
@@ -1357,12 +1304,12 @@ mod tests {
         // stays exactly the live band's — not a blend toward the dead one.
         let edge = banded(p.snowline, &p).expect("half the crossfade is live");
         assert!(
-            (edge.slope_onset - p.zones[MONTANE].shape.slope_onset).abs() < 1e-6,
+            (edge.slope_onset - p.zones[HILLSIDE].shape.slope_onset).abs() < 1e-6,
             "the dead band bled its coverage in: {}",
             edge.slope_onset
         );
         assert!(
-            edge.strength < p.zones[MONTANE].shape.strength * 0.75,
+            edge.strength < p.zones[HILLSIDE].shape.strength * 0.75,
             "the amount did not fade: {}",
             edge.strength
         );
@@ -1374,13 +1321,13 @@ mod tests {
         let size = 128;
         let src = base(size);
         let mut split = ErosionFilter::default();
-        split.zones[LOWLAND].shape = ErosionShape {
+        split.zones[VALLEY].shape = ErosionShape {
             strength: 0.15,
             flat_guard: 1.2,
             gully_weight: 0.1,
             ..ErosionShape::default()
         };
-        split.zones[ALPINE].shape = ErosionShape {
+        split.zones[SUMMIT].shape = ErosionShape {
             strength: 1.4,
             slope_onset: 0.8,
             gully_weight: 1.0,
@@ -1396,154 +1343,84 @@ mod tests {
         for i in 0..src.len() {
             let w = zone_weights(src[i], &base_p);
             let d = (flat[i] - banded_out[i]).abs();
-            if w[ALPINE] > 0.99 {
+            if w[SUMMIT] > 0.99 {
                 peaks = peaks.max(d);
-            } else if w[LOWLAND] > 0.99 {
+            } else if w[VALLEY] > 0.99 {
                 lowlands = lowlands.max(d);
             }
         }
         assert!(peaks > 1e-3 && lowlands > 1e-3, "{peaks} / {lowlands}");
     }
 
-    /// The one property the whole banding scheme rests on, now that paint can
-    /// move the weights: they still sum to one. A sum that sagged anywhere
-    /// would put a terrace along that contour — and with paint the contour is
-    /// wherever the user's hand went, which is the worst possible place for
-    /// one to appear.
+    /// A guard of zero is the clip it replaces, exactly. This is what lets the
+    /// rounding ship without re-tuning anything: every document written before
+    /// the control existed carries `flat_guard: 0.0`, takes the early return,
+    /// and comes out bit-identical.
     #[test]
-    fn paint_never_breaks_the_partition() {
-        let p = ErosionFilter::default().sanitized();
-        let cases = [
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [1.0, 1.0, 1.0],
-            [0.4, 0.9, 0.2],
-            [0.6, -0.3, 0.0],
-        ];
-        for paint in cases {
-            for step in 0..=40 {
-                let h = step as f32 / 40.0;
-                let w = zone_weights_painted(h, paint, &p);
-                assert!(w.iter().all(|v| *v >= 0.0), "negative weight at {h}");
-                // Removal is the only thing allowed to take the sum below one.
-                let removed: f32 = paint.iter().map(|v| (-v).clamp(0.0, 1.0)).sum();
-                let sum: f32 = w.iter().sum();
-                assert!(
-                    sum <= 1.0 + 1e-5 && (removed > 0.0 || (sum - 1.0).abs() < 1e-5),
-                    "weights sum to {sum} at height {h} for paint {paint:?}"
-                );
-            }
-        }
-    }
-
-    /// Painting a band claims the ground for *that* band, rather than adding
-    /// it alongside whatever the altitude already chose. Painting alpine down
-    /// at sea level has to give alpine's character, not the average of alpine
-    /// and lowland.
-    #[test]
-    fn painting_a_band_overrides_the_altitude_rather_than_joining_it() {
-        let p = ErosionFilter::default().sanitized();
-        let low = 0.05;
-        assert!(
-            zone_weights(low, &p)[LOWLAND] > 0.99,
-            "test needs a lowland"
-        );
-        let mut paint = [0.0; 3];
-        paint[ALPINE] = 1.0;
-        let w = zone_weights_painted(low, paint, &p);
-        assert!(w[ALPINE] > 0.99, "alpine did not take the ground: {w:?}");
-        assert!(w[LOWLAND] < 0.01, "lowland kept a share: {w:?}");
-    }
-
-    /// Half a stroke is half an override — the correction is continuous, so
-    /// there is no edge at the brush's rim beyond the brush's own falloff.
-    #[test]
-    fn a_partial_stroke_is_a_partial_override() {
-        let p = ErosionFilter::default().sanitized();
-        let mut paint = [0.0; 3];
-        paint[ALPINE] = 0.5;
-        let w = zone_weights_painted(0.05, paint, &p);
-        assert!((w[ALPINE] - 0.5).abs() < 1e-5, "{w:?}");
-        assert!((w[LOWLAND] - 0.5).abs() < 1e-5, "{w:?}");
-    }
-
-    /// Painting a band *away* removes weight without handing it to anyone, so
-    /// the total drops — which the filter already reads as "less erosion
-    /// here". Painting all three away is an off switch you can draw.
-    #[test]
-    fn painting_every_band_away_stops_the_filter() {
-        let p = ErosionFilter::default().sanitized();
-        for step in 0..=10 {
-            let h = step as f32 / 10.0;
-            assert!(
-                super::banded(h, [-1.0; 3], &p).is_none(),
-                "erosion survived being painted out at height {h}"
+    fn a_zero_guard_is_exactly_the_clip_it_replaces() {
+        for i in -50..=50 {
+            let x = i as f32 * 0.037;
+            assert_eq!(
+                soft_floor(x, 0.0).to_bits(),
+                x.max(0.0).to_bits(),
+                "soft_floor({x}, 0) is not max({x}, 0)"
             );
         }
-        // And a shape that is still live carves less than the same shape was.
-        let full = super::banded(0.5, [0.0; 3], &p).expect("live");
-        let half = super::banded(0.5, [-0.5; 3], &p).expect("still live");
-        assert!(half.strength < full.strength * 0.75);
-        assert!(
-            (half.gully_weight - full.gully_weight).abs() < 1e-5,
-            "removal should fade the amount, not change the character"
-        );
     }
 
-    /// And the whole thing has to reduce to what it was. An unpainted document
-    /// must take the exact same path it took before this feature existed.
+    /// The point of the rounding: the guard's edge has no *corner* in it.
+    ///
+    /// A plain `max` is continuous in value and not in slope — it goes from
+    /// flat to rising in one step — and a discontinuous derivative reads as an
+    /// edge. Since the guard is a slope threshold, that edge follows a slope
+    /// isoline all the way around every protected region, which is the
+    /// contour-following crease this filter is otherwise built to avoid.
+    ///
+    /// Measured as the largest second difference across the threshold, which is
+    /// what curvature is: the clipped form spikes to the sample spacing, the
+    /// rounded one stays near `h²/2k`. Two orders of magnitude apart, so this
+    /// cannot pass by accident.
     #[test]
-    fn an_unpainted_map_is_bit_identical_to_the_unpainted_filter() {
-        let size = 96;
-        let mut painted = base(size);
-        let mut plain = painted.clone();
-        let p = ErosionFilter::default();
-        super::apply(&mut painted, size, &no_beds(), &p, &Masks::blank(), 4);
-        apply(&mut plain, size, &no_beds(), &p, 4);
-        assert_eq!(painted, plain);
-    }
-
-    /// End to end: a stroke on one band changes the ground under it and
-    /// leaves the rest of the map alone.
-    #[test]
-    fn a_stroke_reaches_the_terrain_under_it_and_no_further() {
-        use crate::paint::{Brush, PaintTarget, Stroke};
-        let size = 128;
-        let plain_p = ErosionFilter::default();
-        let mut plain = base(size);
-        apply(&mut plain, size, &no_beds(), &plain_p, 6);
-
-        // A band that carves very differently from the others, painted over
-        // one corner.
-        let mut p = plain_p;
-        p.zones[ALPINE].shape.strength = 2.4;
-        p.zones[ALPINE].shape.gully_weight = 1.0;
-        let masks = crate::paint::rasterize(&[Stroke {
-            target: PaintTarget::Zone(ALPINE as u8),
-            brush: Brush {
-                radius: 0.12,
-                hardness: 0.5,
-                flow: 1.0,
-            },
-            points: vec![[0.2, 0.2]],
-        }]);
-        let mut painted = base(size);
-        super::apply(&mut painted, size, &no_beds(), &p, &masks, 6);
-
-        let at = |d: &[f32], u: f32, v: f32| {
-            let x = (u * (size - 1) as f32) as usize;
-            let y = (v * (size - 1) as f32) as usize;
-            d[y * size as usize + x]
+    fn the_guard_has_no_corner_in_it() {
+        let guard = 0.8f32;
+        let k = guard * FLAT_GUARD_SOFT;
+        let h = 1e-3f32;
+        let worst = |f: &dyn Fn(f32) -> f32| {
+            let mut worst = 0.0f32;
+            // Sweep the slope right across the threshold and out both sides.
+            for i in 0..2000 {
+                let slope = guard - 1.0 + i as f32 * h;
+                let d2 = f(slope - h) - 2.0 * f(slope) + f(slope + h);
+                worst = worst.max(d2.abs());
+            }
+            worst
         };
+        let clipped = worst(&|slope| (slope - guard).max(0.0));
+        let rounded = worst(&|slope| soft_floor(slope - guard, k));
+
         assert!(
-            (at(&painted, 0.2, 0.2) - at(&plain, 0.2, 0.2)).abs() > 1e-4,
-            "the painted corner did not change"
+            (clipped - h).abs() < h * 0.01,
+            "the clip should spike to the sample spacing; got {clipped}"
         );
         assert!(
-            (at(&painted, 0.85, 0.85) - at(&plain, 0.85, 0.85)).abs() < 1e-6,
-            "a corner nobody painted changed"
+            rounded < clipped * 0.05,
+            "the rounded guard still has a corner: {rounded} against {clipped}"
         );
+        // …and it is still the same ramp away from the corner: exact once the
+        // slope is a full half-width past the guard.
+        for i in 1..40 {
+            let slope = guard + k + i as f32 * 0.05;
+            assert_eq!(
+                soft_floor(slope - guard, k),
+                slope - guard,
+                "the ramp bent at slope {slope}, well past the corner"
+            );
+        }
+        // Below the corner, protected ground is still protected outright.
+        for i in 1..40 {
+            let slope = guard - k - i as f32 * 0.005;
+            assert_eq!(soft_floor(slope - guard, k), 0.0, "leaked at slope {slope}");
+        }
     }
 
     #[test]
@@ -1596,7 +1473,7 @@ mod tests {
             rounding: -1.0,
         }
         .sanitized();
-        let s = p.zones[MONTANE].shape;
+        let s = p.zones[HILLSIDE].shape;
         assert!(p.scale > 0.0 && s.strength.is_finite());
         assert!(p.snowline >= p.treeline && p.blend > 0.0);
         assert!(effective_octaves(64, p.scale) <= MAX_OCTAVES);

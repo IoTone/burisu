@@ -348,7 +348,8 @@ lattice/boolean tricks).
 ## 5. Working Agreements
 
 - Every architectural decision that changes an FSD section gets a short ADR in
-  `docs/adr/`; the FSD is updated in the same PR.
+  `docs/adr/`; the FSD is updated in the same PR. Index and format:
+  [`docs/adr/README.md`](adr/README.md).
 - The Pi 5 NFR table is the release gate — a feature that can't fit the Pi tier
   ships behind the device-tier switch or not at all.
 - No merges that grow the compressed payload past NFR-2 without an ADR.

@@ -79,27 +79,20 @@ struct FilterUniforms {
     strata_amount: f32,
     strata_steps: f32,
     strata_tilt: f32,
-    /// Whether any band mask was painted. Without it, every texel of an
-    /// unpainted map would pay three bilinear fetches to read zero.
-    paint_zones: u32,
-    _pad0: u32,
-    _pad1: u32,
-    _pad2: u32,
+    /// Sixteen scalars above, so this starts at a 16-byte boundary with no
+    /// padding needed. There were three pad words here while a `paint_zones`
+    /// flag sat above them; removing the flag without them left `zones` at
+    /// offset 76 on this side and 64 in the WGSL, which the parity suite
+    /// caught as a 0.118 height difference.
     zones: [ZoneUniforms; 3],
 }
 
-/// Where the painted band masks start in the filter's parameter buffer: right
-/// after the struct above.
-///
-/// They ride in that buffer's tail rather than in one of their own because
-/// compatibility mode allows four storage buffers per compute stage and the
-/// filter kernel already binds four. The header and the mask region are written
-/// separately, so a slider drag still moves the eighty-odd bytes it always did.
-const ZONE_MASK_OFFSET: u64 = std::mem::size_of::<FilterUniforms>() as u64;
-/// Three of the five channels — ground and smooth are read by the kernels in
-/// noise.wgsl instead, out of a buffer they can afford.
-const ZONE_MASK_BYTES: u64 = 3 * CHANNEL_LEN as u64 * 4;
-const GROUND_MASK_BYTES: u64 = 2 * CHANNEL_LEN as u64 * 4;
+/// The filter's whole parameter buffer — a fixed-size header. The erosion
+/// filter does not read the painted masks (ADR 0003), so nothing has to ride in
+/// its tail to dodge compatibility mode's four-storage-buffer limit.
+const FILTER_HEADER_BYTES: u64 = std::mem::size_of::<FilterUniforms>() as u64;
+/// Both painted channels, read by the kernels in noise.wgsl.
+const PAINT_MASK_BYTES: u64 = CHANNELS as u64 * CHANNEL_LEN as u64 * 4;
 
 // Both shaders hard-code the mask resolution, because a runtime-sized array
 // still needs a constant stride to index a channel with.
@@ -139,7 +132,6 @@ pub struct NoiseGen {
     smooth_bg: wgpu::BindGroup,
     /// Whether the band masks in `fp_buf`'s tail hold anything. Cached rather
     /// than recomputed because the filter's header carries it to the kernel.
-    zone_paint: bool,
     /// Ping-pong partner of `heights_buf` for erosion passes.
     heights_b: wgpu::Buffer,
     erode_ab: wgpu::BindGroup,
@@ -351,7 +343,7 @@ impl NoiseGen {
         let pp_buf = small_storage("paint params");
         let paint_mask_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("paint mask (ground, smooth)"),
-            size: GROUND_MASK_BYTES,
+            size: PAINT_MASK_BYTES,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -390,7 +382,7 @@ impl NoiseGen {
         });
         let fp_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("erosion filter params"),
-            size: ZONE_MASK_OFFSET + ZONE_MASK_BYTES,
+            size: FILTER_HEADER_BYTES,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -443,7 +435,6 @@ impl NoiseGen {
             paint_mask_buf,
             ground_bg,
             smooth_bg,
-            zone_paint: false,
             heights_b,
             erode_ab,
             erode_ba,
@@ -778,10 +769,6 @@ impl NoiseGen {
                 strata_amount: st.amount,
                 strata_steps: st.steps,
                 strata_tilt: st.tilt,
-                paint_zones: u32::from(self.zone_paint),
-                _pad0: 0,
-                _pad1: 0,
-                _pad2: 0,
                 zones: std::array::from_fn(|b| (&p.zones[b]).into()),
             }),
         );
@@ -823,26 +810,18 @@ impl NoiseGen {
 
     /// Upload the rasterized painting.
     ///
-    /// Two writes, to two places, because the band masks have to reach a kernel
-    /// that has no spare binding left: they go into the tail of the filter's
-    /// parameter buffer, and the ground and smooth channels into a buffer of
-    /// their own. A dead channel is not uploaded and not read — the header flag
-    /// and the dispatch conditions below see to that — so an unpainted document
-    /// moves no mask bytes at all.
+    /// One write to one buffer, and only when something was painted: an
+    /// unpainted document moves no mask bytes at all. This used to be two
+    /// writes to two places, because the band masks had to reach a kernel with
+    /// no spare binding and rode in the tail of its parameter block. The bands
+    /// are gone and so is that arrangement — the erosion filter no longer reads
+    /// paint, and its parameter buffer is a plain fixed-size header again.
     pub fn upload_paint(&mut self, queue: &wgpu::Queue, masks: &Masks) {
-        self.zone_paint = masks.has_zones();
-        if self.zone_paint {
-            queue.write_buffer(
-                &self.fp_buf,
-                ZONE_MASK_OFFSET,
-                bytemuck::cast_slice(masks.slice(2, CHANNELS)),
-            );
-        }
         if masks.has(0) || masks.has(1) {
             queue.write_buffer(
                 &self.paint_mask_buf,
                 0,
-                bytemuck::cast_slice(masks.slice(0, 2)),
+                bytemuck::cast_slice(masks.slice(0, CHANNELS)),
             );
         }
     }

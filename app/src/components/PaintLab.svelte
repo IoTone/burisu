@@ -1,9 +1,9 @@
 <script>
   // The brush.
   //
-  // Five targets, three numbers, one polarity. That is the whole panel, and it
+  // Two brushes, three numbers, one polarity. That is the whole panel, and it
   // is the whole brush: size, edge and amount are all a radial brush has, and
-  // the target list is closed because the engine defines it.
+  // both brushes are signed, so two buttons carry four verbs.
   //
   // The ± toggle is the piece worth explaining. The document stores one signed
   // number, because a signed number is what the mask multiplies by — but a
@@ -22,22 +22,21 @@
   // from its neighbours. These are titles, not captions: the button says the
   // word, and hovering says why you would press it.
   const WHY = {
-    ground: 'Raise or carve the land itself',
-    smooth: 'Soften what is already there',
-    lowland: "Apply the lowland band's erosion here",
-    montane: "Apply the montane band's erosion here",
-    alpine: "Apply the alpine band's erosion here",
+    ground: 'Move the ground up or down',
+    smooth: 'Soften or sharpen what is already there',
   };
 
-  // What ± means, per target. Not the same verb twice: raising ground and
-  // claiming it for a band are different acts, and a panel that called both
-  // "add" would be naming the arithmetic rather than the result.
+  // What the panel calls each target. The stored words are `ground` and
+  // `smooth`, unchanged, because renaming them in the document would cost every
+  // saved scene its painting to buy nothing.
+  const NAME = { ground: 'height', smooth: 'relief' };
+
+  // What ± means, per brush. Named for the result rather than the arithmetic:
+  // "carve" and "sharpen" are both the minus half and they are not the same
+  // act, so the panel says which one you are about to do.
   const VERB = {
     ground: ['raise', 'carve'],
-    smooth: ['soften', 'soften'],
-    lowland: ['apply here', 'keep out'],
-    montane: ['apply here', 'keep out'],
-    alpine: ['apply here', 'keep out'],
+    smooth: ['soften', 'sharpen'],
   };
 
   let paint = $derived($snapshot?.paint);
@@ -58,9 +57,9 @@
   const setStrength = (v) => send({ flow: subtracting ? -v : v });
   const setPolarity = (minus) => send({ flow: minus ? -strength : strength });
 
-  // Switching target keeps the magnitude. It does not keep the sign, because
-  // `smooth` has no negative half and the engine would strip it anyway — so the
-  // panel shows what the engine will hold rather than a toggle that snaps back.
+  // Switching brush keeps both the magnitude and the sign: both brushes are
+  // signed and ± means the same *direction* on each — more of the thing, or
+  // less of it — so there is nothing to reset and nothing that snaps back.
   function pick(word) {
     send({ target: word, armed: true });
   }
@@ -69,7 +68,7 @@
 <div class="chips">
   <button
     class:active={paint?.armed}
-    title="b — while armed, dragging in the viewport paints. Any other mouse button still orbits."
+    title="b — while armed, dragging in the viewport paints and [ ] resize the brush. Any other mouse button still orbits."
     onclick={() => send({ armed: !paint?.armed })}>
     {paint?.armed ? '● painting' : '○ paint'}
   </button>
@@ -82,7 +81,7 @@
 <div class="chips targets">
   {#each LIMITS.targets as t}
     <button class:active={target === t.word} title={WHY[t.word]} onclick={() => pick(t.word)}>
-      {t.word}{#if counts[t.word]}<span class="n">{counts[t.word]}</span>{/if}
+      {NAME[t.word]}{#if counts[t.word]}<span class="n">{counts[t.word]}</span>{/if}
     </button>
   {/each}
 </div>
@@ -94,8 +93,8 @@
     <button class:active={subtracting} title={VERB[target][1]}
       onclick={() => setPolarity(true)}>−</button>
     <!-- The verb, not the number. The slider below already says the number, and
-         ± means something different on ground than on a band — so the one thing
-         worth putting here is the thing the symbol alone does not tell you. -->
+         − means "carve" on one brush and "sharpen" on the other — so the one
+         thing worth putting here is what the symbol alone cannot tell you. -->
     <span class="reads">{VERB[target][subtracting ? 1 : 0]}</span>
   </div>
 {/if}
@@ -121,18 +120,17 @@
 {#if counts[target]}
   <div class="chips">
     <button class="danger" onclick={() => clearPaint(target)}>
-      clear {target}
+      clear {NAME[target]}
     </button>
   </div>
 {/if}
 
 <p class="muted small">
   {#if paint?.armed}
-    Drag on the ground to paint. Any other mouse button orbits; a whole drag is
-    one undo step.
+    Drag to paint · [ ] resize · any other button orbits
   {:else}
-    Strokes are kept in the scene, not baked in — the generator, the beds, the
-    gullies and the plants all stay live underneath.
+    Strokes stay live: the generator, beds, gullies and plants all run under
+    them. A preset clears them.
   {/if}
 </p>
 

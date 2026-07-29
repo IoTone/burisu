@@ -480,31 +480,42 @@ fn recipe(id: &str) -> Recipe {
 pub fn scene_preset(id: &str, scene: &Scene) -> Vec<Command> {
     let r = recipe(id);
     let existing = scene.objects.iter().find_map(|o| match &o.kind {
-        ObjectKind::Terrain {
-            source,
-            size,
-            paint,
-            ..
-        } => Some((
+        ObjectKind::Terrain { source, size, .. } => Some((
             o.id,
             *size,
             match source {
                 TerrainSource::Procedural(p) => p.seed,
                 TerrainSource::ImportedPng { .. } => 0,
             },
-            paint.clone(),
         )),
         _ => None,
     });
-    // The seed and the resolution survive a preset, and so does the painting —
-    // for the stronger reason. A preset is a proposal about *rules*, and paint
-    // is the one part of the document that is not a rule but a decision; a
-    // button that silently threw away hand work would be a button nobody could
-    // press to see what it did.
-    let (id_of, size, seed, paint) = match existing {
-        Some((i, s, seed, paint)) => (Some(i), s, seed, paint),
-        None => (None, 256, 0, Vec::new()),
+    // The seed and the resolution survive a preset. **The painting does not.**
+    //
+    // A preset is a whole landscape, not a set of sliders: a different
+    // generator, different relief, a different waterline. Strokes are placed
+    // against the ground that was under them, and that ground is exactly what a
+    // preset replaces — so kept, they land on features that no longer exist,
+    // which reads as the preset being broken rather than as the paint being
+    // stale. Clearing is also the reversible choice: it is one undo, and it is
+    // visible, where a stroke silently sitting on the wrong ridge is neither.
+    let (id_of, size, seed) = match existing {
+        Some((i, s, seed)) => (Some(i), s, seed),
+        None => (None, 256, 0),
     };
+    let paint = Vec::new();
+
+    // The erosion regions sit where the palette changes colour, so a preset
+    // that picks a palette picks the lines with it. Left at the defaults, a
+    // desert scene banded its erosion at verdant's treeline and snowline —
+    // 0.55 and 0.74 against sand that stops at 0.52 and caprock that starts at
+    // 0.45 — so the region you were tuning was not the region you could see.
+    let erosion = r.erosion.map(|mut e| {
+        let [lo, hi] = crate::material_bands(r.material);
+        e.treeline = lo;
+        e.snowline = hi;
+        e
+    });
 
     let kind = ObjectKind::Terrain {
         source: TerrainSource::Procedural(NoiseParams {
@@ -518,7 +529,7 @@ pub fn scene_preset(id: &str, scene: &Scene) -> Vec<Command> {
         height_scale: r.height_scale,
         material: r.material.into(),
         strata: r.strata,
-        erosion: r.erosion,
+        erosion,
         vegetation: r.vegetation,
         thermal_passes: r.thermal,
         hydraulic_passes: r.hydraulic,
@@ -606,6 +617,76 @@ mod tests {
     fn apply(doc: &mut Document, id: &str) {
         for c in scene_preset(id, &doc.scene) {
             doc.dispatch(c).unwrap();
+        }
+    }
+
+    /// A preset replaces the ground the strokes were placed against, so it
+    /// takes the strokes with it. Kept, they would sit on features that no
+    /// longer exist — which reads as the preset being broken rather than as
+    /// the paint being stale — and it is one undo away either way.
+    #[test]
+    fn a_preset_clears_the_painting() {
+        use crate::paint::{Brush, PaintTarget, Stroke};
+        let mut doc = doc_with_terrain();
+        let id = doc.scene.objects[0].id;
+        doc.dispatch(Command::Paint {
+            id,
+            strokes: vec![Stroke {
+                target: PaintTarget::Ground,
+                brush: Brush::default(),
+                points: vec![[0.5, 0.5]],
+            }],
+        })
+        .unwrap();
+        let painted = matches!(
+            &doc.scene.objects[0].kind,
+            ObjectKind::Terrain { paint, .. } if !paint.is_empty()
+        );
+        assert!(painted, "the stroke did not land");
+
+        let steps = scene_preset("canyon", &doc.scene).len();
+        apply(&mut doc, "canyon");
+        let ObjectKind::Terrain { paint, .. } = &doc.scene.objects[0].kind else {
+            unreachable!()
+        };
+        assert!(paint.is_empty(), "a preset kept {} strokes", paint.len());
+
+        // …and it is ordinary history, not a one-way door: undoing the preset
+        // brings the strokes back. The app wraps a preset in one group, so
+        // this is one Ctrl-Z there; here it is one per command.
+        for _ in 0..steps {
+            doc.undo().expect("a preset is undoable");
+        }
+        let ObjectKind::Terrain { paint, .. } = &doc.scene.objects[0].kind else {
+            unreachable!()
+        };
+        assert_eq!(paint.len(), 1, "undo did not bring the painting back");
+    }
+
+    /// A preset's erosion regions have to sit where its own palette changes
+    /// colour. Left at the shared defaults they sat at verdant's two lines
+    /// whatever palette the preset chose, so on a desert or arctic scene the
+    /// region you were tuning was not the region you could see.
+    #[test]
+    fn every_preset_bands_where_its_palette_changes() {
+        for preset in SCENE_PRESETS {
+            let name = preset.id;
+            let mut doc = doc_with_terrain();
+            apply(&mut doc, name);
+            let ObjectKind::Terrain {
+                material, erosion, ..
+            } = &doc.scene.objects[0].kind
+            else {
+                unreachable!()
+            };
+            let Some(e) = erosion else { continue };
+            let [lo, hi] = crate::material_bands(material);
+            assert!(
+                (e.treeline - lo).abs() < 1e-6 && (e.snowline - hi).abs() < 1e-6,
+                "{name} paints {material} but bands at ({}, {}) instead of ({lo}, {hi})",
+                e.treeline,
+                e.snowline
+            );
         }
     }
 

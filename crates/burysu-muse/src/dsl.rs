@@ -28,30 +28,32 @@ Each action is an object with an "op" field:
 {"op":"bedding","off":<bool>,"amount":<0-1>,"steps":<2-48>,"tilt":<-1.5..1.5>}
 {"op":"plants","off":<bool>,"density":<0-5>,"size":<0.2-3>,"bare_flats":<0-1>,
    "steep_limit":<0.3-1.6>}
-{"op":"filter","off":<bool>,"on":<bool>,"zone":"lowland"|"montane"|"alpine",
+{"op":"filter","off":<bool>,"on":<bool>,"zone":"valley"|"hillside"|"summit",
    "strength":<0-2>,"protect_flats":<0-2>,"sediment":<0-1>,
    "gully_size":<0.01-1>,"concentration":<-1..1>,
    "treeline":<0-1>,"snowline":<0-1>,"blend":<0.005-0.4>}
-   The filter carves in three altitude bands. strength, protect_flats and
-   sediment are per band: with no "zone" they apply to all three and "off"
-   removes the filter, with one they apply to that band and "off"/"on"
-   switch it. gully_size, concentration and the two lines are always shared
-   and ignore "zone".
+   The filter carves in three altitude regions, named for where on a hill
+   they sit: the valley floors, the hillsides above them, and the summits. strength,
+   protect_flats and sediment are per region: with no "zone" they apply to all
+   three and "off" removes the filter, with one they apply to that region and
+   "off"/"on" switch it. gully_size, concentration and the two lines
+   ("treeline", "snowline" — where floor gives way to slope and slope to
+   crest) are always shared and ignore "zone".
 {"op":"water","level":"valley_floor"|"shallow"|"deep"|{"absolute":<0-1>}}
 {"op":"set_water","level":<same as water>}   moves the water instead of adding
 {"op":"sky","preset":"clear-day"|"dusk"|"night"|"overcast"}
 {"op":"material","material":"verdant"|"desert"|"volcanic"|"arctic"}
 {"op":"erode","kind":"thermal"|"hydraulic","amount":"light"|"medium"|"heavy",
    "passes":<int|null>}   "passes" is an exact count and wins over "amount"
-{"op":"paint","target":"ground"|"smooth"|"lowland"|"montane"|"alpine",
+{"op":"paint","target":"ground"|"smooth",
    "radius":<0.01-0.5>,"hardness":<0-1>,"flow":<-1..1>,"path":[[u,v],...]}
 {"op":"paint","clear":true,"target":<one of the above|null>}
-   Paint puts a brush stroke on the map. "ground" raises where flow is
-   positive and carves where it is negative; "smooth" softens and ignores the
-   sign; the three band names say *where that erosion band applies*, positive
-   claiming the ground for it and negative giving it up. u and v run 0-1 across
-   the map. Prefer a slider over a stroke unless the request is about a
-   *place* — "no gullies on the plateau" is paint, "deeper gullies" is not.
+   Paint puts a brush stroke on the map. Two brushes, both signed: "ground"
+   raises where flow is positive and carves where it is negative, "smooth"
+   softens where it is positive and sharpens where it is negative. u and v run
+   0-1 across the map. Prefer a slider over a stroke unless the request is
+   about a *place* — "flatten the ridge by the lake" is paint, "gentler hills"
+   is not.
 {"op":"object","shape":"sphere"|"cube"|"cylinder"|"cone"|"torus","count":<1-32>}
 {"op":"flyby","kind":"orbit"|"flyover"|"through_valley","duration_s":<float>}
 {"op":"move","id":<int>,"to":[x,y,z]}   {"op":"move","id":<int>,"by":[x,y,z]}
@@ -383,32 +385,35 @@ impl Material {
     }
 }
 
-/// One of the erosion filter's three altitude bands. Named for what the band
-/// *is* rather than for the colour it usually wears, because the colour comes
-/// from the material palette and an arctic palette has no green lowland.
+/// One of the erosion filter's three altitude regions, named for where on a
+/// hillside it sits rather than for what grows there. Trees and snow are
+/// climate; rock is not, and neither is where its debris ends up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Zone {
-    Lowland,
-    Montane,
-    Alpine,
+    #[serde(alias = "lowland", alias = "floor")]
+    Valley,
+    #[serde(alias = "montane", alias = "slope")]
+    Hillside,
+    #[serde(alias = "alpine", alias = "crest")]
+    Summit,
 }
 
 impl Zone {
     pub fn word(self) -> &'static str {
         match self {
-            Zone::Lowland => "lowland",
-            Zone::Montane => "montane",
-            Zone::Alpine => "alpine",
+            Zone::Valley => "valley",
+            Zone::Hillside => "hillside",
+            Zone::Summit => "summit",
         }
     }
 
     /// Index into `ErosionFilter::zones`.
     pub fn index(self) -> usize {
         match self {
-            Zone::Lowland => burysu_core::LOWLAND,
-            Zone::Montane => burysu_core::MONTANE,
-            Zone::Alpine => burysu_core::ALPINE,
+            Zone::Valley => burysu_core::VALLEY,
+            Zone::Hillside => burysu_core::HILLSIDE,
+            Zone::Summit => burysu_core::SUMMIT,
         }
     }
 
@@ -416,13 +421,14 @@ impl Zone {
     /// that name it by where it sits rather than by what it is.
     pub fn from_word(w: &str) -> Option<Self> {
         Some(match w {
-            "lowland" | "lowlands" | "low" | "valley" | "valleys" | "green" | "below" => {
-                Zone::Lowland
-            }
-            "montane" | "mid" | "middle" | "slopes" | "brown" | "rock" => Zone::Montane,
-            "alpine" | "high" | "peaks" | "summit" | "summits" | "snow" | "white" | "above" => {
-                Zone::Alpine
-            }
+            // The three regions, plus the words people reach for. Earlier
+            // spellings still parse — they named the same three places.
+            "valley" | "valleys" | "floor" | "floors" | "bottom" | "bottoms" | "low"
+            | "lowland" | "lowlands" | "below" => Zone::Valley,
+            "hillside" | "hillsides" | "slope" | "slopes" | "side" | "sides" | "flank"
+            | "flanks" | "mid" | "middle" | "montane" => Zone::Hillside,
+            "summit" | "summits" | "crest" | "crests" | "ridge" | "ridges" | "top" | "tops"
+            | "peak" | "peaks" | "high" | "above" | "alpine" => Zone::Summit,
             _ => return None,
         })
     }

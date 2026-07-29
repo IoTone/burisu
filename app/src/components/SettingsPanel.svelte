@@ -1,6 +1,6 @@
 <script>
   // The right column: everything that shapes the scene, in the order the
-  // engine applies it. Scene → land → material → sky → objects → camera.
+  // engine applies it: scene → land → paint → material → sky → camera.
   //
   // This replaces both the header's mode palettes and the three Lab
   // takeovers. The Labs had an Apply/Cancel pair; a panel that is always open
@@ -13,7 +13,7 @@
   // because a drag routinely ends with the cursor outside the column.
   import { onMount } from 'svelte';
   import {
-    snapshot, addObject, dispatch, editTerrain, setSky, applySkyPreset, flyby,
+    snapshot, addObject, editTerrain, setSky, applySkyPreset, flyby,
     beginGesture, endGesture,
   } from '../engine.js';
   import Section from './Section.svelte';
@@ -22,7 +22,6 @@
   import PaintLab from './PaintLab.svelte';
   import MaterialLab from './MaterialLab.svelte';
   import SkyLab from './SkyLab.svelte';
-  import ObjectsDrawer from './ObjectsDrawer.svelte';
 
   // Object pebbles: kind payloads in command wire format, with the height each
   // one wants to sit at.
@@ -42,17 +41,11 @@
     ['through_valley', '⇢ valley'],
   ];
 
-  let selected = $derived(
-    $snapshot?.selected != null
-      ? $snapshot.scene.objects.find((o) => o.id === $snapshot.selected)
-      : null
-  );
-
   // Three open at boot: a starting point, the ground, and what it is made of.
   // Everything else is one click away and stays shut until asked for.
   let open = $state({
     scene: true, land: true, paint: false, material: true,
-    sky: false, objects: false, camera: false,
+    sky: false, camera: false,
   });
 
   onMount(() => {
@@ -83,11 +76,13 @@
     {#snippet children()}<TerrainLab />{/snippet}
   </Section>
 
-  <!-- After Land and before Material, which is where it acts: two of the five
-       channels move the ground before the beds are laid, and the other three
-       tell the erosion bands where they apply. Its own section rather than a
-       corner of Land, because it is a tool you pick up and put down, and Land
-       is a stack of settings that are always on. -->
+  <!-- Its own section rather than a corner of Land: it is a tool you pick up
+       and put down, and Land is a stack of settings that are always on.
+
+       Both brushes act *early* — right after the generator, before the beds
+       are laid and the gullies cut — so what you paint gets weathered and
+       coloured by everything below it rather than sitting on top. That is why
+       a raised ridge grows its own gullies and its own snowline. -->
   <Section title="Paint" bind:open={open.paint}>
     {#snippet children()}<PaintLab />{/snippet}
   </Section>
@@ -106,26 +101,6 @@
         {/each}
       </div>
       <SkyLab />
-    {/snippet}
-  </Section>
-
-  <Section title="Objects" bind:open={open.objects}>
-    {#snippet children()}
-      <div class="chips">
-        <button disabled={!selected}
-          onclick={() => dispatch({ cmd: 'duplicate_object', id: selected.id })}>duplicate</button>
-        <button disabled={!selected}
-          onclick={() => dispatch({ cmd: 'set_hidden', id: selected.id, hidden: !selected.hidden })}>
-          {selected?.hidden ? 'show' : 'hide'}
-        </button>
-        <button disabled={!selected}
-          onclick={() => dispatch({ cmd: 'set_locked', id: selected.id, locked: !selected.locked })}>
-          {selected?.locked ? 'unlock' : 'lock'}
-        </button>
-        <button class="danger" disabled={!selected}
-          onclick={() => dispatch({ cmd: 'remove_object', id: selected.id })}>delete</button>
-      </div>
-      <ObjectsDrawer />
     {/snippet}
   </Section>
 

@@ -170,8 +170,8 @@ pub fn print_action_with(a: &Action, p: Precision) -> String {
             blend,
         } => {
             w.word("filter");
-            // The band first: it is what `off`/`on` attach to, and reading
-            // `filter zone=alpine off` left to right says what happened.
+            // The region first: it is what `off`/`on` attach to, and reading
+            // `filter zone=summit off` left to right says what happened.
             if let Some(z) = zone {
                 w.pair("zone", z.word());
             }
@@ -182,8 +182,8 @@ pub fn print_action_with(a: &Action, p: Precision) -> String {
             w.opt_num("concentration", *concentration);
             w.opt_num("sediment", *sediment);
             w.opt_num("protect", *protect_flats);
-            w.opt_num("treeline", *treeline);
-            w.opt_num("snowline", *snowline);
+            w.opt_num("lower", *treeline);
+            w.opt_num("upper", *snowline);
             w.opt_num("blend", *blend);
         }
         Action::Paint {
@@ -488,11 +488,13 @@ mod tests {
         "plants density=2.5 size=1.25 bare=0.3 steep=1.1",
         "filter",
         "filter off",
-        "filter zone=alpine on strength=1.5 protect=0.25 sediment=0.8",
-        "filter gully=0.075 concentration=-0.7 treeline=0.35 snowline=0.68 blend=0.06",
-        "filter zone=lowland off",
+        "filter zone=summit on strength=1.5 protect=0.25 sediment=0.8",
+        "filter gully=0.075 concentration=-0.7 lower=0.35 upper=0.68 blend=0.06",
+        // The biome spellings this replaced still parse.
+        "filter treeline=0.35 snowline=0.68",
+        "filter zone=valley off",
         "paint clear",
-        "paint clear alpine",
+        "paint clear smooth",
         "paint ground radius=0.08 hardness=0.4 flow=0.7 0.25,0.5",
         "paint montane flow=-1 0.1,0.2 0.3,0.4 0.5,0.6",
         "paint 0.5,0.5",
@@ -712,7 +714,7 @@ mod tests {
             };
             assert_eq!(shape, s);
         }
-        for z in [Zone::Lowland, Zone::Montane, Zone::Alpine] {
+        for z in [Zone::Valley, Zone::Hillside, Zone::Summit] {
             let line = format!("filter zone={}", z.word());
             let Action::Filter { zone, .. } = parse_line(&line).unwrap().unwrap() else {
                 panic!("not a filter")
