@@ -72,7 +72,7 @@ struct VegParams {
     water_level: f32,
     bare_flats: f32,
     steep_limit: f32,
-    _pad4: f32,
+    shore: f32,
     mix: [f32; 4],
     /// The material's own layer windows, `[alt0, alt1, slope0, slope1]` each.
     /// The kernel evaluates exactly the blend the fragment shader does and
@@ -123,6 +123,9 @@ pub struct PlacementKey {
     pub bare_flats: f32,
     /// Multiplier on every species' own steepness limit.
     pub steep_limit: f32,
+    /// Shore width, as a multiple of the built-in beach band — plants stop
+    /// where the sand starts, so widening one widens the other.
+    pub shore: f32,
     pub mix: [f32; 3],
     /// The material's layer windows — changing the palette moves where the
     /// ground cover is, so it has to move the plants.
@@ -426,7 +429,7 @@ impl Vegetation {
                 water_level: key.water_level,
                 bare_flats: key.bare_flats,
                 steep_limit: key.steep_limit,
-                _pad4: 0.0,
+                shore: key.shore,
                 mix: [key.mix[0], key.mix[1], key.mix[2], 0.0],
                 windows: key.windows,
                 range: [0.0, 1.0],

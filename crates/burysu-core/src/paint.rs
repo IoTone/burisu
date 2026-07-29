@@ -518,7 +518,26 @@ pub fn apply_ground(data: &mut [f32], size: u32, masks: &Masks, span: f32) {
 /// A box rather than a Gaussian because the mask already controls the reach:
 /// painting a wider stroke, or the same stroke twice, is how you ask for more
 /// smoothing, and a wider kernel would be a second control for the same thing.
+/// How many times the relief kernel runs.
+///
+/// One pass of a nine-tap average at [`SMOOTH_RATE`] takes local relief to
+/// about 62% of what it was — a real change, and far too small to be a *tool*.
+/// A brush you have to stroke six times before you can see it did anything is
+/// a brush people conclude is broken. Four passes reach 36%, which is
+/// unmistakably softer while still leaving the landform intact.
+///
+/// Iteration rather than a wider kernel or a higher rate: a wider kernel costs
+/// taps quadratically, and a rate near one overshoots into ringing on the
+/// sharpen half, where the same pass runs backwards.
+pub const SMOOTH_PASSES: u32 = 4;
+
 pub fn apply_smooth(data: &mut [f32], size: u32, masks: &Masks) {
+    for _ in 0..SMOOTH_PASSES {
+        apply_smooth_once(data, size, masks);
+    }
+}
+
+fn apply_smooth_once(data: &mut [f32], size: u32, masks: &Masks) {
     if !masks.has(1) {
         return;
     }

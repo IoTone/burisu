@@ -105,7 +105,7 @@ Separate multiple commands with newlines or `;`.
 
 ```
 terrain <style> [scale=<scale>] [seed=<n>]
-water [level=<level>]
+water [level=<level>] [shore=<n>]
 sky <preset>
 material <name>
 erode [<kind>] [<amount>]
@@ -137,6 +137,20 @@ number — `valley_floor` is the 30th percentile of the current heightmap,
 water                      # fills to the valley floor of whatever terrain exists
 water level=deep
 water level=0.42
+```
+
+**Shore** (`shore=`, also spelled `beach=`) multiplies how far the beach
+reaches: the sand, the flat apron the swash planes under it, and the bands
+where nothing erodes and nothing takes root. A multiplier, not a width —
+steepness still decides how much of it any stretch of coast gets, so a cliff
+stays bare at every setting. `0` removes the sand entirely; the range runs to
+`3`. **Left out, it does not move**, so a line that only changes the level
+leaves a widened beach alone.
+
+```
+water shore=2.4            # a broad dissipative strand
+water deep shore=0         # rock straight into the water
+level shore=1.5            # move the beach without moving the water
 ```
 
 **Sky presets**: `clear-day` (day, sunny, noon) · `dusk` (sunset, evening,
@@ -330,6 +344,7 @@ plants [off] [density=0.85] [size=1.0] [bare=0.4]
 level level=0.42            # moves the water that is there
 level deep                  # …including by semantic name
 water level=0.42            # adds one if there is none, otherwise moves it
+water shore=2.4             # widen the beach, leaving the level where it is
 ```
 
 `structure` is the one that changes what kind of *place* the map is: fractal

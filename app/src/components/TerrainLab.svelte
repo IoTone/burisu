@@ -4,7 +4,7 @@
   import {
     snapshot, editTerrain, exportHeightmap, importHeightmapFile,
     beginGesture, endGesture, captureCoalesce,
-    firstWater, setWaterLevel, toggleWater, landShapes,
+    firstWater, editWater, toggleWater, landShapes,
   } from '../engine.js';
   import {
     burysu_erosion_defaults, burysu_strata_defaults, burysu_vegetation_defaults,
@@ -150,6 +150,21 @@
   // lowland and a desert has no treeline, and neither changes where debris
   // ends up.
   const BANDS = ['valley', 'hillside', 'summit'];
+  // A palette with only one visible colour change gets that line twice, which
+  // the filter reads as *two* regions — the middle weight is identically zero
+  // everywhere and the other two still sum to one. Three of the four palettes
+  // are like that: four colours each, but only two of them gated on altitude.
+  // So the panel shows two chips and one boundary, because that is what is
+  // there. See `material_bands`.
+  let collapsed = $derived(
+    !!erosion && Math.abs(erosion.snowline - erosion.treeline) < 1e-4
+  );
+  let liveBands = $derived(collapsed ? [0, 2] : [0, 1, 2]);
+  // Switching to a two-region palette while the middle tab is open would leave
+  // you editing a region that is not there.
+  $effect(() => {
+    if (!liveBands.includes(band)) band = liveBands[liveBands.length - 1];
+  });
   let band = $state(1);
   let shape = $derived(erosion?.zones?.[band]?.shape ?? null);
   const editShape = (mutate) => editErosion((e) => mutate(e.zones[band].shape));
@@ -226,10 +241,10 @@
   // The water level is a different object, so it cannot ride in the terrain
   // queue — but it must not cancel it either. Its own timer.
   let waterTimer;
-  function editWater(level) {
+  function queueWater(patch) {
     clearTimeout(waterTimer);
     const coalesce = captureCoalesce();
-    waterTimer = setTimeout(() => setWaterLevel($snapshot, level, coalesce), 150);
+    waterTimer = setTimeout(() => editWater($snapshot, patch, coalesce), 150);
   }
 
   function toggleErosion() {
@@ -355,13 +370,26 @@
       <label>level <b>{water.kind.WaterPlane.level.toFixed(2)}</b>
         <input type="range" min="0" max="1" step="0.005"
           value={water.kind.WaterPlane.level}
-          oninput={(e) => editWater(+e.target.value)} />
+          oninput={(e) => queueWater({ level: +e.target.value })} />
+      </label>
+      <label>beach <b>{(water.kind.WaterPlane.shore ?? 1).toFixed(2)}×</b>
+        <input type="range" min="0" max="3" step="0.05"
+          value={water.kind.WaterPlane.shore ?? 1}
+          oninput={(e) => queueWater({ shore: +e.target.value })} />
       </label>
       <p class="muted small">
         A fraction of the terrain's own height range, so 0 is the lowest ground
         on the map and 1 the highest — the same number means the same thing
         after a regenerate. The material follows it: sand and wet rock on
         gentle shores, and altitude measured from the waterline up.
+      </p>
+      <p class="muted small">
+        Beach multiplies how far the shore reaches — the sand, the flat apron
+        under it, and the bands where nothing erodes and nothing grows, which
+        move together or the sand ends up painted across a hillside. A
+        multiplier, not a width: steepness still decides how much of it any
+        stretch of coast gets, so a cliff stays bare at every setting and 0
+        takes the sand away entirely.
       </p>
     {:else}
       <p class="muted small">
@@ -420,11 +448,12 @@
     </div>
     {#if erosion && shape}
       <div class="chips bands">
-        {#each BANDS as name, i}
+        {#each liveBands as i}
+          {@const name = BANDS[i]}
           <button
             class:active={band === i}
             class:disabled={!erosion.zones[i].on}
-            title={erosion.zones[i].on ? `edit the ${name} band` : `the ${name} band is off`}
+            title={erosion.zones[i].on ? `edit the ${name} region` : `the ${name} region is off`}
             onclick={() => (band = i)}>{name}</button>
         {/each}
         <button class="toggle" onclick={() => toggleBand(band)}>
@@ -474,14 +503,24 @@
         <input type="range" min="0" max="0.6" step="0.01" value={erosion.rounding}
           oninput={(e) => editErosion((q) => (q.rounding = +e.target.value))} />
       </label>
-      <label>valley · hillside <b>{(erosion.treeline * 100).toFixed(0)}%</b>
-        <input type="range" min="0" max="1" step="0.01" value={erosion.treeline}
-          oninput={(e) => editErosion((q) => (q.treeline = +e.target.value))} />
-      </label>
-      <label>hillside · summit <b>{(erosion.snowline * 100).toFixed(0)}%</b>
-        <input type="range" min="0" max="1" step="0.01" value={erosion.snowline}
-          oninput={(e) => editErosion((q) => (q.snowline = +e.target.value))} />
-      </label>
+      {#if collapsed}
+        <label>valley · summit <b>{(erosion.treeline * 100).toFixed(0)}%</b>
+          <input type="range" min="0" max="1" step="0.01" value={erosion.treeline}
+            oninput={(e) => editErosion((q) => {
+              q.treeline = +e.target.value;
+              q.snowline = +e.target.value;
+            })} />
+        </label>
+      {:else}
+        <label>valley · hillside <b>{(erosion.treeline * 100).toFixed(0)}%</b>
+          <input type="range" min="0" max="1" step="0.01" value={erosion.treeline}
+            oninput={(e) => editErosion((q) => (q.treeline = +e.target.value))} />
+        </label>
+        <label>hillside · summit <b>{(erosion.snowline * 100).toFixed(0)}%</b>
+          <input type="range" min="0" max="1" step="0.01" value={erosion.snowline}
+            oninput={(e) => editErosion((q) => (q.snowline = +e.target.value))} />
+        </label>
+      {/if}
       <p class="muted small">
         Rock is stripped from the <em>summit</em>, carried down the
         <em>hillside</em>, and dropped in the <em>valley</em> — which is why

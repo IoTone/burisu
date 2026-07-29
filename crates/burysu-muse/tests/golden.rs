@@ -64,7 +64,7 @@ fn satisfied_by(want: &Want, a: &Action) -> bool {
         (Want::Terrain(s, sc), Action::Terrain { style, scale, .. }) => {
             style == s && sc.map(|x| x == *scale).unwrap_or(true)
         }
-        (Want::Water(l), Action::Water { level }) => level == l,
+        (Want::Water(l), Action::Water { level, .. }) => level == l,
         (Want::Sky(p), Action::Sky { preset }) => preset == p,
         (Want::Material(m), Action::Material { material }) => material == m,
         (Want::Erode(k, am), Action::Erode { kind, amount, .. }) => kind == k && amount == am,

@@ -211,17 +211,30 @@ export function firstWater(snap) {
  * highest, so the same number means the same thing after the terrain is
  * regenerated at a different scale.
  */
-export function setWaterLevel(snap, level, coalesce = false) {
+/**
+ * Edit the water plane. `patch` names only the fields that move; everything
+ * else is carried over from the object that is already there.
+ *
+ * `set_kind` replaces the whole kind, so spelling one field means the others
+ * take their serde defaults — moving the level would silently reset the shore
+ * back to 1.
+ */
+export function editWater(snap, patch, coalesce = false) {
   const w = firstWater(snap);
   if (!w) return;
-  burysu_set_kind(w.id, JSON.stringify({ WaterPlane: { level } }), coalesce);
+  const kind = { WaterPlane: { ...w.kind.WaterPlane, ...patch } };
+  burysu_set_kind(w.id, JSON.stringify(kind), coalesce);
+}
+
+export function setWaterLevel(snap, level, coalesce = false) {
+  editWater(snap, { level }, coalesce);
 }
 
 /** Flood or drain the scene. */
 export function toggleWater(snap) {
   const w = firstWater(snap);
   if (w) dispatch({ cmd: 'remove_object', id: w.id });
-  else addObject('water', { WaterPlane: { level: 0.35 } }, 0);
+  else addObject('water', { WaterPlane: { level: 0.35, shore: 1 } }, 0);
 }
 
 // A pointer held down inside a Lab is one gesture, and one gesture is one

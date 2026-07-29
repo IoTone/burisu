@@ -26,7 +26,7 @@
   // Object pebbles: kind payloads in command wire format, with the height each
   // one wants to sit at.
   const PEBBLES = [
-    ['water', { WaterPlane: { level: 0.35 } }, 0],
+    ['water', { WaterPlane: { level: 0.35, shore: 1 } }, 0],
     ['ground', 'GroundPlane', 0],
     ['sphere', 'Sphere', 0.9],
     ['cube', 'Cube', 0.8],

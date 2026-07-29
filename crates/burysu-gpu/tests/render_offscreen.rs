@@ -25,7 +25,31 @@ fn offscreen_frame_contains_terrain() {
     };
     let mut renderer = renderer;
 
+    use burysu_core::{Command, Document, NoiseParams, ObjectKind, TerrainSource, Transform};
     let camera = OrbitCamera::default();
+
+    // The scene is stated rather than inherited from the renderer's boot
+    // state, so the empty frame below is the *same* scene with the terrain
+    // taken out and nothing else different.
+    let mut doc = Document::default();
+    doc.dispatch(Command::AddObject {
+        name: "terrain".into(),
+        kind: ObjectKind::Terrain {
+            source: TerrainSource::Procedural(NoiseParams::default()),
+            size: 256,
+            height_scale: 0.55,
+            material: "verdant".into(),
+            strata: None,
+            erosion: None,
+            vegetation: None,
+            thermal_passes: 0,
+            hydraulic_passes: 0,
+            paint: Vec::new(),
+        },
+        transform: Transform::default(),
+    })
+    .unwrap();
+    renderer.sync_scene(&doc.scene).unwrap();
     let pixels = pollster::block_on(renderer.render_offscreen(&camera, 0.0, false)).unwrap();
     assert_eq!(pixels.len(), 320 * 240 * 4);
 
@@ -35,17 +59,35 @@ fn offscreen_frame_contains_terrain() {
         pixels.chunks_exact(4).any(|px| px != first),
         "frame is a single flat color: {first:?}"
     );
-    // …and terrain actually covers part of it: count pixels that are not the
-    // sky clear color (sRGB-encoded ~[190, 210, 228]).
-    let non_sky = pixels
+
+    // …and terrain actually covers part of it.
+    //
+    // Measured against a frame of the *same scene with the terrain removed*,
+    // rather than against a hardcoded sky colour. The colour version counted
+    // pixels far from sRGB [190, ·, 228] and read those as terrain, which was
+    // true while the sky was a flat clear colour and stopped being true the
+    // day it became an atmosphere: a gradient sky is nowhere near its own
+    // midpoint at the top of the frame, so the sky counted as terrain and **an
+    // empty scene passed at a share of 1.00 against a 0.2 threshold**. Both of
+    // this test's failure modes passed on a frame with nothing in it — and the
+    // test file was never edited, so nothing in the diff pointed at it.
+    //
+    // Diffing against the empty frame cannot rot that way: it assumes nothing
+    // about what the sky looks like, only that terrain changes it.
+    let empty = Document::default();
+    renderer.sync_scene(&empty.scene).unwrap();
+    let sky_only = pollster::block_on(renderer.render_offscreen(&camera, 0.0, false)).unwrap();
+    let covered = pixels
         .chunks_exact(4)
-        .filter(|px| (px[0] as i32 - 190).abs() > 12 || (px[2] as i32 - 228).abs() > 12)
+        .zip(sky_only.chunks_exact(4))
+        .filter(|(a, b)| (0..3).any(|i| (a[i] as i32 - b[i] as i32).abs() > 8))
         .count();
-    let share = non_sky as f32 / (320.0 * 240.0);
+    let share = covered as f32 / (320.0 * 240.0);
     assert!(
         share > 0.2,
         "terrain covers only {share:.2} of the frame (expected > 0.2)"
     );
+    renderer.sync_scene(&doc.scene).unwrap();
 
     // Wireframe mode draws too, and differs from fill.
     let wire = pollster::block_on(renderer.render_offscreen(&camera, 0.0, true)).unwrap();
@@ -100,12 +142,7 @@ fn scene_mirror_renders_objects() {
     let terrain_only = pollster::block_on(renderer.render_offscreen(&camera, 0.0, false)).unwrap();
 
     add(&mut doc, "cube", ObjectKind::Cube, 0.8);
-    add(
-        &mut doc,
-        "water",
-        ObjectKind::WaterPlane { level: 0.35 },
-        0.0,
-    );
+    add(&mut doc, "water", ObjectKind::water(0.35), 0.0);
     renderer.sync_scene(&doc.scene).unwrap();
     let with_objects = pollster::block_on(renderer.render_offscreen(&camera, 0.0, false)).unwrap();
     assert_ne!(
@@ -438,7 +475,7 @@ fn hidden_terrain_does_not_move_the_water() {
     let water = |doc: &mut Document| {
         doc.dispatch(Command::AddObject {
             name: "water".into(),
-            kind: ObjectKind::WaterPlane { level: 0.4 },
+            kind: ObjectKind::water(0.4),
             transform: Transform::default(),
         })
         .unwrap();
@@ -663,7 +700,7 @@ fn water_reads_its_colour_from_the_terrain_beneath_it() {
     .unwrap();
     doc.dispatch(Command::AddObject {
         name: "water".into(),
-        kind: ObjectKind::WaterPlane { level: 0.30 },
+        kind: ObjectKind::water(0.30),
         transform: Transform::default(),
     })
     .unwrap();
@@ -679,7 +716,7 @@ fn water_reads_its_colour_from_the_terrain_beneath_it() {
     // shaded against the bed, everything that was already wet gets darker too.
     doc.dispatch(Command::SetKind {
         id: water_id,
-        kind: ObjectKind::WaterPlane { level: 0.42 },
+        kind: ObjectKind::water(0.42),
     })
     .unwrap();
     let deep = render(&mut renderer, &doc);
@@ -735,7 +772,7 @@ fn water_reads_its_colour_from_the_terrain_beneath_it() {
     // is legible in the open ocean.
     doc.dispatch(Command::SetKind {
         id: water_id,
-        kind: ObjectKind::WaterPlane { level: 1.0 },
+        kind: ObjectKind::water(1.0),
     })
     .unwrap();
     let flooded = render(&mut renderer, &doc);
@@ -976,7 +1013,7 @@ fn water_planes_the_beach_flat() {
 
     doc.dispatch(Command::AddObject {
         name: "water".into(),
-        kind: ObjectKind::WaterPlane { level: LEVEL },
+        kind: ObjectKind::water(LEVEL),
         transform: Transform::default(),
     })
     .unwrap();
@@ -1113,12 +1150,31 @@ fn a_finer_map_reaches_the_frame_as_finer_detail() {
         acc / ((W - 2) * (H - 2)) as f32
     };
 
-    let coarse = detail(&frame_at(&mut renderer, 256));
+    // Held at one map size, against the grid — not a ratio between two map
+    // sizes.
+    //
+    // The ratio version compared 512² against 256² and demanded 1.20. It was
+    // adapter-sensitive in a way that mattered: on llvmpipe, which is the same
+    // family as the rasterizer CI runs, the 256² baseline comes out less busy
+    // than on a real GPU while the 512² figure does not move — so the ratio
+    // inflates to 1.30 and **the test passed on CI with the exact regression it
+    // was written to catch**. Measured by pinning `grid_for` back to 256: 1.18
+    // on an RTX 2060 (correctly failing) against 1.30 on llvmpipe (wrongly
+    // passing).
+    //
+    // Comparing one map at two grid resolutions removes the adapter's own
+    // busyness from both sides of the comparison, because it is the same map.
     let fine = detail(&frame_at(&mut renderer, 512));
+    renderer.grid_cap = Some(256);
+    // The size has to change for the mesh to be rebuilt, so bounce off 256.
+    let _ = frame_at(&mut renderer, 256);
+    let capped = detail(&frame_at(&mut renderer, 512));
+    renderer.grid_cap = None;
     assert!(
-        fine > coarse * 1.20,
-        "a 512² map draws {fine:.2} of detail against {coarse:.2} at 256² — the \
-         display grid is throwing away what the finer map bought"
+        fine > capped * 1.15,
+        "a 512² map drawn on a 512 grid carries {fine:.2} of detail against \
+         {capped:.2} on a 256 grid — the display grid is throwing away what the \
+         finer map bought"
     );
 }
 
@@ -1202,7 +1258,7 @@ fn steep_shores_get_no_shallow_water() {
     // Halfway up both ramps, so each shore reaches the seabed.
     doc.dispatch(Command::AddObject {
         name: "water".into(),
-        kind: ObjectKind::WaterPlane { level: 0.5 },
+        kind: ObjectKind::water(0.5),
         transform: Transform::default(),
     })
     .unwrap();
@@ -1266,5 +1322,336 @@ fn steep_shores_get_no_shallow_water() {
         gentle > steep + 40.0,
         "the cliff shore is as bright as the sand shelf ({steep:.0} against \
          {gentle:.0}) — the shallows are being painted on a wall"
+    );
+}
+
+/// The relief brush has to change the ground you can *see*, which means it has
+/// to run after the thing that draws it.
+///
+/// It used to run before the erosion filter, alongside the height brush. That
+/// is right for height — a raised ridge should be weathered by everything below
+/// it — and exactly wrong for relief, whose whole subject is the fine detail
+/// the filter then regenerates. Softening the base and re-running the filter
+/// put the detail straight back, so the brush appeared to do nothing.
+#[test]
+fn the_relief_brush_reaches_the_finished_ground() {
+    use burysu_core::paint::{Brush, PaintTarget, Stroke};
+    use burysu_core::{
+        Command, Document, ErosionFilter, NoiseParams, ObjectKind, TerrainSource, Transform,
+    };
+
+    let _gpu = burysu_gpu::gpu_test_lock();
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    const W: usize = 320;
+    const H: usize = 240;
+    let Some(mut renderer) = pollster::block_on(async {
+        Renderer::new_offscreen(&instance, W as u32, H as u32)
+            .await
+            .ok()
+    }) else {
+        burysu_gpu::no_adapter("render_offscreen");
+        return;
+    };
+    let camera = OrbitCamera::default();
+
+    let scene = |paint: Vec<Stroke>| ObjectKind::Terrain {
+        source: TerrainSource::Procedural(NoiseParams::default()),
+        size: 256,
+        height_scale: 0.55,
+        material: "verdant".into(),
+        strata: None,
+        // The filter on, which is the case that matters: it is the thing that
+        // was overwriting the brush.
+        erosion: Some(ErosionFilter::default()),
+        vegetation: None,
+        thermal_passes: 0,
+        hydraulic_passes: 0,
+        paint,
+    };
+
+    let mut doc = Document::default();
+    doc.dispatch(Command::AddObject {
+        name: "terrain".into(),
+        kind: scene(Vec::new()),
+        transform: Transform::default(),
+    })
+    .unwrap();
+    let id = doc.scene.objects[0].id;
+    let frame = |r: &mut Renderer, d: &Document| {
+        r.sync_scene(&d.scene).unwrap();
+        pollster::block_on(r.render_offscreen(&camera, 0.0, false)).unwrap()
+    };
+    let plain = frame(&mut renderer, &doc);
+
+    // A broad soften over the middle of the map.
+    doc.dispatch(Command::SetKind {
+        id,
+        kind: scene(vec![Stroke {
+            target: PaintTarget::Smooth,
+            brush: Brush {
+                radius: 0.45,
+                hardness: 0.8,
+                flow: 1.0,
+            },
+            points: vec![[0.5, 0.5]],
+        }]),
+    })
+    .unwrap();
+    let softened = frame(&mut renderer, &doc);
+
+    // High-frequency energy in the middle of the frame, where the stroke is.
+    // *Not* "did the frame change" — softening the base also changes the frame,
+    // because the filter then cuts its gullies into different ground. What
+    // distinguishes the two positions is whether the detail actually goes
+    // away, so that is what this measures.
+    let detail = |px: &[u8]| {
+        let lum = |i: usize| {
+            let p = &px[i * 4..];
+            0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
+        };
+        let mut acc = 0.0f32;
+        let mut n = 0.0f32;
+        for y in H / 3..H * 2 / 3 {
+            for x in W / 3..W * 2 / 3 {
+                let i = y * W + x;
+                acc += (4.0 * lum(i) - lum(i - 1) - lum(i + 1) - lum(i - W) - lum(i + W)).abs();
+                n += 1.0;
+            }
+        }
+        acc / n
+    };
+    let (before, after) = (detail(&plain), detail(&softened));
+    // 0.60 sits between the two behaviours this pins. As shipped the ratio is
+    // 0.47; one pass running ahead of the filter — where relief used to sit —
+    // measures 0.76, which is a real change and far too small to be a tool.
+    assert!(
+        after < before * 0.60,
+        "a full-strength soften left {after:.2} of detail against {before:.2} — \
+         either the brush is running before the filter, which puts the detail \
+         straight back, or it is not running enough passes to be visible"
+    );
+}
+
+/// The shore control widens the beach as *ground*, not only as paint.
+///
+/// The sand, the flat apron under it, the gullies kept out of it and the plants
+/// kept off it are four passes reading one number, and the apron is the one
+/// that can be measured without pixels: export the heights and see how far up
+/// the shore the terrace reached.
+///
+/// Widening only the paint is the failure this guards against — sand painted
+/// across a hillside is exactly the coloured contour line the terrace was
+/// written to remove, and it gets *worse*, not better, as the band gets wider.
+#[test]
+fn a_wider_shore_planes_a_wider_strand() {
+    use burysu_core::{Command, Document, NoiseParams, ObjectKind, TerrainSource, Transform};
+
+    let _gpu = burysu_gpu::gpu_test_lock();
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let Some(mut renderer) =
+        pollster::block_on(async { Renderer::new_offscreen(&instance, 64, 64).await.ok() })
+    else {
+        burysu_gpu::no_adapter("render_offscreen");
+        return;
+    };
+
+    const N: u32 = 256;
+    const LEVEL: f32 = 0.42;
+    let mut doc = Document::default();
+    doc.dispatch(Command::AddObject {
+        name: "terrain".into(),
+        kind: ObjectKind::Terrain {
+            source: TerrainSource::Procedural(NoiseParams {
+                octaves: 4,
+                ..NoiseParams::default()
+            }),
+            size: N,
+            height_scale: 0.55,
+            material: "verdant".into(),
+            strata: None,
+            erosion: None,
+            vegetation: None,
+            thermal_passes: 0,
+            hydraulic_passes: 0,
+            paint: Vec::new(),
+        },
+        transform: Transform::default(),
+    })
+    .unwrap();
+    doc.dispatch(Command::AddObject {
+        name: "water".into(),
+        kind: ObjectKind::WaterPlane {
+            level: LEVEL,
+            shore: 1.0,
+        },
+        transform: Transform::default(),
+    })
+    .unwrap();
+    let water_id = doc.scene.objects[1].id;
+
+    // The dry map, to measure the terrace against.
+    let heights = |r: &mut Renderer, doc: &Document| -> Vec<f32> {
+        r.sync_scene(&doc.scene).unwrap();
+        pollster::block_on(r.export_heightmap()).unwrap().data
+    };
+    let narrow = heights(&mut renderer, &doc);
+
+    doc.dispatch(Command::SetKind {
+        id: water_id,
+        kind: ObjectKind::WaterPlane {
+            level: LEVEL,
+            shore: 3.0,
+        },
+    })
+    .unwrap();
+    let wide = heights(&mut renderer, &doc);
+
+    // How far above the waterline the terrace still moved ground. The apron is
+    // measured on the *narrow* map's own heights so the two are compared over
+    // the same terrain, not over their own results.
+    let reach = |planed: &[f32]| {
+        narrow
+            .iter()
+            .zip(planed)
+            .filter(|(a, b)| (*a - *b).abs() > 1e-4)
+            .fold(0.0f32, |m, (a, _)| m.max(a - LEVEL))
+    };
+    // At 1× the two maps are the same map, so measure that one against dry
+    // ground: count how many texels each setting moved instead.
+    let moved = |planed: &[f32]| {
+        narrow
+            .iter()
+            .zip(planed)
+            .filter(|(a, b)| (*a - *b).abs() > 1e-4)
+            .count()
+    };
+    let widened = moved(&wide);
+    assert!(
+        widened > narrow.len() / 200,
+        "tripling the shore moved {widened} of {} samples — the extra beach is \
+         paint on a hillside, not ground",
+        narrow.len()
+    );
+    // And it reached *up* the shore rather than merely re-planing what was
+    // already flat: the widest displacement has to sit well above the band the
+    // 1× terrace can touch at all (BEACH_FLAT * 2 = 0.08).
+    // 0.15 sits between the two behaviours. As shipped the terrace reaches
+    // 0.238 above the waterline at 3×; with the apron width left un-scaled and
+    // only its lip following the setting it reaches 0.077, which is inside the
+    // 0.08 band the 1× terrace already planes and is therefore no widening at
+    // all.
+    let up = reach(&wide);
+    assert!(
+        up > 0.15,
+        "the widened terrace reached only {up:.3} above the waterline — the \
+         default shore already planes to 0.08, so the extra beach is paint on a \
+         hillside rather than ground"
+    );
+}
+
+/// The sediment tone has to band on altitude *above the waterline* — the same
+/// quantity the erosion filter bands on, and the same one the material's own
+/// layers use.
+///
+/// It read the raw normalized height for as long as the filter did, and kept
+/// reading it after the filter moved. On a scene with water the two then
+/// disagree by the whole waterline: measured on the island preset — water at
+/// 0.40, lines at 0.55/0.74 — the carving changes at a raw height of 0.73 while
+/// the tone changed at 0.55. That is a second contour line halfway down the
+/// hill, where the alluvium changes shade and nothing else changes at all.
+///
+/// The test puts the lines *below* the waterline, where the two readings differ
+/// most starkly. Read as land altitude they sit on real ground and moving them
+/// repaints it; read as raw height they are both underwater, every land
+/// fragment is above them both, and the frame cannot change at all.
+///
+/// The filter is `uniform`, so all three regions carve identically and the
+/// heightmap is byte-identical between the two frames. Only the tone can move.
+#[test]
+fn the_sediment_tone_bands_above_the_waterline() {
+    use burysu_core::{
+        Command, Document, ErosionFilter, ErosionShape, NoiseParams, ObjectKind, TerrainSource,
+        Transform,
+    };
+
+    let _gpu = burysu_gpu::gpu_test_lock();
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let Some(mut renderer) =
+        pollster::block_on(async { Renderer::new_offscreen(&instance, 200, 150).await.ok() })
+    else {
+        burysu_gpu::no_adapter("render_offscreen");
+        return;
+    };
+    let camera = OrbitCamera::default();
+
+    const LEVEL: f32 = 0.55;
+    let filter = |treeline: f32| ErosionFilter {
+        treeline,
+        // Above the treeline and still under the water, so the summit region
+        // owns everything the buggy reading would have painted.
+        snowline: treeline + 0.02,
+        ..ErosionFilter::uniform(ErosionShape {
+            sediment: 1.0,
+            ..ErosionShape::default()
+        })
+    };
+    let terrain = |treeline: f32| ObjectKind::Terrain {
+        source: TerrainSource::Procedural(NoiseParams {
+            seed: 4,
+            octaves: 4,
+            ..NoiseParams::default()
+        }),
+        size: 256,
+        height_scale: 0.55,
+        material: "verdant".into(),
+        strata: None,
+        erosion: Some(filter(treeline)),
+        vegetation: None,
+        thermal_passes: 0,
+        hydraulic_passes: 0,
+        paint: Vec::new(),
+    };
+
+    let mut doc = Document::default();
+    doc.dispatch(Command::AddObject {
+        name: "terrain".into(),
+        kind: terrain(0.20),
+        transform: Transform::default(),
+    })
+    .unwrap();
+    doc.dispatch(Command::AddObject {
+        name: "water".into(),
+        kind: ObjectKind::water(LEVEL),
+        transform: Transform::default(),
+    })
+    .unwrap();
+    let terrain_id = doc.scene.objects[0].id;
+
+    let render = |r: &mut Renderer, doc: &Document| {
+        r.sync_scene(&doc.scene).unwrap();
+        pollster::block_on(r.render_offscreen(&camera, 0.0, false)).unwrap()
+    };
+    let low = render(&mut renderer, &doc);
+
+    doc.dispatch(Command::SetKind {
+        id: terrain_id,
+        kind: terrain(0.44),
+    })
+    .unwrap();
+    let high = render(&mut renderer, &doc);
+
+    // Both lines are under the water. Read as raw height they change nothing;
+    // read as land altitude they are 0.11 of the *whole* range apart, which is
+    // a fifth of the land, and the alluvium there changes tone.
+    let moved = low
+        .chunks_exact(4)
+        .zip(high.chunks_exact(4))
+        .filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(p, q)| p.abs_diff(*q) > 1))
+        .count();
+    assert!(
+        moved > low.len() / 4 / 400,
+        "moving the erosion lines under the waterline repainted {moved} pixels — \
+         the sediment tone is banding on raw height, so the lines land in the \
+         sea and the tone boundary sits at some unrelated contour on the hill"
     );
 }

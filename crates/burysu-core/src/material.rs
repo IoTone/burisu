@@ -75,29 +75,149 @@ pub fn material_beach(name: &str) -> [f32; 3] {
     }
 }
 
-/// The two altitude lines this palette actually paints at: where the ground
-/// cover gives way, and where the cap layer takes over.
+/// Half-widths of the material's own crossfades, mirroring `terrain.wgsl`.
+const ALT_SOFT: f32 = 0.08;
+/// How far either side of a candidate line to stand when measuring the colour
+/// change across it. Twice the crossfade, because at one crossfade you are
+/// still inside the fade — and on a palette whose edges are close together,
+/// inside the *neighbouring* one as well, which makes two real lines look like
+/// no line at all.
+const PROBE_REACH: f32 = 2.0 * ALT_SOFT;
+const SLOPE_SOFT: f32 = 0.06;
+
+/// The albedo this palette paints at a given altitude and slope — the same
+/// blend the fragment shader runs, so a question asked here gets the answer the
+/// screen will give.
+fn albedo_at(layers: &[MaterialLayer; 4], alt: f32, slope: f32) -> [f32; 3] {
+    let step = |e0: f32, e1: f32, x: f32| {
+        let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let (mut acc, mut wsum) = ([0.0f32; 3], 0.0f32);
+    for m in layers {
+        let wa = step(m.alt[0] - ALT_SOFT, m.alt[0] + ALT_SOFT, alt)
+            * (1.0 - step(m.alt[1] - ALT_SOFT, m.alt[1] + ALT_SOFT, alt));
+        let ws = step(m.slope[0] - SLOPE_SOFT, m.slope[0] + SLOPE_SOFT, slope)
+            * (1.0 - step(m.slope[1] - SLOPE_SOFT, m.slope[1] + SLOPE_SOFT, slope));
+        let w = wa * ws + 1e-4;
+        for (a, c) in acc.iter_mut().zip(m.color) {
+            *a += c * w;
+        }
+        wsum += w;
+    }
+    [acc[0] / wsum, acc[1] / wsum, acc[2] / wsum]
+}
+
+/// Perceptual distance between two linear-light colours, in CIE Lab ΔE.
+///
+/// Needed rather than an RGB difference because the question is "would anyone
+/// see this boundary", and RGB says a dark-blue step and a mid-green step of
+/// the same magnitude are equally visible, which is not true of eyes.
+fn delta_e(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let lab = |c: [f32; 3]| {
+        // Linear sRGB → XYZ (D65) → Lab.
+        let x = 0.4124 * c[0] + 0.3576 * c[1] + 0.1805 * c[2];
+        let y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let z = 0.0193 * c[0] + 0.1192 * c[1] + 0.9505 * c[2];
+        let f = |t: f32| {
+            if t > 0.008_856 {
+                t.cbrt()
+            } else {
+                7.787 * t + 16.0 / 116.0
+            }
+        };
+        let (fx, fy, fz) = (f(x / 0.9505), f(y), f(z / 1.089));
+        [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+    };
+    let (p, q) = (lab(a), lab(b));
+    ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
+}
+
+/// Roughly the smallest colour step anyone notices. Below this a "boundary" is
+/// a number in a table rather than something on the screen.
+const JUST_NOTICEABLE: f32 = 5.0;
+
+/// The two altitudes this palette actually changes colour at.
 ///
 /// The erosion filter carves in three altitude regions, and the whole reason
-/// they are worth having is that they are the regions you can *see*. Reading
-/// the lines off the palette rather than fixing them makes that true for every
-/// palette instead of only for the one they were tuned against: a desert's
-/// sand ends at 0.52 and its caprock starts at 0.45, an arctic palette's ice
-/// ends at 0.45 and its deep snow starts at 0.60. Fixed at verdant's 0.55 and
-/// 0.74, the middle region of a desert straddled two colours and its top
-/// region began a third of the way above where the rock actually changed.
+/// they are worth having is that they are the regions you can *see*. So the
+/// lines are read off the palette — but **measured, not assumed.**
 ///
-/// Derived, not restated: layer 0's altitude ceiling and layer 3's altitude
-/// floor, in that order, sorted so the pair is always ascending. A palette
-/// whose two lines cross — legal, and the arctic one nearly does — yields a
-/// thin middle rather than an inverted one.
+/// The obvious rule is to take layer 0's altitude ceiling and layer 3's
+/// altitude floor. That is a claim about how the layer list happens to be
+/// ordered, and it is wrong on three of the four palettes. Arctic's layer 0 is
+/// snow, spanning the whole height range, so its ceiling is 1.0 — not a colour
+/// change, just the top of the map — and the summit region came out covering
+/// 1.5% of the range at half weight while the palette's one real line, ice
+/// giving way to rock at 0.45, went unused. Desert and volcanic fared better
+/// but still produced a middle region that never reached full weight anywhere.
+///
+/// This measures instead. Every interior window edge is a candidate; each is
+/// scored by the perceptual distance across it, taking the strongest slope
+/// because a break visible on gentle ground is a real break; anything under
+/// the just-noticeable threshold is dropped, and candidates closer together
+/// than the crossfade could resolve are merged.
+///
+/// **A palette with only one visible line gets that line twice**, which the
+/// filter reads as two regions rather than three — an exact collapse, since
+/// the middle weight is then identically zero everywhere and the other two
+/// still sum to one. That is the honest answer for desert, volcanic and
+/// arctic: four colours each, but only two of them gated on altitude at all.
+/// Verdant is the exception that carries three.
 pub fn material_bands(name: &str) -> [f32; 2] {
-    let l = material_layers(name);
-    let (a, b) = (l[GROUND_COVER].alt[1], l[3].alt[0]);
-    if a <= b {
-        [a, b]
-    } else {
-        [b, a]
+    let layers = material_layers(name);
+
+    // Every interior edge either layer draws. The map's own floor and ceiling
+    // are not colour changes.
+    let mut seen: Vec<f32> = Vec::new();
+    for m in &layers {
+        for e in [m.alt[0], m.alt[1]] {
+            if e > 1e-3 && e < 1.0 - 1e-3 && !seen.iter().any(|s| (s - e).abs() < 1e-4) {
+                seen.push(e);
+            }
+        }
+    }
+    seen.sort_by(f32::total_cmp);
+
+    // Score each by how much the colour moves across it, at the slope where it
+    // shows most.
+    let mut scored: Vec<(f32, f32)> = seen
+        .iter()
+        .map(|&e| {
+            let mut best = 0.0f32;
+            for i in 0..=40 {
+                let slope = i as f32 / 40.0;
+                let below = albedo_at(&layers, (e - PROBE_REACH).max(0.0), slope);
+                let above = albedo_at(&layers, (e + PROBE_REACH).min(1.0), slope);
+                best = best.max(delta_e(below, above));
+            }
+            (e, best)
+        })
+        .filter(|(_, d)| *d >= JUST_NOTICEABLE)
+        .collect();
+
+    // Merge edges the crossfade cannot tell apart, keeping the lower one —
+    // the altitude at which the new colour starts arriving.
+    let mut merged: Vec<(f32, f32)> = Vec::new();
+    for (e, d) in scored.drain(..) {
+        match merged.last_mut() {
+            Some(last) if (e - last.0).abs() < 2.0 * ALT_SOFT => last.1 = last.1.max(d),
+            _ => merged.push((e, d)),
+        }
+    }
+
+    match merged.len() {
+        0 => [0.5, 0.5],
+        1 => [merged[0].0, merged[0].0],
+        _ => {
+            // The two strongest, back in altitude order.
+            merged.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let (mut lo, mut hi) = (merged[0].0, merged[1].0);
+            if lo > hi {
+                std::mem::swap(&mut lo, &mut hi);
+            }
+            [lo, hi]
+        }
     }
 }
 
@@ -172,38 +292,131 @@ pub fn material_rock_detail(name: &str) -> f32 {
 mod band_tests {
     use super::*;
 
-    /// The lines have to land on the palette's own colour changes, or the
-    /// promise the regions rest on — that the band you are tuning is the band
-    /// you can see — is only true for the palette they were tuned against.
+    /// Every line the palette hands the erosion filter has to be a line you can
+    /// *see*. The rule this replaced read layer 0's ceiling and layer 3's
+    /// floor, which is a claim about list order rather than a measurement, and
+    /// it put arctic's upper line at 1.0 — the top of the map, not a colour
+    /// change.
     #[test]
-    fn every_palette_lines_up_with_its_own_colours() {
+    fn every_line_is_a_colour_change_someone_would_notice() {
         for name in MATERIAL_PRESETS {
+            let layers = material_layers(name);
             let [lo, hi] = material_bands(name);
-            let l = material_layers(name);
             assert!(lo <= hi, "{name}: lines cross ({lo}, {hi})");
             assert!(
                 (0.0..=1.0).contains(&lo) && (0.0..=1.0).contains(&hi),
-                "{name}: lines outside the height range"
+                "{name}: a line outside the height range"
             );
-            // Both are a boundary the palette actually draws.
-            let drawn: Vec<f32> = l.iter().flat_map(|m| [m.alt[0], m.alt[1]]).collect();
             for line in [lo, hi] {
+                let mut best = 0.0f32;
+                for i in 0..=40 {
+                    let slope = i as f32 / 40.0;
+                    best = best.max(delta_e(
+                        albedo_at(&layers, (line - PROBE_REACH).max(0.0), slope),
+                        albedo_at(&layers, (line + PROBE_REACH).min(1.0), slope),
+                    ));
+                }
                 assert!(
-                    drawn.iter().any(|d| (d - line).abs() < 1e-6),
-                    "{name}: {line} is not a boundary this palette paints at"
+                    best >= JUST_NOTICEABLE,
+                    "{name}: nothing visible happens at {line} (ΔE {best:.1}) — the \
+                     region boundary is a number in a table, not something on screen"
                 );
             }
         }
     }
 
-    /// And they are not all the same, which is the point — a fixed pair would
-    /// have been right for one palette and wrong for three.
+    /// …and nothing *stronger* was passed over. This is the other half: a rule
+    /// that returns two visible lines is still wrong if it skipped a better
+    /// one, which is exactly how arctic ended up banded at 0.60 while its real
+    /// line at 0.45 went unused.
     #[test]
-    fn the_palettes_disagree_about_where_their_lines_are() {
+    fn no_stronger_line_was_passed_over() {
+        for name in MATERIAL_PRESETS {
+            let layers = material_layers(name);
+            let [lo, hi] = material_bands(name);
+            let strength = |line: f32| {
+                let mut best = 0.0f32;
+                for i in 0..=40 {
+                    let slope = i as f32 / 40.0;
+                    best = best.max(delta_e(
+                        albedo_at(&layers, (line - PROBE_REACH).max(0.0), slope),
+                        albedo_at(&layers, (line + PROBE_REACH).min(1.0), slope),
+                    ));
+                }
+                best
+            };
+            let weakest = strength(lo).min(strength(hi));
+            for m in &layers {
+                for e in [m.alt[0], m.alt[1]] {
+                    if e <= 1e-3 || e >= 1.0 - 1e-3 {
+                        continue; // the map's own floor and ceiling
+                    }
+                    // Only edges the chosen lines did not already cover.
+                    if (e - lo).abs() < 2.0 * ALT_SOFT || (e - hi).abs() < 2.0 * ALT_SOFT {
+                        continue;
+                    }
+                    assert!(
+                        strength(e) <= weakest,
+                        "{name}: {e} is a stronger colour change (ΔE {:.1}) than a line \
+                         that was chosen (ΔE {weakest:.1})",
+                        strength(e)
+                    );
+                }
+            }
+        }
+    }
+
+    /// A palette with one visible line gets it twice, and that has to be an
+    /// *exact* collapse: the middle region identically absent, the other two
+    /// still summing to one. Otherwise "two regions" would mean a thin third
+    /// one nobody asked for.
+    #[test]
+    fn a_palette_with_one_line_gets_two_regions_exactly() {
+        use crate::{ErosionFilter, HILLSIDE};
+        let mut collapsed = 0;
+        for name in MATERIAL_PRESETS {
+            let [lo, hi] = material_bands(name);
+            if (hi - lo).abs() > 1e-4 {
+                continue;
+            }
+            collapsed += 1;
+            let f = ErosionFilter {
+                treeline: lo,
+                snowline: hi,
+                ..ErosionFilter::default()
+            };
+            for i in 0..=100 {
+                let h = i as f32 / 100.0;
+                let w = crate::erosion::zone_weights(h, &f);
+                assert_eq!(
+                    w[HILLSIDE], 0.0,
+                    "{name}: the middle region is present at height {h}"
+                );
+                assert!(
+                    (w[0] + w[1] + w[2] - 1.0).abs() < 1e-5,
+                    "{name}: the regions do not sum to one at height {h}"
+                );
+            }
+        }
+        assert!(
+            collapsed >= 1,
+            "no palette collapsed — the two-region case is untested"
+        );
+    }
+
+    /// The palettes disagree about where their lines are, and about how many
+    /// they have. A fixed pair would have been right for one of the four.
+    #[test]
+    fn the_palettes_disagree_about_their_own_lines() {
         let all: Vec<[f32; 2]> = MATERIAL_PRESETS.iter().map(|n| material_bands(n)).collect();
         assert!(
             all.iter().any(|b| b != &all[0]),
             "every palette wants the same two lines: {all:?}"
+        );
+        assert!(
+            all.iter().any(|b| (b[1] - b[0]).abs() < 1e-4)
+                && all.iter().any(|b| (b[1] - b[0]).abs() > 1e-4),
+            "every palette wants the same *number* of regions: {all:?}"
         );
     }
 }

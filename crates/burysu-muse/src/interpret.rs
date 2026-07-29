@@ -114,7 +114,9 @@ pub fn interpret(text: &str) -> Interpretation {
         } else {
             Level::ValleyFloor
         };
-        actions.push(Action::Water { level });
+        // Natural language never mentions the beach; the shore stays where it
+        // is rather than being reset by a sentence about a lake.
+        actions.push(Action::Water { level, shore: None });
         matched.push("water".into());
     }
 

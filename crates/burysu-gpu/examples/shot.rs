@@ -8,7 +8,11 @@
 //! cargo run -p burysu-gpu --example shot -- /tmp/shot.png [scene] [sky]
 //! ```
 //!
-//! `scene` is one of `lake`, `terrain`, `objects`; `sky` is any sky preset.
+//! `scene` is one of `lake`, `terrain`, `objects`, or any starter-scene name;
+//! `sky` is any sky preset. `SHOT_PITCH` and `SHOT_DIST` move the camera, and
+//! `SHOT_SHORE` overrides a starter scene's beach width — the shore is a
+//! multiplier over four passes at once, so whether it still reads as a beach at
+//! each end of its range is a question only the eye answers.
 
 use burysu_core::{
     Command, Document, ErosionFilter, NoiseParams, ObjectKind, Sky, Strata, TerrainSource,
@@ -43,6 +47,26 @@ fn main() -> Result<(), String> {
     {
         for c in burysu_core::scene_preset(&scene_name, &doc.scene) {
             doc.dispatch(c).map_err(|e| e.to_string())?;
+        }
+        // A starter scene's own water, widened or narrowed.
+        if let Ok(v) = std::env::var("SHOT_SHORE") {
+            let shore: f32 = v.parse().unwrap_or(1.0);
+            let ids: Vec<_> = doc
+                .scene
+                .objects
+                .iter()
+                .filter_map(|o| match o.kind {
+                    ObjectKind::WaterPlane { level, .. } => Some((o.id, level)),
+                    _ => None,
+                })
+                .collect();
+            for (id, level) in ids {
+                doc.dispatch(Command::SetKind {
+                    id,
+                    kind: ObjectKind::WaterPlane { level, shore },
+                })
+                .map_err(|e| e.to_string())?;
+            }
         }
         renderer.sync_scene(&doc.scene)?;
         let camera = OrbitCamera {
@@ -95,7 +119,7 @@ fn main() -> Result<(), String> {
         // The level a `water level=valley_floor` line would resolve to.
         doc.dispatch(Command::AddObject {
             name: "water".into(),
-            kind: ObjectKind::WaterPlane { level: 0.34 },
+            kind: ObjectKind::water(0.34),
             transform: Transform::default(),
         })
         .map_err(|e| e.to_string())?;

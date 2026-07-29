@@ -7,6 +7,17 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Turn a skipped GPU test into a failure. lavapipe is installed below
+  # precisely so the GPU/CPU parity suites run; without this they skip
+  # silently when no adapter turns up and the job goes green having tested
+  # none of the rendering.
+  BURYSU_REQUIRE_GPU: 1
+
+# One run per branch: a stacked rebase force-pushes several branches at once,
+# and without this each push starts a full pair of jobs that nobody reads.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:

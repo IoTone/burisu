@@ -89,6 +89,12 @@ pub enum Action {
     Water {
         #[serde(default)]
         level: Level,
+        /// How far the shore reaches, as a multiple of the built-in beach
+        /// width. `None` leaves it alone — which is what a line that does not
+        /// mention the beach has to mean, since lowering an action replaces the
+        /// whole water object.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shore: Option<f32>,
     },
     Object {
         shape: Shape,
@@ -243,6 +249,9 @@ pub enum Action {
     SetWater {
         #[serde(default)]
         level: Level,
+        /// See [`Action::Water::shore`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shore: Option<f32>,
     },
     /// A painted stroke, or a wipe.
     ///
@@ -469,7 +478,10 @@ impl Action {
                     w => format!("Shape {w} {}", style.word()),
                 }
             }
-            Action::Water { level } => format!("Add water at {}", level.word()),
+            Action::Water { level, shore } => match shore {
+                Some(s) => format!("Add water at {} with a {s:.2}× beach", level.word()),
+                None => format!("Add water at {}", level.word()),
+            },
             Action::Paint {
                 clear,
                 target,
@@ -563,7 +575,10 @@ impl Action {
                 (Some(z), false) => format!("Cut gullies into the {} band", z.word()),
             },
             Action::Preset { name } => format!("Build the {name} scene"),
-            Action::SetWater { level } => format!("Move the water to {}", level.word()),
+            Action::SetWater { level, shore } => match shore {
+                Some(s) => format!("Set the beach to {s:.2}× and the water to {}", level.word()),
+                None => format!("Move the water to {}", level.word()),
+            },
         }
     }
 }

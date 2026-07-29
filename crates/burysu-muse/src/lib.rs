@@ -225,7 +225,8 @@ mod tests {
                     height: None
                 },
                 Action::Water {
-                    level: Level::ValleyFloor
+                    level: Level::ValleyFloor,
+                    shore: None
                 },
             ]
         );
@@ -385,7 +386,7 @@ mod tests {
         ));
         // The water sits at a resolved (non-default-sentinel) level.
         if let Command::AddObject {
-            kind: ObjectKind::WaterPlane { level },
+            kind: ObjectKind::WaterPlane { level, .. },
             ..
         } = &p.compiled.commands[1]
         {
@@ -600,7 +601,7 @@ mod tests {
             .iter()
             .find_map(|cmd| match cmd {
                 Command::AddObject {
-                    kind: ObjectKind::WaterPlane { level },
+                    kind: ObjectKind::WaterPlane { level, .. },
                     ..
                 } => Some(*level),
                 _ => None,
@@ -632,6 +633,7 @@ mod tests {
         let scene = scene_with_default_terrain();
         let actions = [Action::Water {
             level: Level::ValleyFloor,
+            shore: None,
         }];
 
         let from_generator = water_level(&compile(&actions, &scene));
@@ -659,6 +661,7 @@ mod tests {
             },
             Action::Water {
                 level: Level::ValleyFloor,
+                shore: None,
             },
         ];
 

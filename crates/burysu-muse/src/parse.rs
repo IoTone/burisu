@@ -117,7 +117,7 @@ pub fn parse_line(line: &str) -> Result<Option<Action>, ParseError> {
         },
         // Move the water that is there rather than adding another sheet.
         "level" | "flood" | "drain" => parse_water(rest).map(|a| match a {
-            Action::Water { level } => Action::SetWater { level },
+            Action::Water { level, shore } => Action::SetWater { level, shore },
             other => other,
         })?,
         other => {
@@ -175,24 +175,33 @@ fn parse_terrain(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
 
 fn parse_water(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
     let mut level = Level::ValleyFloor;
+    // Absent, not defaulted: a `water` line that says nothing about the beach
+    // must leave the beach alone, and 1.0 is a value the user may have moved
+    // away from deliberately.
+    let mut shore = None;
     for (tok, at) in rest {
         if let Some((k, v)) = tok.split_once('=') {
-            if k != "level" {
-                return Err(err(*at, format!("unknown option `{k}`")));
+            match k {
+                "level" => {
+                    level = match v {
+                        "valley_floor" | "valley" => Level::ValleyFloor,
+                        "shallow" => Level::Shallow,
+                        "deep" => Level::Deep,
+                        other => Level::Absolute(num("level", other, *at)?),
+                    }
+                }
+                // `beach` is what the panel calls it and what anyone would
+                // reach for; `shore` is what the document calls it. Both.
+                "shore" | "beach" => shore = Some(num("shore", v, *at)?),
+                _ => return Err(err(*at, format!("unknown option `{k}`"))),
             }
-            level = match v {
-                "valley_floor" | "valley" => Level::ValleyFloor,
-                "shallow" => Level::Shallow,
-                "deep" => Level::Deep,
-                other => Level::Absolute(num("level", other, *at)?),
-            };
         } else if let Some(l) = level_word(&tok.to_ascii_lowercase()) {
             level = l;
         } else {
             return Err(err(*at, format!("unexpected `{tok}`")));
         }
     }
-    Ok(Action::Water { level })
+    Ok(Action::Water { level, shore })
 }
 
 fn parse_erode(rest: &[(&str, usize)]) -> Result<Action, ParseError> {

@@ -581,11 +581,11 @@ pub fn scene_preset(id: &str, scene: &Scene) -> Vec<Command> {
     match (r.water, water) {
         (Some(level), Some(id)) => out.push(Command::SetKind {
             id,
-            kind: ObjectKind::WaterPlane { level },
+            kind: ObjectKind::water(level),
         }),
         (Some(level), None) => out.push(Command::AddObject {
             name: "water".into(),
-            kind: ObjectKind::WaterPlane { level },
+            kind: ObjectKind::water(level),
             transform: Transform::default(),
         }),
         (None, Some(id)) => out.push(Command::RemoveObject { id }),

@@ -736,7 +736,7 @@ mod tests {
         let empty = doc.scene.clone();
 
         let t = add(&mut doc, "terrain", terrain_kind());
-        add(&mut doc, "water", ObjectKind::WaterPlane { level: 0.3 });
+        add(&mut doc, "water", ObjectKind::water(0.3));
         doc.dispatch(Command::SetTransform {
             id: t,
             transform: Transform {
@@ -999,7 +999,7 @@ mod tests {
 
         doc.grouped(|d| {
             add(d, "terrain", terrain_kind());
-            add(d, "water", ObjectKind::WaterPlane { level: 0.3 });
+            add(d, "water", ObjectKind::water(0.3));
             d.set_sky(
                 Sky {
                     preset: "dusk".into(),

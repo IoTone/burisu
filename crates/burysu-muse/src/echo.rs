@@ -297,15 +297,25 @@ fn lift_kind(kind: &ObjectKind, adding: bool) -> Vec<Say> {
             }
             out
         }
-        ObjectKind::WaterPlane { level } => vec![Say::Do(if adding {
-            Action::Water {
-                level: Level::Absolute(*level),
-            }
-        } else {
-            Action::SetWater {
-                level: Level::Absolute(*level),
-            }
-        })],
+        ObjectKind::WaterPlane { level, shore } => {
+            // Stated only when it has been moved. Every water line in every
+            // transcript written before the beach existed carries the default,
+            // and printing `shore=1` on all of them would be noise that says
+            // nothing — but printing *nothing* when it is not 1 would replay as
+            // a reset, which is the failure this whole field has to avoid.
+            let shore = (*shore != 1.0).then_some(*shore);
+            vec![Say::Do(if adding {
+                Action::Water {
+                    level: Level::Absolute(*level),
+                    shore,
+                }
+            } else {
+                Action::SetWater {
+                    level: Level::Absolute(*level),
+                    shore,
+                }
+            })]
+        }
         ObjectKind::Sphere => primitive(Shape::Sphere, adding),
         ObjectKind::Cube => primitive(Shape::Cube, adding),
         ObjectKind::Cylinder => primitive(Shape::Cylinder, adding),
@@ -617,7 +627,7 @@ mod tests {
         ];
         // Every object kind, added and set — the two sides of `lift_kind`.
         for kind in [
-            ObjectKind::WaterPlane { level: 0.3 },
+            ObjectKind::water(0.3),
             ObjectKind::GroundPlane,
             ObjectKind::Sphere,
             ObjectKind::Cube,
@@ -783,7 +793,7 @@ mod tests {
         .unwrap();
         let script = echo(&Command::AddObject {
             name: "water".into(),
-            kind: ObjectKind::WaterPlane { level: 0.375 },
+            kind: ObjectKind::water(0.375),
             transform: Transform::default(),
         })
         .join("\n");
@@ -797,7 +807,7 @@ mod tests {
             .objects
             .iter()
             .filter_map(|o| match o.kind {
-                ObjectKind::WaterPlane { level } => Some(level),
+                ObjectKind::WaterPlane { level, .. } => Some(level),
                 _ => None,
             })
             .collect();
@@ -1178,14 +1188,14 @@ mod tests {
         let mut doc = Document::default();
         doc.dispatch(Command::AddObject {
             name: "water".into(),
-            kind: ObjectKind::WaterPlane { level: 0.3 },
+            kind: ObjectKind::water(0.3),
             transform: Transform::default(),
         })
         .unwrap();
         let id = doc.scene.objects[0].id;
         let line = echo(&Command::SetKind {
             id,
-            kind: ObjectKind::WaterPlane { level: 0.6 },
+            kind: ObjectKind::water(0.6),
         })
         .join("\n");
 

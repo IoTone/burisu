@@ -3,8 +3,10 @@
 //! tests can validate GPU output against the burysu-core CPU reference
 //! without a window (FSD §7).
 
-use burysu_core::paint::{Masks, CHANNELS, CHANNEL_LEN, GROUND_DEPTH, PAINT_RES, SMOOTH_RATE};
-use burysu_core::{ErosionFilter, ErosionKind, NoiseKind, NoiseParams, Strata};
+use burysu_core::paint::{
+    Masks, CHANNELS, CHANNEL_LEN, GROUND_DEPTH, PAINT_RES, SMOOTH_PASSES, SMOOTH_RATE,
+};
+use burysu_core::{ErosionFilter, ErosionKind, NoiseKind, NoiseParams, Sea, Strata};
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -78,12 +80,23 @@ struct FilterUniforms {
     strata_amount: f32,
     strata_steps: f32,
     strata_tilt: f32,
-    /// `zones` has to start on a 16-byte boundary, and there are fifteen
-    /// scalars above — so one pad word, and it is load-bearing. Removing a
-    /// field from this struct without keeping the count a multiple of four
-    /// puts `zones` at a different offset on each side, which the parity suite
-    /// reports as a large height difference rather than as a layout error.
-    _pad: f32,
+    /// Normalized height of the water, or −1 for a dry scene.
+    ///
+    /// This sits in what was a pad word, which is why the struct did not change
+    /// size. `zones` has to start on a 16-byte boundary and there are sixteen
+    /// scalars above it — adding or removing one without keeping the count a
+    /// multiple of four puts `zones` at a different offset on each side, and
+    /// the parity suite reports that as a large height difference rather than
+    /// as a layout error.
+    water_level: f32,
+    /// Shore width, as a multiple of the built-in beach band — see
+    /// `ObjectKind::WaterPlane::shore`. It brought three pad words with it: the
+    /// scalar count above `zones` has to stay a multiple of four (below), and
+    /// there was no free slot left to take.
+    shore: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
     zones: [ZoneUniforms; 3],
 }
 
@@ -91,6 +104,25 @@ struct FilterUniforms {
 /// filter does not read the painted masks (ADR 0003), so nothing has to ride in
 /// its tail to dodge compatibility mode's four-storage-buffer limit.
 const FILTER_HEADER_BYTES: u64 = std::mem::size_of::<FilterUniforms>() as u64;
+
+// `zones` must start on a 16-byte boundary or the two sides disagree about
+// where the per-region settings are, and the parity suite reports that as a
+// large height difference rather than as a layout error — which has now caught
+// two separate edits to this struct.
+//
+// Both halves are pinned, because they fail differently. Changing the scalar
+// *count* changes the size, and wgpu's minimum-binding-size validation
+// happens to reject that. *Reordering* keeps the size the same and sails
+// through validation, so only the offset check sees it.
+const _: () = assert!(
+    std::mem::offset_of!(FilterUniforms, zones) == 80,
+    "FilterUniforms::zones is no longer on a 16-byte boundary — the WGSL will \
+     read the per-region settings from the wrong place"
+);
+const _: () = assert!(
+    std::mem::size_of::<FilterUniforms>() == 176,
+    "FilterUniforms changed size — erosion.wgsl's FilterParams must match"
+);
 /// Both painted channels, read by the kernels in noise.wgsl.
 const PAINT_MASK_BYTES: u64 = CHANNELS as u64 * CHANNEL_LEN as u64 * 4;
 
@@ -158,7 +190,11 @@ struct Ep {
     rate: f32,
     /// Normalized water level for the beach pass; negative means no water.
     water: f32,
-    _d: f32,
+    /// Shore width, as a multiple of the built-in beach band. The terrace is
+    /// the *geometry* half of the shore — widen the sand without widening the
+    /// apron it lies on and the material paints a stripe across a hillside,
+    /// which is the exact failure `terrace` was written to remove.
+    shore: f32,
 }
 
 impl NoiseGen {
@@ -636,7 +672,7 @@ impl NoiseGen {
                 talus: burysu_core::terrain::talus_for(self.size),
                 rate,
                 water: -1.0,
-                _d: 0.0,
+                shore: 1.0,
             }),
         );
         let groups = self.size.div_ceil(8);
@@ -687,7 +723,8 @@ impl NoiseGen {
     /// In place on the heights buffer, so the shoreline the terrain draws, the
     /// shoreline the water shades against, the one the scatter avoids and the
     /// one the picker reports are all the same shoreline.
-    pub fn beach(&self, device: &wgpu::Device, queue: &wgpu::Queue, water: f32) {
+    pub fn beach(&self, device: &wgpu::Device, queue: &wgpu::Queue, sea: Sea) {
+        let sea = sea.sanitized();
         queue.write_buffer(
             &self.ep_buf,
             0,
@@ -698,8 +735,8 @@ impl NoiseGen {
                 _b: 0,
                 talus: 0.0,
                 rate: 0.0,
-                water,
-                _d: 0.0,
+                water: sea.level,
+                shore: sea.shore,
             }),
         );
         let groups = self.size.div_ceil(8);
@@ -731,9 +768,15 @@ impl NoiseGen {
         queue: &wgpu::Queue,
         params: &ErosionFilter,
         strata: &Strata,
+        // Where the water stands and how far its shore reaches. The regions
+        // band on altitude *above the waterline*, as the material and the
+        // plant scatter already do, and the strand is ground the filter
+        // refuses to cut.
+        sea: Sea,
         seed: u32,
     ) {
         let p = params.sanitized();
+        let sea = sea.sanitized();
         let st = strata.sanitized();
         // The pass carries two operators now — the bedding and the gullies —
         // and either one alone is reason to run it.
@@ -768,7 +811,11 @@ impl NoiseGen {
                 strata_amount: st.amount,
                 strata_steps: st.steps,
                 strata_tilt: st.tilt,
-                _pad: 0.0,
+                water_level: sea.level,
+                shore: sea.shore,
+                _pad0: 0.0,
+                _pad1: 0.0,
+                _pad2: 0.0,
                 zones: std::array::from_fn(|b| (&p.zones[b]).into()),
             }),
         );
@@ -858,7 +905,17 @@ impl NoiseGen {
     /// Soften where the smooth channel was painted. Writes into the ping-pong
     /// partner and copies back, then re-reduces — the average can pull the
     /// extremes in.
+    /// Runs [`SMOOTH_PASSES`] times — see the note there. The kernel reads a
+    /// neighbourhood so it cannot write in place; each pass is a dispatch plus
+    /// the copy home, which is why the count is small and fixed rather than
+    /// driven by a slider.
     pub fn paint_smooth(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        for _ in 0..SMOOTH_PASSES {
+            self.paint_smooth_once(device, queue);
+        }
+    }
+
+    fn paint_smooth_once(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
         self.write_paint_params(queue, SMOOTH_RATE);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("smooth paint"),

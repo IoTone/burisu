@@ -64,9 +64,16 @@ struct FilterParams {
   strata_amount: f32,
   strata_steps: f32,
   strata_tilt: f32,
-  // Fifteen scalars above, so one pad keeps `zones` on a 16-byte boundary.
-  _pad: f32,
-  // Sixteen scalars above, so `zones` starts at a 16-byte boundary. Plain
+  // Normalized height of the water, or −1 for a dry scene. Sixteen scalars, so
+  // `zones` still starts on a 16-byte boundary — this took the pad's slot
+  // rather than adding one.
+  water_level: f32,
+  // Shore width, as a multiple of BEACH_ABOVE — see the Rust reference's `Sea`.
+  shore: f32,
+  _pad0: f32,
+  _pad1: f32,
+  _pad2: f32,
+  // Twenty scalars above, so `zones` starts at a 16-byte boundary. Plain
   // scalars only, here and in `Zone`: a `vec2f` or `vec3f` padding member
   // imposes an alignment `#[repr(C)]` does not, and the dispatch refuses the
   // buffer with a size that is four bytes short.
@@ -92,6 +99,29 @@ const RIDGE_INPUT_ONSET: f32 = 2.24;
 const RIDGE_OCTAVE_ONSET: f32 = 1.5;
 // Half-width of the flat guard's rounded corner, as a fraction of the guard.
 const FLAT_GUARD_SOFT: f32 = 0.5;
+// Carving strength below which the ridge map fades out.
+const RIDGE_ONSET: f32 = 0.05;
+// Hand-maintained against terrain.wgsl's own beach band.
+const BEACH_ABOVE: f32 = 0.030;
+
+// Altitude as the material means it — height above the waterline. Mirrors
+// `land_altitude` in the Rust reference, which carries the reasoning. Dry
+// scenes take the identity, so they are bit-identical to before.
+fn land_altitude(h: f32) -> f32 {
+  if (F.water_level < 0.0) { return h; }
+  return clamp((h - F.water_level) / max(1.0 - F.water_level, EPS), 0.0, 1.0);
+}
+
+// How much of this texel is not strand. Mirrors `off_the_beach` in the Rust
+// reference: nothing erodes a beach, and the ridge map it would otherwise leave
+// there gets painted as alluvium on ground with no gullies in it.
+fn off_the_beach(h: f32, slope: f32) -> f32 {
+  if (F.water_level < 0.0 || F.shore <= 0.0) { return 1.0; }
+  let gentle = 1.0 - smoothstep(0.14, 0.34, slope);
+  let shelf = BEACH_ABOVE * F.shore * (0.35 + 1.35 * gentle);
+  let sand = (1.0 - smoothstep(0.0, max(shelf, 1e-5), h - F.water_level)) * gentle;
+  return 1.0 - clamp(sand, 0.0, 1.0);
+}
 // Promoted out of the UI — see the Rust reference for the measurements.
 const STRATA_RISER: f32 = 0.34;
 const LACUNARITY: f32 = 2.0;
@@ -239,7 +269,12 @@ fn erosion_at(Z: Zone, uv: vec2f, height: f32, grad: vec2f) -> vec2f {
   }
 
   // Sediment opacity is folded into the ridge map — see the Rust reference.
-  return vec2f(carved, ridge * (1.0 - ridge_mask) * Z.sediment);
+  // `ridge_gate` in the Rust reference, which carries the reasoning: the ridge
+  // map is otherwise independent of strength, so without this it steps from
+  // full to nothing the instant a region's carving reaches zero — and because
+  // the regions crossfade by altitude, that step is a contour line.
+  let gate = smoothstep(0.0, RIDGE_ONSET, Z.strength);
+  return vec2f(carved, ridge * (1.0 - ridge_mask) * Z.sediment * gate);
 }
 
 fn f_at(x: i32, y: i32) -> f32 {
@@ -343,13 +378,12 @@ fn erosion_main(@builtin(global_invocation_id) gid: vec3u) {
   // than its existence. Zero strength stays a real off switch, ridges
   // included: leaving the ridge map populated would keep the material
   // painting alluvium down gullies that are not there.
-  // The mask is sampled over texel centres while the filter's own `uv` runs
-  // over cell corners; the two answer different questions and need different
-  // divisors. See the Rust reference.
-  let Z = blended(h);
+  let grad = grad_at(x, y, i32(F.stencil), inv_range);
+  let keep = off_the_beach(h, length(grad));
+  let Z = blended(land_altitude(h));
   var e = vec2f(0.0);
   if (Z.on != 0u && Z.strength > 0.0) {
-    e = erosion_at(Z, uv, h, grad_at(x, y, i32(F.stencil), inv_range));
+    e = erosion_at(Z, uv, h, grad) * keep;
   }
 
   let i = gid.y * F.size + gid.x;
