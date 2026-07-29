@@ -1121,3 +1121,150 @@ fn a_finer_map_reaches_the_frame_as_finer_detail() {
          display grid is throwing away what the finer map bought"
     );
 }
+
+/// A cliff dropping into the sea has no shallows to speak of, and the water
+/// must not paint them anyway.
+///
+/// `SHALLOW` stands in for light coming back off the bottom. Where the ground
+/// enters the water steeply there is barely any lit bottom to see: the face
+/// takes the sun at grazing incidence, returns what little it does sideways
+/// rather than up, and sees less sky because the cliff above is in the way.
+/// Depth alone cannot tell the two apart — both shores have a fragment at
+/// depth zero — so a depth-only shading paints the same teal fringe along a
+/// fjord wall as along a sand shelf.
+///
+/// One scene, two shores, one frame. A wedge basin whose height depends only
+/// on x, so both shorelines are straight, parallel, and reach the same seabed;
+/// the only difference between them is how fast the ground gets there.
+#[test]
+fn steep_shores_get_no_shallow_water() {
+    use burysu_core::{io, Command, Document, Heightmap, ObjectKind, TerrainSource, Transform};
+
+    let _gpu = burysu_gpu::gpu_test_lock();
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    const W: usize = 640;
+    const H: usize = 480;
+    let Some(mut renderer) = pollster::block_on(async {
+        Renderer::new_offscreen(&instance, W as u32, H as u32)
+            .await
+            .ok()
+    }) else {
+        burysu_gpu::no_adapter("render_offscreen");
+        return;
+    };
+
+    // Height as a function of x only. Gentle ramp on the left over a third of
+    // the map, steep ramp on the right over a tenth of it; the flat seabed
+    // between them means both shores bottom out at the same depth.
+    const N: u32 = 256;
+    let profile = |u: f32| -> f32 {
+        if u < 0.10 {
+            1.0
+        } else if u < 0.42 {
+            1.0 - (u - 0.10) / 0.32
+        } else if u < 0.58 {
+            0.0
+        } else if u < 0.67 {
+            (u - 0.58) / 0.09
+        } else {
+            1.0
+        }
+    };
+    let data: Vec<f32> = (0..N * N)
+        .map(|i| profile((i % N) as f32 / (N - 1) as f32))
+        .collect();
+    let png = Heightmap { size: N, data }.to_png16().expect("png");
+
+    let mut doc = Document::default();
+    doc.dispatch(Command::AddObject {
+        name: "terrain".into(),
+        kind: ObjectKind::Terrain {
+            source: TerrainSource::ImportedPng {
+                base64: io::base64_encode(&png),
+            },
+            size: N,
+            // Chosen so the two shores land either side of the steepness
+            // window rather than near its edges: the gentle ramp works out
+            // around 0.06 and the steep one around 0.39, against edges at
+            // 0.14 and 0.34.
+            height_scale: 0.23,
+            material: "verdant".into(),
+            strata: None,
+            erosion: None,
+            vegetation: None,
+            thermal_passes: 0,
+            hydraulic_passes: 0,
+            paint: Vec::new(),
+        },
+        transform: Transform::default(),
+    })
+    .unwrap();
+    // Halfway up both ramps, so each shore reaches the seabed.
+    doc.dispatch(Command::AddObject {
+        name: "water".into(),
+        kind: ObjectKind::WaterPlane { level: 0.5 },
+        transform: Transform::default(),
+    })
+    .unwrap();
+    renderer.sync_scene(&doc.scene).unwrap();
+
+    // Straight down, so image columns map monotonically to world x and the
+    // frame's midline separates the two shores. 1.45 is the pitch clamp.
+    let camera = OrbitCamera {
+        yaw: 0.0,
+        pitch: 1.45,
+        dist: 2.2,
+        target: [0.0, 0.0, 0.0].into(),
+    };
+    let px = pollster::block_on(renderer.render_offscreen(&camera, 0.0, false)).unwrap();
+
+    // Brightest *column* of water, per half. Green because SHALLOW and DEEP
+    // are three times apart in it — far more than either is in chroma.
+    //
+    // A column mean rather than a peak pixel: foam is a thin bright line along
+    // the waterline and a peak would find it on both shores, which is exactly
+    // the thing this test must not confuse with shallows. A column crossing
+    // the shallows is mostly shallows; a column crossing the foam is mostly
+    // not foam.
+    let brightest = |x0: usize, x1: usize| {
+        let mut best = 0.0f32;
+        let mut water = 0usize;
+        for x in x0..x1 {
+            let mut sum = 0.0f32;
+            let mut n = 0usize;
+            // Middle 60% of rows: the offshore ramp widens the bed slope near
+            // the map's edges, which would contaminate the sample.
+            for y in (H * 2 / 10)..(H * 8 / 10) {
+                let p = &px[(y * W + x) * 4..];
+                // The same water mask the other water tests use. It also
+                // excludes foam, whose blue barely leads its red.
+                if (p[2] as i32) > (p[0] as i32) + 12 {
+                    sum += p[1] as f32;
+                    n += 1;
+                }
+            }
+            water += n;
+            if n > 40 {
+                best = best.max(sum / n as f32);
+            }
+        }
+        (best, water)
+    };
+    let (gentle, n_gentle) = brightest(0, W / 2);
+    let (steep, n_steep) = brightest(W / 2, W);
+
+    assert!(
+        n_gentle > 3000 && n_steep > 3000,
+        "not enough water to judge: {n_gentle} gentle, {n_steep} steep"
+    );
+    assert!(
+        gentle > 100.0,
+        "the gentle shore has no shallows at all ({gentle:.0}) — the shallow \
+         term has been removed rather than gated"
+    );
+    assert!(
+        gentle > steep + 40.0,
+        "the cliff shore is as bright as the sand shelf ({steep:.0} against \
+         {gentle:.0}) — the shallows are being painted on a wall"
+    );
+}

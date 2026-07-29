@@ -33,6 +33,10 @@ const ABSORPTION: vec3<f32> = vec3<f32>(92.0, 50.0, 33.0);
 // Bed visible through the shallows; deep water is nearly all reflection.
 const SHALLOW: vec3<f32> = vec3<f32>(0.09, 0.33, 0.31);
 const DEEP: vec3<f32> = vec3<f32>(0.004, 0.028, 0.062);
+// How much of the shallows a vertical bed keeps. Not zero: there is still
+// water over a ledge, and pinning a cliff foot to exactly DEEP would put a
+// hard dark ring wherever the steepness test happened to flip.
+const SHELF_FLOOR: f32 = 0.15;
 const FOAM: vec3<f32> = vec3<f32>(0.82, 0.88, 0.90);
 // How far inshore the surf reaches, as a *horizontal* world distance. Depth
 // alone is the wrong measure: a wide flooded flat is a lagoon, and reading it
@@ -116,6 +120,14 @@ fn vs_main(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>) -> 
     let sc = mat_row(2) * p;
     out.shadow = vec3<f32>(sc.xy * vec2<f32>(0.5, -0.5) + 0.5, sc.z);
     return out;
+}
+
+// A bed gradient in the units `terrain.wgsl`'s material windows use — one
+// minus the surface normal's y — so that "gentle" means the same thing on
+// both sides of the waterline. The argument of the inverse square root is
+// never below one, so there is nothing to guard.
+fn bed_steepness(s: f32) -> f32 {
+    return 1.0 - inverseSqrt(1.0 + s * s);
 }
 
 struct Bed {
@@ -402,9 +414,30 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let lit = mix(1.0, shadow_factor(in.shadow), seen);
 
     // What comes up through the water: the bed, dimmed by how much of it
-    // there is to look through.
+    // there is to look through — and by whether there is a bed there at all.
+    //
+    // `SHALLOW` stands in for light coming back off the bottom, and a wall is
+    // not a bottom. Where the ground drops into the water steeply there is
+    // barely any shallow water to be lit: the face takes the sun at grazing
+    // incidence, scatters what it does return sideways rather than up, and
+    // sees less sky because the cliff above is in the way. A fjord wall meets
+    // the sea in dark blue, not in a teal fringe.
+    //
+    // Only the *shallow end* of the ramp is attenuated. The exponential is
+    // untouched, because path length is path length whatever the bed is doing
+    // — and because `absorbed.g` is also the alpha below, so rescaling it
+    // would opacify the cliff foot and hide the submerged ground exactly where
+    // `terrain.wgsl` has already painted it rock rather than sand.
+    //
+    // Same smoothstep edges as `terrain.wgsl`'s `gentle`, deliberately: that
+    // is where the ground stops laying down a beach, so it is where the water
+    // should stop claiming one. The two are a hand-maintained pair, like
+    // ABSORPTION and UNDERWATER.
+    let gentle = 1.0 - smoothstep(0.14, 0.34, bed_steepness(bed.slope));
+    let shelf = SHELF_FLOOR + (1.0 - SHELF_FLOOR) * gentle;
     let absorbed = vec3<f32>(1.0) - exp(-depth * ABSORPTION);
-    let body = mix(SHALLOW, DEEP, absorbed) * sun_color * sun.w * (0.30 + 0.70 * lit);
+    let body = mix(mix(DEEP, SHALLOW, shelf), DEEP, absorbed)
+        * sun_color * sun.w * (0.30 + 0.70 * lit);
     // One scalar for everything that needs "how much water is there" rather
     // than "what colour is it". Green: it sits between the two extremes, so
     // neither the red channel's very short reach nor blue's very long one
