@@ -37,6 +37,28 @@ const DEEP: vec3<f32> = vec3<f32>(0.004, 0.028, 0.062);
 // water over a ledge, and pinning a cliff foot to exactly DEEP would put a
 // hard dark ring wherever the steepness test happened to flip.
 const SHELF_FLOOR: f32 = 0.15;
+// How far out the shallows may reach, as a *horizontal* world distance — the
+// same measure the surf uses, and for the same reason.
+//
+// Steepness alone was not enough, and the failure had a shape: a cliff foot
+// came out dark, and then the water went light again a little further out.
+// The bed flattens onto the seabed shelf as soon as the cliff ends, so the
+// steepness test — which reads the bed under *this* fragment — says "gentle"
+// out there and hands back the full shallows. The result is a dark collar
+// hugging the rock with a pale band outside it, which is the opposite of what
+// a cliff coast looks like.
+//
+// Distance to the waterline fixes it without a search, because the two
+// quantities that make water read as shallow are the same two: `run` is small
+// close inshore, and on a steep coast it is small only for the metre or two
+// before the bed drops away. Out on the flat shelf beyond a cliff, `run` is
+// large — the bed is nearly level, so the waterline is a long way off in
+// horizontal terms even though the water is not deep. That is exactly the band
+// that was lighting up.
+//
+// It also bounds the thing generally: light water is a fringe, and a fringe
+// has a width.
+const SHALLOW_REACH: f32 = 0.11;
 const FOAM: vec3<f32> = vec3<f32>(0.82, 0.88, 0.90);
 // How far inshore the surf reaches, as a *horizontal* world distance. Depth
 // alone is the wrong measure: a wide flooded flat is a lagoon, and reading it
@@ -438,7 +460,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // should stop claiming one. The two are a hand-maintained pair, like
     // ABSORPTION and UNDERWATER.
     let gentle = 1.0 - smoothstep(0.14, 0.34, bed_steepness(bed.slope));
-    let shelf = SHELF_FLOOR + (1.0 - SHELF_FLOOR) * gentle;
+    // How near the waterline this is, horizontally — the same `run` the surf
+    // measures itself against below.
+    let run = depth / max(bed.slope, 0.04);
+    let inshore = 1.0 - smoothstep(SHALLOW_REACH * 0.35, SHALLOW_REACH, run);
+    let shelf = SHELF_FLOOR + (1.0 - SHELF_FLOOR) * gentle * inshore;
     let absorbed = vec3<f32>(1.0) - exp(-depth * ABSORPTION);
     let body = mix(mix(DEEP, SHALLOW, shelf), DEEP, absorbed)
         * sun_color * sun.w * (0.30 + 0.70 * lit);
@@ -470,7 +496,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // breaks the surface, so surf gathers on steep shores and a wide flooded
     // flat stays a lagoon. The waves move the line about rather than leaving a
     // contour of the heightmap drawn across the beach.
-    let run = depth / max(bed.slope, 0.04);
     var foam = 0.0;
     // Only near the line. There are no derivatives in here — every read is a
     // `textureLoad` — so the non-uniform branch is legal, and it keeps
