@@ -216,8 +216,19 @@ fn suitability(s: u32, alt: f32, slope: f32, cover: f32) -> f32 {
     // its soil, and is too much trouble to clear. So the tree band peaks off
     // the level and falls away again before the ground turns to rock. The
     // upper cutoff here is what `TREE_CEILING` names.
+    // *Both* edges move with the limit, which is the whole point of it being
+    // one control. Scaling only the upper one squeezed the window shut from
+    // one side instead of sliding it down the hill: the band opened at 22.3°
+    // at every setting from 0.6 to 1.6, and below about 0.5 the upper edge
+    // overtook the lower one and the trees vanished entirely rather than
+    // moving to gentler ground. The shrub above was always right — it scales
+    // both — and the tree was the odd one out.
+    //
+    // At the default of 1.0 this is exactly the arithmetic it replaces, so no
+    // scene that was not already broken moves.
     let l = steep();
-    let grade = smoothstep(0.035, 0.115, slope) * (1.0 - smoothstep(0.19 * l, 0.36 * l, slope));
+    let grade =
+        smoothstep(0.035 * l, 0.115 * l, slope) * (1.0 - smoothstep(0.19 * l, 0.36 * l, slope));
     return cover * smoothstep(0.02, 0.10, alt) * grade;
 }
 
