@@ -150,6 +150,21 @@
   // lowland and a desert has no treeline, and neither changes where debris
   // ends up.
   const BANDS = ['valley', 'hillside', 'summit'];
+  // A palette with only one visible colour change gets that line twice, which
+  // the filter reads as *two* regions — the middle weight is identically zero
+  // everywhere and the other two still sum to one. Three of the four palettes
+  // are like that: four colours each, but only two of them gated on altitude.
+  // So the panel shows two chips and one boundary, because that is what is
+  // there. See `material_bands`.
+  let collapsed = $derived(
+    !!erosion && Math.abs(erosion.snowline - erosion.treeline) < 1e-4
+  );
+  let liveBands = $derived(collapsed ? [0, 2] : [0, 1, 2]);
+  // Switching to a two-region palette while the middle tab is open would leave
+  // you editing a region that is not there.
+  $effect(() => {
+    if (!liveBands.includes(band)) band = liveBands[liveBands.length - 1];
+  });
   let band = $state(1);
   let shape = $derived(erosion?.zones?.[band]?.shape ?? null);
   const editShape = (mutate) => editErosion((e) => mutate(e.zones[band].shape));
@@ -420,11 +435,12 @@
     </div>
     {#if erosion && shape}
       <div class="chips bands">
-        {#each BANDS as name, i}
+        {#each liveBands as i}
+          {@const name = BANDS[i]}
           <button
             class:active={band === i}
             class:disabled={!erosion.zones[i].on}
-            title={erosion.zones[i].on ? `edit the ${name} band` : `the ${name} band is off`}
+            title={erosion.zones[i].on ? `edit the ${name} region` : `the ${name} region is off`}
             onclick={() => (band = i)}>{name}</button>
         {/each}
         <button class="toggle" onclick={() => toggleBand(band)}>
@@ -474,14 +490,24 @@
         <input type="range" min="0" max="0.6" step="0.01" value={erosion.rounding}
           oninput={(e) => editErosion((q) => (q.rounding = +e.target.value))} />
       </label>
-      <label>valley · hillside <b>{(erosion.treeline * 100).toFixed(0)}%</b>
-        <input type="range" min="0" max="1" step="0.01" value={erosion.treeline}
-          oninput={(e) => editErosion((q) => (q.treeline = +e.target.value))} />
-      </label>
-      <label>hillside · summit <b>{(erosion.snowline * 100).toFixed(0)}%</b>
-        <input type="range" min="0" max="1" step="0.01" value={erosion.snowline}
-          oninput={(e) => editErosion((q) => (q.snowline = +e.target.value))} />
-      </label>
+      {#if collapsed}
+        <label>valley · summit <b>{(erosion.treeline * 100).toFixed(0)}%</b>
+          <input type="range" min="0" max="1" step="0.01" value={erosion.treeline}
+            oninput={(e) => editErosion((q) => {
+              q.treeline = +e.target.value;
+              q.snowline = +e.target.value;
+            })} />
+        </label>
+      {:else}
+        <label>valley · hillside <b>{(erosion.treeline * 100).toFixed(0)}%</b>
+          <input type="range" min="0" max="1" step="0.01" value={erosion.treeline}
+            oninput={(e) => editErosion((q) => (q.treeline = +e.target.value))} />
+        </label>
+        <label>hillside · summit <b>{(erosion.snowline * 100).toFixed(0)}%</b>
+          <input type="range" min="0" max="1" step="0.01" value={erosion.snowline}
+            oninput={(e) => editErosion((q) => (q.snowline = +e.target.value))} />
+        </label>
+      {/if}
       <p class="muted small">
         Rock is stripped from the <em>summit</em>, carried down the
         <em>hillside</em>, and dropped in the <em>valley</em> — which is why
