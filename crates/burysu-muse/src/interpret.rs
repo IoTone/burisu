@@ -27,7 +27,7 @@ pub fn interpret(text: &str) -> Interpretation {
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect();
-    let has = |w: &str| words.iter().any(|x| *x == w);
+    let has = |w: &str| words.contains(&w);
     let has_any = |ws: &[&str]| ws.iter().any(|w| has(w));
     let phrase = |p: &str| lower.contains(p);
 
