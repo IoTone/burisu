@@ -93,6 +93,11 @@ const RIPPLE: f32 = 0.0022;
 // cheaper fix and the more honest one: below this depth the renderer has
 // nothing true to say about what is down there, so it says nothing.
 const SEEN: f32 = 0.030;
+// Over what depth the surface fades in from nothing at the waterline. A
+// fraction of SEEN: wide enough that the grazing band where the depth test is
+// unreliable is covered by a gradient rather than by an edge, narrow enough
+// that it stays a shoreline rather than becoming a transparent shelf.
+const SHORE_FADE: f32 = 0.006;
 // How fast the sea deepens past the edge of the map. The plane runs out to
 // the horizon and the heightmap does not, so beyond the terrain's footprint
 // there is no bed to be shallow over.
@@ -540,7 +545,26 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // read as a varnish over the terrain rather than as depth. So the ceiling
     // is not a number the absorption happens to approach, it is the same
     // `seen` mask the shadow uses, which reaches zero by construction.
-    let alpha = clamp(mix(1.0, mix(0.38, 0.94, opacity), seen) + foam * 0.5, 0.0, 1.0);
+    //
+    // **And the near end has to reach zero, for two reasons.** Water of no
+    // depth is not visible — the physics is trivial and the shader was getting
+    // it wrong, holding 38% opacity right up to the waterline and then stopping
+    // dead. That step is also where the shoreline flickers: the beach terrace
+    // planes the strand to meet the plane at about a third of a degree, so the
+    // two surfaces graze rather than cross, and no amount of depth precision or
+    // bias orders a grazing contact reliably — the error is amplified by
+    // 1/tan(0.34°), about a hundred and seventy fold, straight into horizontal
+    // position. What removes the artefact is not winning the argument but
+    // making it invisible: if the water contributes nothing where it is
+    // shallowest, then whichever surface the depth test happens to pick, the
+    // pixel is the same. This is the standard shoreline depth-fade, with the
+    // depth taken from the bed we already sampled rather than from a second
+    // pass over the depth buffer.
+    //
+    // The foam sits outside the fade. Surf is *at* the waterline by definition,
+    // and fading it out with the water it breaks on would delete it.
+    let edge = smoothstep(0.0, SHORE_FADE, depth);
+    let alpha = clamp(mix(1.0, mix(0.38, 0.94, opacity), seen) * edge + foam * 0.5, 0.0, 1.0);
 
     let dist = 1.0 / in.pos.w;
     let f = 1.0 - exp(-pow(max(dist * fog.a * 0.55, 1e-8), 2.0));
