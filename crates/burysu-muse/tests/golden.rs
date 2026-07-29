@@ -9,7 +9,7 @@
 //! Every positive phrase is also run end-to-end through `plan()` against a
 //! scene to prove the interpreted actions actually compile.
 
-use burysu_core::{Command, Document, ObjectKind, Scene};
+use burysu_core::{Command, Document, LandShape, ObjectKind, Scene};
 use burysu_muse::dsl::{Amount, Erosion, Level, Material, Scale, Shape, SkyPreset, Style};
 use burysu_muse::{interpret, plan, Action};
 
@@ -26,6 +26,13 @@ enum Want {
     Object(Shape, u32),
     Flyby(burysu_muse::dsl::FlybyKind),
     Clear,
+    /// A whole scene by name.
+    Preset(&'static str),
+    /// Large-scale structure of this shape.
+    Structure(LandShape),
+    /// Plants — `true` means "take them away".
+    Plants(bool),
+    Bedding,
 }
 
 struct Case {
@@ -62,6 +69,10 @@ fn satisfied_by(want: &Want, a: &Action) -> bool {
         (Want::Object(sh, n), Action::Object { shape, count }) => shape == sh && count == n,
         (Want::Flyby(k), Action::Flyby { kind, .. }) => kind == k,
         (Want::Clear, Action::Clear) => true,
+        (Want::Preset(n), Action::Preset { name }) => name == n,
+        (Want::Structure(sh), Action::Structure { shape, .. }) => shape == sh,
+        (Want::Plants(off), Action::Plants { off: o, .. }) => o == off,
+        (Want::Bedding, Action::Bedding { .. }) => true,
         _ => false,
     }
 }
@@ -125,7 +136,9 @@ fn corpus() -> Vec<Case> {
     use Style::*;
     // Everything but Want::Material, which would collide with the dsl Material
     // enum; those few cases spell it `Want::Material(..)`.
-    use Want::{Clear, Erode, Flyby, Object, Sky, Terrain, Water};
+    use Want::{
+        Bedding, Clear, Erode, Flyby, Object, Plants, Preset, Sky, Structure, Terrain, Water,
+    };
 
     vec![
         // ---- terrain styles (alias coverage) ----
@@ -169,6 +182,30 @@ fn corpus() -> Vec<Case> {
             &[Terrain(Hills, Some(Scale::Small))],
         ),
         only("a low plateau", &[Terrain(Mesa, Some(Scale::Small))]),
+        // ---- whole scenes by name ----
+        only("make it a fjord", &[Preset("fjord")]),
+        only("an island", &[Preset("island")]),
+        only("monument valley", &[Preset("monument")]),
+        only("the ashfields preset", &[Preset("ashfields")]),
+        only("foothills", &[Preset("foothills")]),
+        // …but the words that are also terrain styles keep their older
+        // meaning unless the phrase asks for a scene.
+        only("a canyon", &[Terrain(Canyon, None)]),
+        only("the canyon preset", &[Preset("canyon")]),
+        // ---- the tunable layers ----
+        c("a rift valley", &[Structure(LandShape::Rift)]),
+        c("a caldera", &[Structure(LandShape::Crater)]),
+        c("a coastline", &[Structure(LandShape::Coast)]),
+        c("forested hills", &[Terrain(Hills, None), Plants(false)]),
+        c("bare mountains", &[Terrain(Mountains, None), Plants(true)]),
+        c("dense forest", &[Plants(false)]),
+        c("layered rock", &[Bedding]),
+        // ---- flyby: navigational, never creative ----
+        only("fly through the valley", &[Flyby(FlybyKind::ThroughValley)]),
+        only("fly over the mountains", &[Flyby(FlybyKind::Flyover)]),
+        only("orbit the scene", &[Flyby(FlybyKind::Orbit)]),
+        only("circle around", &[Flyby(FlybyKind::Orbit)]),
+        only("make a flyby", &[Flyby(FlybyKind::Orbit)]),
         // ---- water ----
         only("a lake", &[Water(ValleyFloor)]),
         only("the sea", &[Water(ValleyFloor)]),

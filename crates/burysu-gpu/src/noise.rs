@@ -15,6 +15,10 @@ struct NoiseUniforms {
     frequency: f32,
     lacunarity: f32,
     gain: f32,
+    shape: u32,
+    land_amount: f32,
+    land_radius: f32,
+    land_warp: f32,
     _pad: f32,
 }
 
@@ -33,6 +37,10 @@ struct FilterUniforms {
     gully_weight: f32,
     rounding: f32,
     slope_onset: f32,
+    flat_guard: f32,
+    /// Keeps the scalar count even so `range` lands where the shader reads it
+    /// — see the note in erosion.wgsl.
+    _pad: f32,
     altitude_bias: f32,
     strata_amount: f32,
     strata_steps: f32,
@@ -522,6 +530,8 @@ impl NoiseGen {
                 gully_weight: p.gully_weight,
                 rounding: p.rounding,
                 slope_onset: p.slope_onset,
+                flat_guard: p.flat_guard,
+                _pad: 0.0,
                 altitude_bias: p.altitude_bias,
                 strata_amount: st.amount,
                 strata_steps: st.steps,
@@ -732,6 +742,7 @@ impl NoiseGen {
             self.upload(device, queue, bytemuck::cast_slice(&data));
             return;
         }
+        let lf = params.landform.sanitized();
         let kind = match params.kind {
             NoiseKind::Fbm => 0u32,
             NoiseKind::Ridged => 1,
@@ -749,6 +760,10 @@ impl NoiseGen {
                 frequency: params.frequency,
                 lacunarity: params.lacunarity,
                 gain: params.gain,
+                shape: lf.shape.index(),
+                land_amount: lf.amount,
+                land_radius: lf.radius,
+                land_warp: lf.warp,
                 _pad: 0.0,
             }),
         );
@@ -789,6 +804,10 @@ impl NoiseGen {
                 frequency: 0.0,
                 lacunarity: 0.0,
                 gain: 0.0,
+                shape: 0,
+                land_amount: 0.0,
+                land_radius: 1.0,
+                land_warp: 0.0,
                 _pad: 0.0,
             }),
         );

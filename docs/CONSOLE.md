@@ -51,8 +51,13 @@ Every discrete edit — whether you typed it, clicked a palette, or applied a la
   reachable from the Muse bar (`/`) and the external `?repl=` bridge but
   deliberately **not** from this prompt, where people type `clear` by reflex.
 
-Because the transcript is deterministic DSL, a saved script rebuilds the same
-scene every time — which also makes it a free scene-construction test.
+Because the transcript is deterministic DSL, a saved script rebuilds the
+same scene every time — which also makes it a free scene-construction test.
+That was briefly untrue: the terrain echo recorded only the generator and
+the palette, so a scene built in the Labs replayed without its structure,
+bedding, erosion filter, plants, seed or octaves. It now records all of
+them, and `echo::tests::a_built_terrain_survives_being_saved_and_replayed`
+holds it to that.
 
 Continuous gestures (dragging the gizmo, sweeping a lab slider) deliberately
 *don't* record every intermediate frame — only the discrete result lands in the
@@ -260,3 +265,46 @@ import { repl, transcript, clearTranscript } from './engine.js';
 const r = repl('terrain mountains scale=large'); // → the result object
 const script = transcript();                       // → the whole .muse body
 ```
+
+
+## 6. The tunable layers
+
+The compose verbs above say *what* to build. These adjust the layers of the
+filter chain, and every option is optional — **unset means unchanged**, so a
+line can move one number without restating the rest of the layer. That is also
+what makes the macro recorder work: a transcript is a sequence of small edits.
+
+```
+preset alpine|foothills|canyon|monument|island|fjord|ashfields|moonscape
+
+structure island|coast|rift|dome|crater|plain [amount=0.9] [size=0.7] [warp=0.5]
+structure off
+
+bedding [off] [amount=0.7] [beds=9] [dip=0.35]
+
+filter [off] [strength=0.7] [gully=0.11] [concentration=-0.6]
+       [sediment=0.55] [protect=0.8]
+
+plants [off] [density=0.85] [size=1.0]
+
+level level=0.42            # moves the water that is there
+level deep                  # …including by semantic name
+water level=0.42            # adds one if there is none, otherwise moves it
+```
+
+`structure` is the one that changes what kind of *place* the map is: fractal
+noise is statistically the same everywhere, so a generator alone only ever
+makes one kind of landscape. `warp` bends everything the generator draws and is
+the cheapest large improvement available.
+
+`filter` is the erosion **filter** — gullies and ridges. `erode` is the
+*simulated* passes (thermal, hydraulic). They are different operators and the
+console keeps them under different words.
+
+`protect` on the filter is the slope below which nothing is carved at all.
+`concentration` is where the carving concentrates: negative toward the
+lowlands, positive toward the peaks.
+
+Natural language reaches most of this too — "make it a fjord", "a rift valley",
+"forested hills", "bare mountains", "layered rock". A scene name wins over a
+terrain style when the two collide, unless the phrase asks for a style.

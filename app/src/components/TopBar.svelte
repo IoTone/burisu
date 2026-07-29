@@ -5,6 +5,7 @@
     dispatch,
     editTerrain,
     setSky,
+    flyby,
     undo,
     redo,
     saveScene,
@@ -112,6 +113,15 @@
       <button onclick={() => setSky($snapshot, (s) => (s.sun_elevation = Math.max(2, s.sun_elevation - 10)))}>sun ↓</button>
       <button onclick={() => setSky($snapshot, (s) => (s.sun_elevation = Math.min(88, s.sun_elevation + 10)))}>sun ↑</button>
     {/if}
+  </div>
+
+  <div class="palette fly">
+    <span class="sep"></span>
+    {#each [['orbit', '⟳ orbit'], ['flyover', '✈ over'], ['through_valley', '⇢ valley']] as [id, label]}
+      <button title="Fly the camera — {id.replace('_', ' ')}" onclick={() => flyby(id)}>
+        {label}
+      </button>
+    {/each}
   </div>
 
   <button class="lab-btn" onclick={() => onopenlab(LAB_FOR_MODE[mode])}>

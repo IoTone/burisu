@@ -19,7 +19,7 @@ pub mod interpret;
 pub mod parse;
 
 pub use compile::{compile, compile_with, Compiled};
-pub use dsl::{Action, DSL_VERSION};
+pub use dsl::{Action, DSL_VERSION, VOCABULARY};
 pub use echo::echo;
 pub use interpret::{interpret, Interpretation};
 pub use parse::{parse_line, parse_program, ParseError};
@@ -32,6 +32,8 @@ pub enum Source {
     Dsl,
     /// Interpreted from natural language (Tier 0).
     Nl,
+    /// Emitted by an optional LLM tier and schema-validated on the way in.
+    Llm,
 }
 
 /// A resolved plan: the actions, how they were obtained, the compiled
@@ -80,6 +82,34 @@ pub fn plan_with(text: &str, scene: &Scene, displayed: Option<&Heightmap>) -> Pl
     }
 }
 
+/// Validate and compile actions that came from somewhere other than our own
+/// parser — an LLM tier (FR-AST-3).
+///
+/// The whole safety argument for the optional tiers rests here: a model's
+/// output is JSON in a closed vocabulary, it is parsed by serde before
+/// anything sees it, and from that point it is the *same* `Action` values the
+/// offline parser produces, compiled by the same deterministic code. There is
+/// no path by which a model reaches the document directly.
+pub fn plan_from_json(
+    json: &str,
+    scene: &Scene,
+    displayed: Option<&Heightmap>,
+) -> Result<Plan, String> {
+    let actions: Vec<Action> =
+        serde_json::from_str(json).map_err(|e| format!("not valid Scene Intent DSL: {e}"))?;
+    if actions.is_empty() {
+        return Err("no actions".into());
+    }
+    let matched = actions.iter().map(Action::describe).collect();
+    Ok(Plan {
+        source: Source::Llm,
+        compiled: compile_with(&actions, scene, displayed),
+        matched,
+        understood: true,
+        actions,
+    })
+}
+
 /// A REPL line, classified. Control directives are handled by the host (they
 /// touch document history or selection, or just query); everything else is a
 /// [`plan`] over the current scene. This is the control language an external
@@ -123,9 +153,18 @@ pub fn repl_parse(line: &str) -> Repl {
 
 /// The one-line command reference shown by `help`.
 pub const HELP: &str = "\
+scenes:   preset alpine|foothills|canyon|monument|island|fjord|ashfields|moonscape
 compose:  terrain <style> [scale=..] [seed=..] · water [level=..] · sky <preset>
-          material <name> · erode [kind] [amount] · <shape> [xN] · clear
+          material <name> · <shape> [xN] · clear
+shape:    structure island|coast|rift|dome|crater|plain [amount=] [size=] [warp=]
+          bedding [off] [amount=] [beds=] [dip=]
+          filter [off] [strength=] [gully=] [concentration=] [sediment=]
+          plants [off] [density=] [size=]
+          erode [thermal|hydraulic] [light|medium|heavy]
+water:    level level=0.4 · level deep   (moves it; `water` adds one)
+camera:   flyby [orbit|flyover|through_valley] [duration=12s] · orbit
 objects:  list · select <id|none> · move <id> [to|by] x y z · remove <id>
+          duplicate <id> · rename <id> <name> · hide/show <id> · lock/unlock <id>
 history:  undo · redo
 natural:  or just describe it — \"mountains and a lake\", \"a moonscape at dusk\"";
 
@@ -358,13 +397,26 @@ mod tests {
         assert_eq!(p.compiled.erosions, vec![("thermal".to_string(), 80)]);
     }
 
+    /// A flyby is a way of *looking* at the scene, not an edit: it produces
+    /// no commands and nothing for undo to take back — only a post-op the
+    /// platform layer performs by driving the camera.
     #[test]
-    fn flyby_compiles_to_a_note() {
+    fn a_flyby_moves_the_camera_and_not_the_document() {
         let scene = scene_with_default_terrain();
         let p = plan("fly through the valley", &scene);
         assert!(p.compiled.commands.is_empty());
-        assert_eq!(p.compiled.notes.len(), 1);
-        assert!(p.compiled.notes[0].contains("M5"));
+        assert!(p.compiled.notes.is_empty(), "{:?}", p.compiled.notes);
+        assert_eq!(p.compiled.flyby, Some(("through_valley".to_string(), 12.0)));
+
+        // …and the other two path kinds reach the same place.
+        assert_eq!(
+            plan("orbit the scene", &scene).compiled.flyby,
+            Some(("orbit".to_string(), 12.0))
+        );
+        assert_eq!(
+            plan("fly over the terrain", &scene).compiled.flyby,
+            Some(("flyover".to_string(), 12.0))
+        );
     }
 
     #[test]

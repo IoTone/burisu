@@ -84,6 +84,24 @@ pub struct ErosionFilter {
     /// Input steepness at which erosion reaches full strength — how much of
     /// the terrain gets gullies at all. Higher reaches onto flatter ground.
     pub slope_onset: f32,
+    /// Slope below which nothing is carved at all, in the filter's own
+    /// gradient units.
+    ///
+    /// `slope_onset` sets the ramp's *knee* — the steepness at which erosion
+    /// reaches full strength — and the ramp is anchored at the origin, so it
+    /// only reaches zero *at* zero. There is no dead zone, and ground at three
+    /// degrees still carries about a tenth of the gully amplitude and twice
+    /// that of the sediment. On a plain, a seabed, or the apron below a range,
+    /// that reads as erosion where no water ever ran.
+    ///
+    /// This shifts the foot of the same ramp instead of scaling it, which
+    /// matters: a multiply would compress the filter's whole amplitude swing
+    /// into whatever band it was applied over and leave a bench following a
+    /// slope contour — the terrace the control exists to avoid. A shift moves
+    /// the ramp and keeps its width, so the transition is exactly as gentle as
+    /// it was, and protected ground reaches *exactly* zero rather than nearly.
+    /// The knee moves with the foot, which is the honest two-parameter ramp.
+    pub flat_guard: f32,
     /// Where on the hillside the carving concentrates, −1..1.
     ///
     /// A real landscape does not erode uniformly. Which end takes it hardest
@@ -112,6 +130,10 @@ impl Default for ErosionFilter {
             gully_weight: 0.6,
             rounding: 0.2,
             slope_onset: 0.25,
+            // Zero is exactly the identity — `max(slope - 0, 0) == slope` — so
+            // every document and every parity case written before this field
+            // existed is bit-identical.
+            flat_guard: 0.0,
             altitude_bias: 0.0,
             sediment: 0.55,
         }
@@ -131,6 +153,7 @@ impl ErosionFilter {
             gully_weight: f(self.gully_weight, 0.0, 1.0),
             rounding: f(self.rounding, 0.0, 1.0),
             slope_onset: f(self.slope_onset, 0.05, 8.0),
+            flat_guard: f(self.flat_guard, 0.0, 4.0),
             altitude_bias: f(self.altitude_bias, -1.0, 1.0),
             sediment: f(self.sediment, 0.0, 1.0),
         }
@@ -251,10 +274,14 @@ pub fn sample(
     let mut rounding_scale = 1.0;
 
     let slope = (grad[0] * grad[0] + grad[1] * grad[1]).sqrt().max(EPS);
+    // The foot of the ramp. Both masks read this rather than the raw slope, so
+    // protected ground loses its sediment as well as its gullies — no gully,
+    // no alluvium.
+    let open = (slope - p.flat_guard).max(0.0);
 
     // Mask: 1 = this octave carves, 0 = it fades to the target instead.
     let input_rounding = p.rounding * INPUT_ROUNDING * p.slope_onset;
-    let mut mask = ease_out(round_toe(slope * p.slope_onset, input_rounding));
+    let mut mask = ease_out(round_toe(open * p.slope_onset, input_rounding));
 
     // The ridge map runs the same recursion without the rounding or the gully
     // weighting, so it stays a crisp picture of where the water goes. Unlike
@@ -263,7 +290,7 @@ pub fn sample(
     // the sediment layer floods the whole thing. Starting at zero means ground
     // the recursion never opened on stays neutral, and only actual gully
     // structure registers.
-    let mut ridge_mask = ease_out(slope * p.slope_onset * RIDGE_INPUT_ONSET);
+    let mut ridge_mask = ease_out(open * p.slope_onset * RIDGE_INPUT_ONSET);
     let mut ridge = 0.0;
 
     // Only the input slope's *direction* is trusted; its magnitude is replaced
@@ -764,6 +791,7 @@ mod tests {
             gully_weight: 12.0,
             rounding: -1.0,
             slope_onset: 0.0,
+            flat_guard: -1.0,
             altitude_bias: f32::NAN,
             sediment: -3.0,
         }
@@ -773,5 +801,73 @@ mod tests {
         let mut d = base(64);
         apply(&mut d, 64, &no_beds(), &p, 0);
         assert!(d.iter().all(|h| h.is_finite()));
+    }
+
+    /// Ground gentler than the guard must come out *exactly* unchanged in
+    /// shape — not nearly. The filter's height offset does not vanish with the
+    /// mask (it fades to the altitude target instead), so what is asserted is
+    /// that the offset carries no gully structure: a constant lift plus a
+    /// smooth function of height, which the downstream renormalisation undoes.
+    #[test]
+    fn flat_ground_keeps_its_shape() {
+        let size = 128;
+        // A gentle ramp: slope well inside any sensible guard.
+        let mut plain: Vec<f32> = (0..size * size)
+            .map(|i| (i % size) as f32 / size as f32 * 0.05)
+            .collect();
+        let p = ErosionFilter {
+            flat_guard: 1.5,
+            ..ErosionFilter::default()
+        };
+        let before = plain.clone();
+        apply(&mut plain, size, &no_beds(), &p, 4);
+
+        // Renormalise both and compare: a constant lift and a monotone
+        // contrast curve survive, gullies do not.
+        let norm = |v: &mut Vec<f32>| {
+            let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+            for h in v.iter() {
+                lo = lo.min(*h);
+                hi = hi.max(*h);
+            }
+            for h in v.iter_mut() {
+                *h = (*h - lo) / (hi - lo).max(1e-9);
+            }
+        };
+        let (mut a, mut b) = (before, plain);
+        norm(&mut a);
+        norm(&mut b);
+        let worst = a
+            .iter()
+            .zip(&b)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max);
+        assert!(worst < 5e-3, "the guard let {worst:.4} of gully through");
+    }
+
+    /// …and it is a guard, not an off switch: steep ground still erodes.
+    #[test]
+    fn the_guard_leaves_the_steep_ground_alone() {
+        let before = base(128);
+        let mut guarded = before.clone();
+        apply(
+            &mut guarded,
+            128,
+            &no_beds(),
+            &ErosionFilter {
+                flat_guard: 1.5,
+                ..ErosionFilter::default()
+            },
+            4,
+        );
+        let changed = before
+            .iter()
+            .zip(&guarded)
+            .filter(|(a, b)| (*a - *b).abs() > 0.02)
+            .count();
+        assert!(
+            changed > before.len() / 20,
+            "the guard suppressed everything ({changed} texels moved)"
+        );
     }
 }

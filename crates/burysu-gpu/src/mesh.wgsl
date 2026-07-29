@@ -107,8 +107,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let n = normalize(in.normal);
     // Two-sided lambert so thin planes light from both sides.
     let ndl = abs(dot(n, normalize(sun.xyz)));
-    let ambient = 0.3;
-    let lit = in.tint.rgb * sun_color * sun.w * (ambient + (1.0 - ambient) * ndl * shadow_factor(in.shadow));
+    // Sky ambient, not a slice of the sun — see terrain.wgsl for why that
+    // matters more than it sounds like it should.
+    let horizon = textureLoad(env, vec2<i32>(2, 0), 0).rgb;
+    let zenith = textureLoad(env, vec2<i32>(3, 0), 0).rgb;
+    let up = n.y * 0.5 + 0.5;
+    let lit = in.tint.rgb * (mix(horizon, zenith, up) * 0.42
+        + sun_color * sun.w * ndl * shadow_factor(in.shadow));
     let dist = 1.0 / in.pos.w;
     let f = 1.0 - exp(-pow(max(dist * fog.a * 0.55, 1e-8), 2.0));
     let encode = textureLoad(env, vec2<i32>(7, 0), 0).r;

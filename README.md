@@ -26,6 +26,17 @@ context-sensitive preset rail, live viewport, status bar.*
 ## Features
 
 ### Terrain
+- **Structure**, which is the part fractal noise cannot do. Every generator is
+  a *basis*: they differ in the texture of the relief and are statistically the
+  same everywhere, which is why terrain built from noise alone reads as one
+  endless kind of place whichever knob you turn. So a second, non-fractal layer
+  imposes a shape that knows where the middle of the map is — **island** (land
+  with an edge, and a seabed that keeps going down past it), **coast**,
+  **rift** (the structure is a *line*, which isotropic noise can never
+  produce), **dome**, **crater** — plus a **domain warp** that bends everything
+  the generator draws for the cost of two extra noise lookups. Warp is the
+  cheaper half and does more: it is the difference between "procedural" and
+  "somewhere".
 - Four generators — ridged multifractal, fBm, billow, diamond-square —
   computed in WGSL compute shaders (validated bit-close against CPU
   references), regenerating live as you drag sliders.
@@ -74,10 +85,13 @@ context-sensitive preset rail, live viewport, status bar.*
   how many plants it drew. Nothing is read back, nothing is uploaded per frame,
   and dragging the density slider costs one dispatch instead of pushing tens of
   thousands of transforms through the wasm boundary.
-- Which species grow, and where, comes from the material preset and the ground:
-  nothing takes root on rock, on a slope, or under water, and the windows echo
-  the material's own so plants never stand on painted stone. So the document
-  carries two numbers — how much and how big — and no transforms at all.
+- Which species grow, and where, comes from the material preset and the ground.
+  The placement kernel runs the *same* four-layer blend the fragment shader
+  paints with and takes the ground-cover layer's share as its density — not an
+  approximation of it — so plants cannot stand on painted rock, and nothing
+  takes root under water. Two sets of thresholds tuned into agreement is how
+  that goes wrong; the fix is to have one set. So the document carries two
+  numbers — how much and how big — and no transforms at all.
 - Small solid meshes rather than alpha-tested billboards, because V3D has no
   hidden-surface removal: a discarded fragment costs exactly as much as a drawn
   one, so a cutout quad is more expensive than the geometry it stands in for.
@@ -97,14 +111,27 @@ context-sensitive preset rail, live viewport, status bar.*
 | *Dusk preset* | *Sky Lab: custom clouds, fog, and sky colors* |
 
 ### Water
+- **The level is a control**, in the Terrain Lab next to the ground it floods.
+  It is a fraction of the terrain's own height range, so the same number means
+  the same thing after a regenerate.
+- The **material knows about it**: sand on gentle shores and under the
+  shallows, bare rock where the land meets the water as a cliff, and a narrow
+  wet strand that is darker and takes a specular sheen — wet ground absorbs the
+  light that would otherwise have scattered back out of it. And altitude for
+  the material means *above the waterline*, not a fraction of the whole map:
+  without that, the moment a scene has a seabed the land is squeezed into the
+  top of the range and an island's beaches come out at the altitude the palette
+  reserved for alpine meadow.
 - Water is a **surface**, not a blue plane: the shader reads the terrain
   underneath each fragment and colours it by how deep the water is there, so
   shallows are green and the depths are nearly black, and raising the level
   darkens the whole lake rather than just moving its edge. Fresnel-weighted sky
   reflection (the same horizon-to-zenith ramp the sky dome draws, so the two
-  cannot drift), sun glint, and crossing wave trains whose octaves fade out at
-  the distance where they stop being resolvable — the horizon stays glassy
-  instead of ringing with moiré.
+  cannot drift), sun glint, and scrolling noise layers whose octaves fade out
+  at the *screen footprint* where they stop being resolvable — the horizon
+  stays glassy instead of ringing with moiré. Noise rather than crossing sine
+  trains, because sine trains are periodic however many you add, and on a plane
+  running to the horizon the repeat is plainly visible as corduroy.
 - The surf line is the *horizontal* run to where the bed breaks the surface,
   not the depth: surf gathers on steep shores and a wide flooded flat stays a
   lagoon.
@@ -114,6 +141,14 @@ context-sensitive preset rail, live viewport, status bar.*
 ### Materials
 - Four-layer procedural materials blended by altitude and slope windows;
   presets: verdant, desert, volcanic, arctic.
+- **Ambient light comes from the sky, not from a fraction of the sun.** The old
+  flat `0.25 × sun_colour` was the single worst thing in the picture and it is
+  invisible until you look for it: at dusk the sun is orange, so every shadow
+  was orange too and the scene collapsed into one hue with nothing left to
+  separate lit ground from shaded. Ambient is now a hemisphere — zenith
+  overhead, horizon around — so an up-facing surface picks up the blue above it
+  and a wall picks up the band it faces, with the erosion filter's own
+  curvature map darkening the gully floors that see less of the sky.
 
 | ![Desert material](docs/img/m3-desert.jpg) | ![Material Lab](docs/img/m4-material-lab.jpg) |
 |---|---|
@@ -153,6 +188,20 @@ context-sensitive preset rail, live viewport, status bar.*
   same DSL.
 - **Semantic, scene-relative vocabulary**: `water level=valley_floor` resolves
   to the 30th percentile of the *actual* terrain heights, not a fixed number.
+- **Camera flyby**: `orbit the scene`, `fly over the mountains`, `fly through
+  the valley` — or the three buttons on the top bar. Catmull-Rom paths through
+  control points a generator places, and the valley generator reads the terrain
+  as displayed to find the low ground. Every path is lifted clear of the ground
+  along the whole curve, not just at its keys: the valley path deliberately
+  puts its keys in the lowest ground on the map, and the spline between two
+  such points otherwise sails straight through the ridge between them.
+- **Optional LLM tiers**, off by default and configured on the prompt bar. A
+  tier only supplies *actions* in the same closed vocabulary; the reply is
+  schema-validated in Rust before anything touches the scene and then compiled
+  by the same deterministic code as the offline parser, so a bad model can be
+  unhelpful but never wrong about your document. One repair retry, then Tier 0,
+  which is always the floor. Your sentence and a two-line scene summary are all
+  that leave the machine.
 - **Macro recorder**: every discrete edit — typed, clicked, or applied in a lab
   — is echoed to a transcript you can **save as a replayable `.muse` script**
   and load back.
@@ -231,7 +280,8 @@ Full setup, measurements, and the reasons behind every flag:
 | M4 | Svelte workspace, Labs, gizmos, autosave/recovery | 🔨 build complete; UX hallway test remaining |
 | M4.6 | Landforms (bedding, concentration), water surface, debt paydown | ✅ |
 | M4.7 | GPU-placed, indirectly-drawn vegetation | ✅ |
-| M-AI | Muse assistant (Scene Intent DSL, REPL, LLM tiers) & flyby | 🔨 Tier 0 + REPL/control surface done; LLM tiers + flyby remain |
+| M4.8 | Landform structure, shoreline materials, sky ambient | ✅ |
+| M-AI | Muse assistant (Scene Intent DSL, REPL, LLM tiers) & flyby | 🔨 Tier 0, REPL, LLM tiers and flyby done; WebCodecs export remains |
 | M5 | Progressive ray-traced final renderer | — |
 | M6 | Hardening & 1.0 | — |
 

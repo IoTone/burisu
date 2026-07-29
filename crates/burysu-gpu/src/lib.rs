@@ -130,6 +130,9 @@ pub struct Renderer {
     /// Ridge map companion to `hm_texture`; only read when `sediment` > 0.
     ridge_texture: wgpu::Texture,
     sediment: f32,
+    /// Level of the first visible water plane, in normalized height units, or
+    /// −1 when the scene is dry.
+    water_level: f32,
     noise: NoiseGen,
     depth_view: wgpu::TextureView,
     aspect: f32,
@@ -405,7 +408,10 @@ impl Renderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    // Both stages: the vertex shader reads the camera position
+                    // out of the environment table for the wet-strand
+                    // highlight (terrain.wgsl).
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: false },
                         view_dimension: wgpu::TextureViewDimension::D2,
@@ -606,7 +612,9 @@ impl Renderer {
         // --- Water: the mesh bindings plus the heightmap it shades against.
         let water_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("water"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("water.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("lattice.wgsl"), include_str!("water.wgsl")).into(),
+            ),
         });
         let water_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("water bgl"),
@@ -910,6 +918,7 @@ impl Renderer {
             hm_texture,
             ridge_texture,
             sediment: 0.0,
+            water_level: -1.0,
             noise,
             depth_view,
             aspect: width as f32 / height as f32,
@@ -957,6 +966,23 @@ impl Renderer {
     pub fn sync_scene(&mut self, scene: &Scene) -> Result<(), String> {
         // --- Terrain: mirror the first visible terrain object.
         self.sediment = 0.0;
+        // Read before the terrain, because the material needs it: the shore is
+        // painted by the *ground*, so the terrain shader has to know where the
+        // waterline is even though it cannot see the water object.
+        self.water_level = scene
+            .objects
+            .iter()
+            .filter(|o| !o.hidden)
+            .find_map(|o| match o.kind {
+                // The plane's own transform counts. Dragging the water up with
+                // the gizmo moved the surface and left the beach, the wet
+                // strand and the vegetation cutoff at the old contour.
+                ObjectKind::WaterPlane { level } => {
+                    Some(level + o.transform.translation[1] / HEIGHT_SCALE.max(1e-3))
+                }
+                _ => None,
+            })
+            .unwrap_or(-1.0);
         let terrain = scene
             .objects
             .iter()
@@ -1046,15 +1072,7 @@ impl Renderer {
                     let v = v.sanitized();
                     // Nothing grows below the waterline. The level is in the
                     // same normalized units the placement kernel works in.
-                    let water = scene
-                        .objects
-                        .iter()
-                        .filter(|o| !o.hidden)
-                        .find_map(|o| match o.kind {
-                            ObjectKind::WaterPlane { level } => Some(level),
-                            _ => None,
-                        })
-                        .unwrap_or(-1.0);
+                    let water = self.water_level;
                     self.vegetation.place(
                         &self.device,
                         &self.queue,
@@ -1065,6 +1083,7 @@ impl Renderer {
                             scale: v.scale,
                             water_level: water,
                             mix: veg::mix_for(material),
+                            windows: veg::windows_for(material),
                         },
                         *size,
                         *height_scale,
@@ -1538,6 +1557,8 @@ impl Renderer {
         }
         let s = srgb_to_linear(burysu_core::material_sediment(preset));
         texels[8] = [s[0], s[1], s[2], 0.0];
+        let b = srgb_to_linear(burysu_core::material_beach(preset));
+        texels[9] = [b[0], b[1], b[2], 0.0];
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.material_tex,
@@ -1602,8 +1623,20 @@ impl Renderer {
             // Sediment opacity comes from the erosion filter rather than the
             // sky, but it rides along: this is the only texture the terrain's
             // fragment stage is allowed to bind (see terrain.wgsl's layout
-            // rules), and the two are written from the same sync.
-            [self.sediment, 0.0, 0.0, 0.0],
+            // rules), and the two are written from the same sync. So does the
+            // water level, which the material needs in order to know where its
+            // beaches go — a shore is a fact about the *ground*, and the
+            // terrain shader cannot see the water object.
+            // b: whether a terrain is being drawn at all. The water shades
+            // against the heightmap, and the heightmap outlives a hidden or
+            // deleted terrain — so without this the sea keeps a mountain-shaped
+            // hole in it long after the mountain is gone.
+            [
+                self.sediment,
+                self.water_level,
+                if self.terrain_visible { 1.0 } else { 0.0 },
+                0.0,
+            ],
             // Whether the fragment stages must gamma-encode — see
             // `shader_must_encode`. Uniform across every draw in the frame.
             [

@@ -55,6 +55,10 @@ struct App {
     pick_key: Option<PickKey>,
     /// Auto-orbit until the user grabs the camera.
     interacted: bool,
+    /// A camera path being played, and the wall-clock millisecond it started.
+    /// A flyby is a way of looking at the scene rather than an edit, so it
+    /// lives here and not in the document — undo has nothing to take back.
+    flight: Option<(burysu_core::Path, f64)>,
     dragging: bool,
     last_pointer: (f32, f32),
     /// Pointer-down position, to tell clicks from drags.
@@ -279,6 +283,30 @@ impl App {
             let drop = self.transcript.len() - TRANSCRIPT_CAP;
             self.transcript.drain(0..drop);
         }
+    }
+}
+
+/// Put the camera where this frame wants it: on the flight path if one is
+/// playing, otherwise the idle auto-orbit until the user takes over.
+///
+/// A path plays once and stops where it ended, leaving the camera somewhere
+/// the user can carry on from — snapping back to the pre-flight view would
+/// throw away the shot they just asked for.
+fn drive_camera(app: &mut App, t: f32) {
+    if let Some((path, start)) = &app.flight {
+        let elapsed = (js_sys::Date::now() - start) as f32 / 1000.0;
+        let u = elapsed / path.duration_s;
+        let k = path.at(u.min(1.0));
+        app.camera.look_from(k.eye, k.target);
+        if u >= 1.0 {
+            app.flight = None;
+            // Whatever the flight ended on is where the user is now.
+            app.interacted = true;
+        }
+        return;
+    }
+    if !app.interacted {
+        app.camera.yaw = t * 0.15;
     }
 }
 
@@ -639,11 +667,60 @@ pub fn burysu_erosion_defaults() -> String {
     serde_json::to_string(&burysu_core::ErosionFilter::default()).unwrap_or_default()
 }
 
+/// The structural shapes the generator can impose, in the order the Lab shows
+/// them. Owned by the engine so the UI and the kernel cannot drift.
+#[wasm_bindgen]
+pub fn burysu_land_shapes() -> String {
+    let list: Vec<_> = burysu_core::LandShape::ALL
+        .iter()
+        .map(|s| s.word())
+        .collect();
+    serde_json::to_string(&list).unwrap_or_default()
+}
+
 /// Defaults for the bedding operator, same contract as the erosion defaults:
 /// the engine owns them so the Lab and the kernel cannot drift.
 #[wasm_bindgen]
 pub fn burysu_strata_defaults() -> String {
     serde_json::to_string(&burysu_core::Strata::default()).unwrap_or_default()
+}
+
+/// Start a camera flyby. `kind` is `orbit`, `flyover` or `through_valley`.
+///
+/// The path is built against the terrain *as displayed*, so "through the
+/// valley" follows the valleys that are actually there — and every path is
+/// lifted above the ground it crosses, curve and all, not just at its control
+/// points.
+#[wasm_bindgen]
+pub fn burysu_flyby(kind: &str, duration_s: f32) {
+    with_app(|app| {
+        let height_scale = app
+            .first_terrain()
+            .map(|(_, k)| match k {
+                ObjectKind::Terrain { height_scale, .. } => *height_scale,
+                _ => unreachable!(),
+            })
+            .unwrap_or(burysu_core::scene::DEFAULT_TERRAIN_HEIGHT_SCALE);
+        let path = burysu_core::Path::build(
+            burysu_core::PathKind::from_word(kind),
+            duration_s,
+            app.terrain_pick.as_ref(),
+            height_scale,
+        );
+        app.flight = Some((path, js_sys::Date::now()));
+        app.notify(None);
+    });
+}
+
+/// Stop a flyby where it is. Any camera interaction does this too.
+#[wasm_bindgen]
+pub fn burysu_flyby_stop() {
+    with_app(|app| {
+        if app.flight.take().is_some() {
+            app.interacted = true;
+            app.notify(None);
+        }
+    });
 }
 
 /// The starter scenes the Create rail offers: id, label and a one-line note.
@@ -711,16 +788,89 @@ pub fn burysu_erode(kind: &str) {
 /// `{ understood, source, actions:[..], matched:[..], notes:[..], applied }`.
 #[wasm_bindgen]
 pub fn burysu_muse(text: &str) -> String {
-    // Phase 1: plan + dispatch synchronously; collect erosion post-ops.
-    let (card, erosions) = APP.with(|slot| {
-        let Some(app) = slot.borrow().clone() else {
-            return ("{\"understood\":false,\"error\":\"engine not running\"}".to_string(), vec![]);
-        };
-        let mut app = app.borrow_mut();
+    run_plan(|app| {
         // The displayed heights, not the generator's: "valley_floor" is a
         // percentile of the terrain the user is looking at, which has been
         // through the erosion filter and the simulated passes.
-        let plan = burysu_muse::plan_with(text, &app.doc.scene, app.terrain_pick.as_ref());
+        Ok(burysu_muse::plan_with(
+            text,
+            &app.doc.scene,
+            app.terrain_pick.as_ref(),
+        ))
+    })
+}
+
+/// Apply actions that came from an optional LLM tier (FR-AST-3).
+///
+/// `json` is a Scene Intent DSL array. It is schema-validated on the way in,
+/// and from that point it is the *same* `Action` values our own parser
+/// produces, compiled by the same deterministic code — there is no path by
+/// which a model reaches the document directly. An invalid reply comes back as
+/// an error card, and the caller falls back to Tier 0.
+#[wasm_bindgen]
+pub fn burysu_muse_actions(json: &str) -> String {
+    run_plan(|app| burysu_muse::plan_from_json(json, &app.doc.scene, app.terrain_pick.as_ref()))
+}
+
+/// What leaves the device on tiers 2 and 3, and nothing else (FR-AST-7): the
+/// vocabulary the model must answer in, and a few lines describing the scene
+/// so it can say "the terrain" and "#3" and mean something.
+#[wasm_bindgen]
+pub fn burysu_muse_context() -> String {
+    APP.with(|slot| {
+        let summary = slot
+            .borrow()
+            .clone()
+            .map(|app| {
+                let app = app.borrow();
+                let objects: Vec<String> = app
+                    .doc
+                    .scene
+                    .objects
+                    .iter()
+                    .map(|o| format!("#{} {} ({})", o.id.0, o.name, kind_word(&o.kind)))
+                    .collect();
+                format!(
+                    "sky: {}\nobjects: {}",
+                    app.doc.scene.sky.preset,
+                    if objects.is_empty() {
+                        "none".into()
+                    } else {
+                        objects.join(", ")
+                    }
+                )
+            })
+            .unwrap_or_default();
+        serde_json::json!({
+            "vocabulary": burysu_muse::VOCABULARY,
+            "scene": summary,
+            "dsl_version": burysu_muse::DSL_VERSION,
+        })
+        .to_string()
+    })
+}
+
+/// Plan, apply as one undo step, run the post-ops, and report a card. Shared
+/// by every tier, because the difference between tiers is only where the
+/// `Action`s came from.
+fn run_plan(make: impl FnOnce(&App) -> Result<burysu_muse::Plan, String>) -> String {
+    let (card, erosions) = APP.with(|slot| {
+        let Some(app) = slot.borrow().clone() else {
+            return (
+                "{\"understood\":false,\"error\":\"engine not running\"}".to_string(),
+                vec![],
+            );
+        };
+        let mut app = app.borrow_mut();
+        let plan = match make(&app) {
+            Ok(p) => p,
+            Err(e) => {
+                return (
+                    serde_json::json!({ "understood": false, "error": e }).to_string(),
+                    vec![],
+                )
+            }
+        };
         // One utterance, one undo step (FR-AST-4): "mountains and a lake at
         // dusk" is three commands, and taking it back is one action.
         app.doc.begin_group();
@@ -731,6 +881,22 @@ pub fn burysu_muse(text: &str) -> String {
             }
         }
         app.doc.end_group();
+        if let Some((kind, secs)) = &plan.compiled.flyby {
+            let height_scale = app
+                .first_terrain()
+                .map(|(_, k)| match k {
+                    ObjectKind::Terrain { height_scale, .. } => *height_scale,
+                    _ => unreachable!(),
+                })
+                .unwrap_or(burysu_core::scene::DEFAULT_TERRAIN_HEIGHT_SCALE);
+            let path = burysu_core::Path::build(
+                burysu_core::PathKind::from_word(kind),
+                *secs,
+                app.terrain_pick.as_ref(),
+                height_scale,
+            );
+            app.flight = Some((path, js_sys::Date::now()));
+        }
         let erosions: Vec<(ErosionKind, u32)> = plan
             .compiled
             .erosions
@@ -749,11 +915,12 @@ pub fn burysu_muse(text: &str) -> String {
         }
         let card = serde_json::json!({
             "understood": plan.understood,
-            "source": match plan.source { burysu_muse::Source::Dsl => "dsl", burysu_muse::Source::Nl => "nl" },
+            "source": source_word(plan.source),
             "actions": plan.actions.iter().map(burysu_muse::Action::describe).collect::<Vec<_>>(),
             "matched": plan.matched,
             "notes": plan.compiled.notes,
             "applied": applied,
+            "flyby": plan.compiled.flyby.as_ref().map(|(k, _)| k.clone()),
         });
         (card.to_string(), erosions)
     });
@@ -768,6 +935,15 @@ pub fn burysu_muse(text: &str) -> String {
         });
     }
     card
+}
+
+/// Which tier answered — the UI labels every request with it (FR-AST-7).
+fn source_word(s: burysu_muse::Source) -> &'static str {
+    match s {
+        burysu_muse::Source::Dsl => "dsl",
+        burysu_muse::Source::Nl => "nl",
+        burysu_muse::Source::Llm => "llm",
+    }
 }
 
 /// A word for an object kind (REPL listings / echo).
@@ -864,6 +1040,22 @@ pub fn burysu_repl(line: &str) -> String {
                     }
                 }
                 app.doc.end_group();
+                if let Some((kind, secs)) = &plan.compiled.flyby {
+                    let height_scale = app
+                        .first_terrain()
+                        .map(|(_, k)| match k {
+                            ObjectKind::Terrain { height_scale, .. } => *height_scale,
+                            _ => unreachable!(),
+                        })
+                        .unwrap_or(burysu_core::scene::DEFAULT_TERRAIN_HEIGHT_SCALE);
+                    let path = burysu_core::Path::build(
+                        burysu_core::PathKind::from_word(kind),
+                        *secs,
+                        app.terrain_pick.as_ref(),
+                        height_scale,
+                    );
+                    app.flight = Some((path, js_sys::Date::now()));
+                }
                 erosions = plan
                     .compiled
                     .erosions
@@ -883,7 +1075,7 @@ pub fn burysu_repl(line: &str) -> String {
                 serde_json::json!({
                     "ok": plan.understood,
                     "kind": "plan",
-                    "source": match plan.source { burysu_muse::Source::Dsl => "dsl", burysu_muse::Source::Nl => "nl" },
+                    "source": source_word(plan.source),
                     "echo": plan.actions.iter().map(burysu_muse::Action::describe).collect::<Vec<_>>(),
                     "understood": plan.understood,
                     "created": created,
@@ -1012,6 +1204,7 @@ pub async fn run(canvas_id: String) -> Result<(), JsValue> {
         terrain_pick: None,
         pick_key: None,
         interacted: false,
+        flight: None,
         dragging: false,
         last_pointer: (0.0, 0.0),
         press_pointer: (0.0, 0.0),
@@ -1088,9 +1281,7 @@ fn start_surface_loop(app: SharedApp) {
         let t = ((js_sys::Date::now() - t0) / 1000.0) as f32;
         {
             let mut app = app.borrow_mut();
-            if !app.interacted {
-                app.camera.yaw = t * 0.15;
-            }
+            drive_camera(&mut app, t);
             let (camera, wireframe) = (app.camera, app.wireframe);
             if let Err(e) = app.renderer.render(&camera, t, wireframe) {
                 web_sys::console::error_1(&format!("render error: {e}").into());
@@ -1125,9 +1316,7 @@ fn start_readback_loop(
             let t = ((js_sys::Date::now() - t0) / 1000.0) as f32;
             let frame = {
                 let mut app = app.borrow_mut();
-                if !app.interacted {
-                    app.camera.yaw = t * 0.15;
-                }
+                drive_camera(&mut app, t);
                 let (camera, wireframe) = (app.camera, app.wireframe);
                 app.renderer.render_offscreen(&camera, t, wireframe)
             };
@@ -1213,6 +1402,8 @@ fn attach_input(
         let e: web_sys::PointerEvent = e.dyn_into().unwrap();
         let mut app = a.borrow_mut();
         app.interacted = true;
+        // Taking the camera stops the flight; it is the user's now.
+        app.flight = None;
         app.dragging = true;
         app.last_pointer = (e.client_x() as f32, e.client_y() as f32);
         app.press_pointer = app.last_pointer;
@@ -1307,6 +1498,8 @@ fn attach_input(
         let e: web_sys::WheelEvent = e.dyn_into().unwrap();
         let mut app = a.borrow_mut();
         app.interacted = true;
+        // Taking the camera stops the flight; it is the user's now.
+        app.flight = None;
         app.camera.zoom(1.0 + (e.delta_y() as f32) * 0.001);
     });
 

@@ -15,34 +15,63 @@ pub const MATERIAL_PRESETS: [&str; 4] = ["verdant", "desert", "volcanic", "arcti
 
 /// Layers for a named preset; unknown names (and the serde default "")
 /// fall back to `verdant`.
+/// Layer 0 is always the **ground cover** — the layer plants grow on. The
+/// vegetation scatter reads its weight directly (`veg_place.wgsl`) rather than
+/// keeping its own idea of where the grass is, which is the difference between
+/// plants that follow the paint and plants standing on painted rock.
+pub const GROUND_COVER: usize = 0;
+
 pub fn material_layers(name: &str) -> [MaterialLayer; 4] {
     let l = |color: [f32; 3], alt: [f32; 2], slope: [f32; 2]| MaterialLayer { color, alt, slope };
     match name {
         "desert" => [
-            l([0.76, 0.64, 0.42], [0.0, 0.55], [0.0, 0.30]), // sand
-            l([0.62, 0.38, 0.24], [0.0, 1.0], [0.15, 0.75]), // red rock
-            l([0.38, 0.28, 0.22], [0.0, 1.0], [0.55, 1.0]),  // dark cliff
-            l([0.55, 0.52, 0.35], [0.45, 1.0], [0.0, 0.25]), // dry brush tops
+            l([0.84, 0.70, 0.45], [0.0, 0.52], [0.0, 0.26]), // sand
+            l([0.68, 0.37, 0.21], [0.0, 1.0], [0.12, 0.72]), // red rock
+            l([0.35, 0.24, 0.20], [0.0, 1.0], [0.52, 1.0]),  // dark cliff
+            l([0.72, 0.62, 0.42], [0.45, 1.0], [0.0, 0.25]), // sun-bleached caprock
         ],
         "volcanic" => [
-            l([0.16, 0.14, 0.14], [0.0, 0.6], [0.0, 0.4]), // basalt
-            l([0.42, 0.40, 0.40], [0.0, 1.0], [0.0, 0.5]), // ash
-            l([0.55, 0.18, 0.08], [0.0, 1.0], [0.5, 1.0]), // scorched cliff
-            l([0.28, 0.24, 0.22], [0.55, 1.0], [0.0, 0.3]), // cinder tops
+            l([0.15, 0.13, 0.13], [0.0, 0.6], [0.0, 0.4]), // basalt
+            l([0.47, 0.44, 0.43], [0.0, 1.0], [0.0, 0.5]), // ash
+            l([0.54, 0.17, 0.07], [0.0, 1.0], [0.5, 1.0]), // scorched cliff
+            l([0.31, 0.26, 0.24], [0.55, 1.0], [0.0, 0.3]), // cinder tops
         ],
         "arctic" => [
-            l([0.90, 0.92, 0.95], [0.0, 1.0], [0.0, 0.35]), // snow
-            l([0.70, 0.80, 0.88], [0.0, 0.45], [0.1, 0.6]), // ice
-            l([0.45, 0.47, 0.52], [0.0, 1.0], [0.32, 1.0]), // exposed rock
-            l([0.97, 0.97, 1.0], [0.6, 1.0], [0.0, 0.3]),   // deep snow
+            l([0.93, 0.95, 0.98], [0.0, 1.0], [0.0, 0.35]), // snow
+            l([0.62, 0.77, 0.88], [0.0, 0.45], [0.1, 0.6]), // ice
+            l([0.40, 0.43, 0.50], [0.0, 1.0], [0.32, 1.0]), // exposed rock
+            l([0.98, 0.99, 1.0], [0.6, 1.0], [0.0, 0.3]),   // deep snow
         ],
         // "verdant" and anything unknown — the classic look.
+        //
+        // Warmer and greener than it was: the old palette put a desaturated
+        // olive against a warm grey rock and a neutral snow, and at any
+        // distance the three collapsed into one brown. Chroma is what
+        // separates layers at a distance, not value.
         _ => [
-            l([0.23, 0.32, 0.16], [0.0, 0.55], [0.0, 0.28]), // grass
-            l([0.36, 0.30, 0.22], [0.0, 0.75], [0.2, 0.55]), // dirt
-            l([0.42, 0.38, 0.35], [0.0, 1.0], [0.45, 1.0]),  // rock
-            l([0.92, 0.93, 0.95], [0.62, 1.0], [0.0, 0.4]),  // snow
+            l([0.24, 0.38, 0.16], [0.0, 0.55], [0.0, 0.28]), // grass
+            l([0.40, 0.31, 0.19], [0.0, 0.80], [0.0, 0.55]), // loam
+            l([0.45, 0.44, 0.43], [0.0, 1.0], [0.45, 1.0]),  // rock, cool
+            l([0.95, 0.96, 0.98], [0.74, 1.0], [0.0, 0.4]),  // snow
         ],
+    }
+}
+
+/// The beach a preset lays down where gentle ground meets the water, and the
+/// bed it shows under the shallows.
+///
+/// A shore is not the same rock as the hillside above it: it is whatever the
+/// water has sorted and left there, which is sand on a gentle shore and the
+/// bare rock of the cliff on a steep one. So this is used *with* the slope —
+/// the shader lays it on flat ground near the waterline and leaves cliffs
+/// alone, because a beach halfway up a sea cliff is the giveaway that a
+/// shoreline was drawn as a contour rather than deposited.
+pub fn material_beach(name: &str) -> [f32; 3] {
+    match name {
+        "desert" => [0.86, 0.76, 0.55],   // pale quartz sand
+        "volcanic" => [0.22, 0.20, 0.19], // black sand
+        "arctic" => [0.60, 0.62, 0.64],   // grey shingle
+        _ => [0.76, 0.71, 0.56],          // ordinary sand
     }
 }
 
@@ -73,10 +102,10 @@ pub fn material_sediment(name: &str) -> [f32; 3] {
 /// palette's green is lichen and dwarf willow rather than meadow.
 pub fn material_vegetation(name: &str) -> [f32; 3] {
     match name {
-        "desert" => [0.10, 0.50, 0.06],
-        "volcanic" => [0.02, 0.10, 0.01],
-        "arctic" => [0.18, 0.28, 0.04],
-        _ => [1.0, 0.55, 0.42],
+        "desert" => [0.16, 0.72, 0.10],
+        "volcanic" => [0.04, 0.16, 0.02],
+        "arctic" => [0.26, 0.40, 0.07],
+        _ => [1.0, 0.85, 0.72],
     }
 }
 

@@ -109,6 +109,14 @@ fn gpu_filter_matches_cpu_reference() {
             },
         ),
         (
+            "guarded",
+            no_beds(),
+            ErosionFilter {
+                flat_guard: 0.8,
+                ..ErosionFilter::default()
+            },
+        ),
+        (
             "badlands",
             Strata {
                 amount: 0.8,

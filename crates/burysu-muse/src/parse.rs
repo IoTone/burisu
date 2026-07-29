@@ -4,6 +4,7 @@
 //! are skipped so the console stays forgiving.
 
 use crate::dsl::*;
+use burysu_core::LandShape;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParseError {
@@ -99,6 +100,18 @@ pub fn parse_line(line: &str) -> Result<Option<Action>, ParseError> {
         // safe-sounding word the destructive one.
         "clear" => Action::Clear,
         "flyby" | "orbit" => parse_flyby(&head_l, rest)?,
+        "structure" | "shape" | "landform" => parse_structure(rest)?,
+        "bedding" | "strata" | "beds" => parse_bedding(rest)?,
+        "plants" | "vegetation" | "trees" | "grass" => parse_plants(rest)?,
+        "filter" | "gullies" => parse_filter(rest)?,
+        "preset" | "scene" => Action::Preset {
+            name: first_word(rest, "a scene name")?.to_ascii_lowercase(),
+        },
+        // Move the water that is there rather than adding another sheet.
+        "level" | "flood" | "drain" => parse_water(rest).map(|a| match a {
+            Action::Water { level } => Action::SetWater { level },
+            other => other,
+        })?,
         other => {
             // A bare shape word, optionally preceded by a count we already
             // consumed as filler? Handle `sphere`, `cube`, ...
@@ -186,6 +199,142 @@ fn parse_erode(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
         }
     }
     Ok(Action::Erode { kind, amount })
+}
+
+/// `key=value` where the value is a number, or `Err` with a useful column.
+fn num(k: &str, v: &str, at: usize) -> Result<f32, ParseError> {
+    v.parse()
+        .map_err(|_| err(at, format!("`{k}` wants a number, got `{v}`")))
+}
+
+/// Every one of these follows the same shape: an optional `off`, then a
+/// handful of named numbers, and *unset means unchanged*. That last part is
+/// what lets a line adjust one thing without flattening the rest of the layer,
+/// which matters most for the macro recorder — a transcript is a sequence of
+/// small edits, not a sequence of complete restatements.
+fn parse_structure(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
+    let mut shape = None;
+    let (mut amount, mut radius, mut warp) = (None, None, None);
+    for (tok, at) in rest {
+        let t = tok.to_ascii_lowercase();
+        if let Some((k, v)) = t.split_once('=') {
+            match k {
+                "amount" | "strength" => amount = Some(num(k, v, *at)?),
+                "size" | "radius" => radius = Some(num(k, v, *at)?),
+                "warp" => warp = Some(num(k, v, *at)?),
+                "shape" => shape = Some(word_enum(v, land_shape_from)?),
+                _ => return Err(err(*at, format!("unknown option `{k}`"))),
+            }
+        } else if t == "off" || t == "none" {
+            shape = Some(LandShape::Plain);
+        } else {
+            shape = Some(word_enum(&t, land_shape_from)?);
+        }
+    }
+    Ok(Action::Structure {
+        shape: shape.ok_or_else(|| {
+            err(
+                usize::MAX,
+                "expected a shape: plain, island, coast, rift, dome or crater".into(),
+            )
+        })?,
+        amount,
+        radius,
+        warp,
+    })
+}
+
+fn parse_bedding(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
+    let mut off = false;
+    let (mut amount, mut steps, mut tilt) = (None, None, None);
+    for (tok, at) in rest {
+        let t = tok.to_ascii_lowercase();
+        if let Some((k, v)) = t.split_once('=') {
+            match k {
+                "amount" => amount = Some(num(k, v, *at)?),
+                "beds" | "steps" => steps = Some(num(k, v, *at)?),
+                "dip" | "tilt" => tilt = Some(num(k, v, *at)?),
+                _ => return Err(err(*at, format!("unknown option `{k}`"))),
+            }
+        } else if t == "off" || t == "none" {
+            off = true;
+        } else if t != "on" {
+            return Err(err(*at, format!("unexpected `{tok}`")));
+        }
+    }
+    Ok(Action::Bedding {
+        off,
+        amount,
+        steps,
+        tilt,
+    })
+}
+
+fn parse_plants(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
+    let mut off = false;
+    let (mut density, mut size) = (None, None);
+    for (tok, at) in rest {
+        let t = tok.to_ascii_lowercase();
+        if let Some((k, v)) = t.split_once('=') {
+            match k {
+                "density" => density = Some(num(k, v, *at)?),
+                "size" | "scale" => size = Some(num(k, v, *at)?),
+                _ => return Err(err(*at, format!("unknown option `{k}`"))),
+            }
+        } else if t == "off" || t == "none" {
+            off = true;
+        } else if t != "on" {
+            return Err(err(*at, format!("unexpected `{tok}`")));
+        }
+    }
+    Ok(Action::Plants { off, density, size })
+}
+
+fn parse_filter(rest: &[(&str, usize)]) -> Result<Action, ParseError> {
+    let mut off = false;
+    let (mut strength, mut gully_size, mut concentration, mut sediment) = (None, None, None, None);
+    let mut protect_flats = None;
+    for (tok, at) in rest {
+        let t = tok.to_ascii_lowercase();
+        if let Some((k, v)) = t.split_once('=') {
+            match k {
+                "strength" => strength = Some(num(k, v, *at)?),
+                "gully" | "gully_size" | "size" => gully_size = Some(num(k, v, *at)?),
+                "concentration" | "bias" => concentration = Some(num(k, v, *at)?),
+                "sediment" => sediment = Some(num(k, v, *at)?),
+                "protect" | "protect_flats" | "flats" => protect_flats = Some(num(k, v, *at)?),
+                _ => return Err(err(*at, format!("unknown option `{k}`"))),
+            }
+        } else if t == "off" || t == "none" {
+            off = true;
+        } else if t == "peaks" {
+            concentration = Some(0.7);
+        } else if t == "lowlands" || t == "base" {
+            concentration = Some(-0.7);
+        } else if t != "on" {
+            return Err(err(*at, format!("unexpected `{tok}`")));
+        }
+    }
+    Ok(Action::Filter {
+        off,
+        strength,
+        gully_size,
+        concentration,
+        sediment,
+        protect_flats,
+    })
+}
+
+pub(crate) fn land_shape_from(w: &str) -> Option<LandShape> {
+    Some(match w {
+        "plain" | "flat" | "none" | "off" => LandShape::Plain,
+        "island" | "isle" => LandShape::Island,
+        "coast" | "shore" | "coastline" => LandShape::Coast,
+        "rift" | "canyon" | "graben" | "trench" => LandShape::Rift,
+        "dome" | "uplift" | "massif" | "shield" => LandShape::Dome,
+        "crater" | "caldera" | "basin" | "impact" => LandShape::Crater,
+        _ => return None,
+    })
 }
 
 fn parse_flyby(head: &str, rest: &[(&str, usize)]) -> Result<Action, ParseError> {
@@ -297,7 +446,12 @@ pub(crate) fn style_from(w: &str) -> Option<Style> {
         }
         "hills" | "hill" | "rolling" | "rolling_hills" | "fbm" => Style::Hills,
         "dunes" | "dune" | "desert" | "sand" => Style::Dunes,
-        "moonscape" | "moon" | "lunar" | "craters" => Style::Moonscape,
+        // `diamond_square` and `midpoint` so the echo of a diamond-square
+        // terrain parses back — it did not, and the transcript silently
+        // replayed as mountains.
+        "moonscape" | "moon" | "lunar" | "craters" | "diamond_square" | "midpoint" => {
+            Style::Moonscape
+        }
         "volcano" | "volcanic" | "lava" => Style::Volcano,
         "snowy" | "snow" | "arctic" | "glacier" | "ice" => Style::Snowy,
         "plains" | "plain" | "flat" | "prairie" => Style::Plains,

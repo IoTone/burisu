@@ -121,13 +121,29 @@ snapshot size becomes a problem at 1024²+.
   "clear skies" wiping the scene, and "torus" being mis-singularized). ✅
 - Muse prompt bar UI, plan card, provenance caption (UX §5.4). ✅
 - Tier 2 (OpenAI-compatible endpoint) and Tier 3 (Anthropic API,
-  `claude-haiku-4-5`, structured outputs) providers behind the shared
-  `MuseProvider` interface; Settings ▸ Assistant panel.
+  `claude-haiku-4-5`) behind one settings panel on the prompt bar, off by
+  default. ✅ A tier is only a *source of actions*: it never sees the document,
+  cannot emit a command, and its reply is a Scene Intent DSL array
+  schema-validated in Rust (`plan_from_json`) before anything touches the
+  scene — from there it is compiled by the same deterministic code as the
+  offline parser. One repair retry, then Tier 0, which is always the floor.
+  What leaves the device is the user's sentence and a two-line scene summary
+  (`burysu_muse_context`), and nothing else.
 - Tier 1 (wllama in-browser model) behind an experimental flag — promoted only
   if it passes the accuracy/latency gates in ASSISTANT.md §8.
-- Flyby: spline camera paths, semantic path generators, viewport playback,
-  WebCodecs 720p30 export. (Parsed as an action today; compiler returns a
-  "arrives with M5" note — the renderer milestone lands the capability.)
+- Flyby: Catmull-Rom camera paths with semantic generators (orbit, flyover,
+  through-the-valley) and viewport playback. ✅ The valley path reads the
+  terrain *as displayed* to find the low ground, and every path is lifted above
+  the ground along the whole curve rather than only at its control points —
+  clearing the keys is not enough when the keys are deliberately in the lowest
+  ground on the map. A flyby is not an edit: it produces no commands, so undo
+  has nothing to take back, and grabbing the camera stops it where it is.
+  WebCodecs 720p30 export remains (NFR-11).
+- Note on FR-AST-4: the "one undo group" half is done. The "no mutation before
+  approval" half is *deliberately not* how the bar behaves — it applies, then
+  shows what it did with one-press undo, which reads better for edits this
+  cheap to reverse. Worth revisiting with the hallway test rather than
+  assuming.
 - Exit: the three headline phrases work end-to-end on Tier 0 alone, offline,
   on the Pi 5 ✅; flyby export ≥ 1× real time at 720p30 on the Pi 5 (NFR-11).
 
@@ -221,6 +237,36 @@ the `burysu-core/src/erosion.rs` header.
   Arm's 500-draw budget), no per-frame depth sort (a GPU radix sort costs more
   than the overdraw it saves at this count — and it *is* the first thing to
   revisit, because front-to-back ordering genuinely matters on this hardware).
+
+### M4.8 — Structure, shore and shading ✅ (2026-07-26)
+The presets were eight ways of saying "mountains", because a generator is only
+a *basis* and every basis is statistically the same everywhere.
+- **`burysu-core/src/landform.rs`** — a non-fractal layer over the generator:
+  island, coast, rift, dome, crater, plus a domain warp. CPU reference and WGSL
+  twin, with every shape swept in the noise parity suite. Island and coast take
+  the *seabed* down past the shore as well as the land, because masking to zero
+  leaves the whole sea at one depth and the map's own rectangle visible in it.
+- The eight starter scenes rebuilt on it: a canyon is a rift, a shield volcano
+  is a dome, an impact basin is a crater, and an island is land with an edge.
+- **The shore.** The material reads the water level: sand on gentle ground near
+  the line and under the shallows, bare rock where the shore is a cliff, and a
+  wet strand that darkens and takes a sheen. Altitude for the material is
+  measured *above the waterline* — without that, a seabed squeezes the land
+  into the top of the normalised range and every window moves with it.
+- **Sky ambient.** Was a flat fraction of the sun colour, which made every
+  shadow the sun's own hue; now a hemisphere between horizon and zenith, with
+  the erosion filter's curvature map as cheap occlusion. Applied to terrain,
+  objects and plants.
+- **Vegetation follows the paint.** The placement kernel evaluates the same
+  four-layer blend the fragment shader does and uses the ground-cover layer's
+  share as density, instead of keeping its own windows to be tuned into
+  agreement — the failure mode the research names as the usual one.
+- Water: scrolling noise instead of crossing sine trains (which are periodic,
+  and read as corduroy on a plane running to the horizon), and the level is a
+  control in the Terrain Lab rather than something only a preset could set.
+- `scripts/smoke-web.sh` could fail the gate after *passing*: an EXIT trap's
+  last exit status is the script's, and Chromium sometimes still holds files
+  under its profile when the trap removes it.
 
 ### M5 — Final renderer
 - Progressive tracer: heightfield ray-march + analytic primitives, shadows,

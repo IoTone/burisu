@@ -45,23 +45,69 @@ fn echo_kind(kind: &ObjectKind) -> Vec<String> {
             source,
             size,
             material,
+            strata,
+            erosion,
+            vegetation,
             ..
         } => {
-            let style = match source {
-                TerrainSource::Procedural(p) => noise_style(p.kind),
-                TerrainSource::ImportedPng { .. } => "imported",
-            };
-            let scale = if *size >= 512 { "large" } else { "medium" };
             let mut lines = Vec::new();
-            if style != "imported" {
-                lines.push(format!("terrain {style} scale={scale}"));
-            } else {
-                lines.push("# (imported heightmap — not re-derivable from DSL)".into());
+            match source {
+                TerrainSource::Procedural(p) => {
+                    let scale = if *size >= 512 { "large" } else { "medium" };
+                    lines.push(format!(
+                        "terrain {} scale={scale} seed={}",
+                        noise_style(p.kind),
+                        p.seed
+                    ));
+                    // The whole filter chain, because a transcript that only
+                    // records the generator is a transcript of a different
+                    // scene. This was the single worst defect the assistant
+                    // audit found: every Lab slider and every preset click
+                    // wrote a line describing something the user was not
+                    // looking at, so a saved `.muse` script — documented as
+                    // deterministic — replayed as plain mountains.
+                    let lf = &p.landform;
+                    if lf.shape != burysu_core::LandShape::Plain || lf.warp != 0.25 {
+                        lines.push(format!(
+                            "structure {} amount={:.3} size={:.3} warp={:.3}",
+                            lf.shape.word(),
+                            lf.amount,
+                            lf.radius,
+                            lf.warp
+                        ));
+                    }
+                    if let Some(st) = strata {
+                        lines.push(format!(
+                            "bedding amount={:.3} beds={:.1} dip={:.3}",
+                            st.amount, st.steps, st.tilt
+                        ));
+                    }
+                }
+                TerrainSource::ImportedPng { .. } => {
+                    lines.push("# (imported heightmap — not re-derivable from DSL)".into());
+                }
             }
             lines.push(format!("material {material}"));
+            match erosion {
+                Some(e) => lines.push(format!(
+                    "filter strength={:.3} gully={:.3} concentration={:.3} sediment={:.3} \
+                     protect={:.3}",
+                    e.strength, e.scale, e.altitude_bias, e.sediment, e.flat_guard
+                )),
+                None => lines.push("filter off".into()),
+            }
+            match vegetation {
+                Some(v) => lines.push(format!(
+                    "plants density={:.3} size={:.3}",
+                    v.density, v.scale
+                )),
+                None => lines.push("plants off".into()),
+            }
             lines
         }
-        ObjectKind::WaterPlane { level } => vec![format!("water level={level:.3}")],
+        // `level`, not `water`: the latter *adds* a plane, so a transcript of
+        // three level changes replayed as three sheets of water.
+        ObjectKind::WaterPlane { level } => vec![format!("level level={level:.3}")],
         other => vec![format!("add {}", kind_word(other))],
     }
 }
@@ -71,7 +117,11 @@ fn noise_style(k: NoiseKind) -> &'static str {
         NoiseKind::Ridged => "mountains",
         NoiseKind::Fbm => "hills",
         NoiseKind::Billow => "dunes",
-        NoiseKind::DiamondSquare => "midpoint",
+        // The parser has to be able to read this back. `midpoint` was not a
+        // word it knew, so a moonscape's transcript failed to parse, fell
+        // through to the natural-language engine, matched the bare word
+        // `terrain`, and replayed as ridged mountains — silently.
+        NoiseKind::DiamondSquare => "diamond_square",
     }
 }
 
@@ -138,5 +188,164 @@ mod tests {
             }),
             vec!["remove #0"]
         );
+    }
+
+    /// The one that matters: a scene the user actually built, saved as a
+    /// `.muse` script and replayed, must come back the same scene.
+    ///
+    /// This was not true and the old round-trip test could not see it — it
+    /// checked four hand-written lines and asserted only that *something*
+    /// parsed. Every Lab slider and every preset click writes through
+    /// `SetKind`, and `echo` was reducing that to two lines: the generator and
+    /// the palette. Landform, bedding, the whole erosion filter, the plants,
+    /// the seed and the octaves were all dropped, so a saved island replayed
+    /// as plain hills.
+    #[test]
+    fn a_built_terrain_survives_being_saved_and_replayed() {
+        use burysu_core::{
+            Command, Document, ErosionFilter, LandShape, Landform, NoiseKind, NoiseParams,
+            ObjectKind, Strata, TerrainSource, Transform, Vegetation,
+        };
+
+        let built = ObjectKind::Terrain {
+            source: TerrainSource::Procedural(NoiseParams {
+                kind: NoiseKind::DiamondSquare,
+                seed: 4242,
+                landform: Landform {
+                    shape: LandShape::Crater,
+                    amount: 0.9,
+                    radius: 0.58,
+                    warp: 0.3,
+                },
+                ..NoiseParams::default()
+            }),
+            size: 512,
+            height_scale: 0.45,
+            material: "volcanic".into(),
+            strata: Some(Strata {
+                amount: 0.62,
+                steps: 13.0,
+                tilt: -0.4,
+            }),
+            erosion: Some(ErosionFilter {
+                strength: 0.9,
+                scale: 0.14,
+                altitude_bias: -0.5,
+                sediment: 0.3,
+                flat_guard: 0.7,
+                ..ErosionFilter::default()
+            }),
+            vegetation: Some(Vegetation {
+                density: 0.4,
+                scale: 1.6,
+            }),
+            thermal_passes: 0,
+            hydraulic_passes: 0,
+        };
+
+        let mut doc = Document::default();
+        doc.dispatch(Command::AddObject {
+            name: "terrain".into(),
+            kind: built.clone(),
+            transform: Transform::default(),
+        })
+        .unwrap();
+        let script = echo(&Command::SetKind {
+            id: doc.scene.objects[0].id,
+            kind: built.clone(),
+        })
+        .join("\n");
+
+        // Replay onto a fresh scene that already has a terrain, as the app
+        // does — a `.muse` script edits the boot scene.
+        let mut fresh = Document::default();
+        fresh
+            .dispatch(Command::AddObject {
+                name: "terrain".into(),
+                kind: ObjectKind::Terrain {
+                    source: TerrainSource::Procedural(NoiseParams::default()),
+                    size: 256,
+                    height_scale: 0.55,
+                    material: String::new(),
+                    strata: None,
+                    erosion: None,
+                    vegetation: None,
+                    thermal_passes: 0,
+                    hydraulic_passes: 0,
+                },
+                transform: Transform::default(),
+            })
+            .unwrap();
+        for line in script.lines() {
+            let plan = crate::plan(line, &fresh.scene);
+            assert!(
+                plan.understood,
+                "replaying {line:?} was not understood (script:\n{script})"
+            );
+            for c in plan.compiled.commands {
+                fresh.dispatch(c).unwrap();
+            }
+        }
+
+        let ObjectKind::Terrain {
+            source,
+            material,
+            strata,
+            erosion,
+            vegetation,
+            ..
+        } = &fresh.scene.objects[0].kind
+        else {
+            unreachable!()
+        };
+        let TerrainSource::Procedural(p) = source else {
+            panic!("replay lost the generator")
+        };
+        assert_eq!(p.kind, NoiseKind::DiamondSquare, "generator ({script})");
+        assert_eq!(p.seed, 4242, "seed");
+        assert_eq!(p.landform.shape, LandShape::Crater, "landform shape");
+        assert!((p.landform.radius - 0.58).abs() < 1e-2, "landform radius");
+        assert_eq!(material, "volcanic");
+        let st = strata.expect("bedding lost");
+        assert!((st.amount - 0.62).abs() < 1e-2 && (st.steps - 13.0).abs() < 0.1);
+        let e = erosion.expect("erosion filter lost");
+        assert!((e.strength - 0.9).abs() < 1e-2, "filter strength");
+        assert!((e.altitude_bias + 0.5).abs() < 1e-2, "concentration");
+        assert!((e.flat_guard - 0.7).abs() < 1e-2, "flat guard");
+        let v = vegetation.expect("plants lost");
+        assert!((v.density - 0.4).abs() < 1e-2 && (v.scale - 1.6).abs() < 1e-2);
+    }
+
+    /// A transcript of water level changes must not stack planes. It did: both
+    /// the add and the move echoed as `water`, which always adds.
+    #[test]
+    fn moving_the_water_does_not_stack_planes() {
+        use burysu_core::{Command, Document, ObjectKind, Transform};
+
+        let mut doc = Document::default();
+        doc.dispatch(Command::AddObject {
+            name: "water".into(),
+            kind: ObjectKind::WaterPlane { level: 0.3 },
+            transform: Transform::default(),
+        })
+        .unwrap();
+        let id = doc.scene.objects[0].id;
+        let line = echo(&Command::SetKind {
+            id,
+            kind: ObjectKind::WaterPlane { level: 0.6 },
+        })
+        .join("\n");
+
+        let plan = crate::plan(&line, &doc.scene);
+        for c in plan.compiled.commands {
+            doc.dispatch(c).unwrap();
+        }
+        let planes = doc
+            .scene
+            .objects
+            .iter()
+            .filter(|o| matches!(o.kind, ObjectKind::WaterPlane { .. }))
+            .count();
+        assert_eq!(planes, 1, "replaying {line:?} added a second plane");
     }
 }

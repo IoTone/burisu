@@ -191,6 +191,12 @@ mod tests {
                     frequency: rng.f32() * 8.0,
                     lacunarity: 1.5 + rng.f32(),
                     gain: rng.f32(),
+                    landform: crate::Landform {
+                        shape: crate::LandShape::ALL[(rng.next() % 6) as usize],
+                        amount: rng.f32(),
+                        radius: 0.2 + rng.f32(),
+                        warp: rng.f32(),
+                    },
                 }),
                 size: 64 << (rng.next() % 4),
                 height_scale: rng.f32(),
