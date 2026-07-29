@@ -1429,6 +1429,27 @@ pub fn burysu_noise_controls() -> String {
     serde_json::to_string(&all).unwrap_or_else(|_| "[]".into())
 }
 
+/// How many octaves this map can actually carry, given its size and the rest
+/// of the generator's settings.
+///
+/// The panel caps the octave slider here rather than at a fixed ten, so its
+/// travel is the travel that does something. Past this the octaves either fall
+/// under one 8-bit level or land finer than four texels, and either way the
+/// slider was offering a stretch that changed nothing — the defect ADR 0002
+/// removed from the erosion filter, still present in the generator.
+#[wasm_bindgen]
+pub fn burysu_effective_octaves(size: u32, frequency: f32, lacunarity: f32, gain: f32) -> u32 {
+    burysu_core::terrain::effective_octaves(
+        size,
+        &NoiseParams {
+            frequency,
+            lacunarity,
+            gain,
+            ..NoiseParams::default()
+        },
+    )
+}
+
 /// Brush limits, for the panel's sliders. Read from the one place that defines
 /// them so the UI cannot offer a radius the rasterizer will clamp.
 #[wasm_bindgen]

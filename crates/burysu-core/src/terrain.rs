@@ -169,6 +169,10 @@ pub fn generate_raw(size: u32, params: &NoiseParams) -> Vec<f32> {
         }
         return data;
     }
+    // A ceiling, not a replacement: the user's count still decides, and this
+    // only stops it running octaves that cannot reach the output. Computed
+    // once, not per sample, and the same number the GPU is handed.
+    let octaves = params.octaves.min(effective_octaves(size, params));
     let mut data = Vec::with_capacity((size * size) as usize);
     for z in 0..size {
         for x in 0..size {
@@ -178,7 +182,7 @@ pub fn generate_raw(size: u32, params: &NoiseParams) -> Vec<f32> {
             // island's shore stays on the map rather than following the warp
             // off the edge.
             let (wu, wv) = landform::warp(u, v, params.seed, lf.warp, value_noise);
-            let h = fbm(wu, wv, params);
+            let h = fbm(wu, wv, params, octaves);
             data.push(landform::shape(
                 h,
                 u,
@@ -224,11 +228,63 @@ fn normalize01(data: &mut [f32]) {
     }
 }
 
-fn fbm(x: f32, y: f32, p: &NoiseParams) -> f32 {
+/// The finest a summed fractal's features may get before they stop being
+/// features: four texels across, the same figure the erosion filter uses
+/// ([`crate::erosion::effective_octaves`], `MIN_TEXELS_PER_GULLY`).
+const MIN_TEXELS_PER_FEATURE: f32 = 4.0;
+
+/// How many octaves of [`NoiseParams::octaves`] can actually reach the output.
+///
+/// Two ceilings, and the lower one wins.
+///
+/// **Amplitude.** Octave *k* carries `gain^k` into a range of roughly
+/// `1/(1 - gain)`, so its share falls under one 8-bit level once
+/// `gain^k · (1 - gain) < 1/255`. At the default gain of 0.5 that is octave 7.
+///
+/// **Resolution.** Octave *k*'s lattice cell spans `size / (frequency ·
+/// lacunarity^k)` texels. Past four it is not adding a feature, it is adding
+/// hash noise — which a difference metric happily reports as change, and an
+/// eye reports as dirt.
+///
+/// Both are the argument ADR 0002 made for the erosion filter's octave count:
+/// a control that stops responding partway along its travel is worse than one
+/// that was never offered. The difference is that the generator's *low* end is
+/// a control worth having — three or four octaves is a real look — so this
+/// bounds the slider rather than replacing it.
+pub fn effective_octaves(size: u32, p: &NoiseParams) -> u32 {
+    // Resolution: step the cell size down until a feature would be finer than
+    // the map can hold. Same loop shape as the filter's.
+    let lac = p.lacunarity.max(1.000_001);
+    let mut texels = size as f32 / p.frequency.max(1e-3);
+    let mut by_size = 0;
+    while by_size < MAX_GENERATOR_OCTAVES && texels >= MIN_TEXELS_PER_FEATURE {
+        texels /= lac;
+        by_size += 1;
+    }
+    // Amplitude: the same walk, on the other quantity.
+    let gain = p.gain.clamp(1e-3, 0.999);
+    let mut amp = 1.0f32;
+    let mut by_amp = 0;
+    while by_amp < MAX_GENERATOR_OCTAVES && amp * (1.0 - gain) >= 1.0 / 255.0 {
+        amp *= gain;
+        by_amp += 1;
+    }
+    by_size.min(by_amp).clamp(1, MAX_GENERATOR_OCTAVES)
+}
+
+/// Ceiling on the generator's octave slider, before the two limits above cut
+/// it further.
+pub const MAX_GENERATOR_OCTAVES: u32 = 10;
+
+/// `octaves` is passed rather than read off `p`, because the caller has
+/// already cut it to what can reach the output ([`effective_octaves`]) and the
+/// GPU is handed the same cut number in its uniform. One place decides, both
+/// sides obey, and the parity suite has nothing to disagree about.
+fn fbm(x: f32, y: f32, p: &NoiseParams, octaves: u32) -> f32 {
     let mut freq = p.frequency;
     let mut amp = 1.0;
     let mut sum = 0.0;
-    for octave in 0..p.octaves {
+    for octave in 0..octaves {
         let n = value_noise(x * freq, y * freq, p.seed.wrapping_add(octave));
         let n = match p.kind {
             NoiseKind::Ridged => {
@@ -549,9 +605,13 @@ mod tests {
     /// symptom was a user concluding the tool was broken.
     #[test]
     fn noise_controls_are_honest() {
-        let size = 64;
+        // 256² and low octave counts, so the octave ceiling
+        // (`effective_octaves`) is not the thing being measured — this test is
+        // about which controls a *kind* reads, not about how many octaves the
+        // map can hold.
+        let size = 256;
         let base = NoiseParams {
-            octaves: 5,
+            octaves: 3,
             frequency: 2.0,
             lacunarity: 2.0,
             gain: 0.5,

@@ -487,6 +487,10 @@ pub fn scene_preset(id: &str, scene: &Scene) -> Vec<Command> {
                 TerrainSource::Procedural(p) => p.seed,
                 TerrainSource::ImportedPng { .. } => 0,
             },
+            match source {
+                TerrainSource::Procedural(p) => Some(*p),
+                TerrainSource::ImportedPng { .. } => None,
+            },
         )),
         _ => None,
     });
@@ -499,9 +503,9 @@ pub fn scene_preset(id: &str, scene: &Scene) -> Vec<Command> {
     // which reads as the preset being broken rather than as the paint being
     // stale. Clearing is also the reversible choice: it is one undo, and it is
     // visible, where a stroke silently sitting on the wrong ridge is neither.
-    let (id_of, size, seed) = match existing {
-        Some((i, s, seed)) => (Some(i), s, seed),
-        None => (None, 256, 0),
+    let (id_of, size, seed, prior) = match existing {
+        Some((i, s, seed, prior)) => (Some(i), s, seed, prior),
+        None => (None, 256, 0, None),
     };
     let paint = Vec::new();
 
@@ -517,13 +521,27 @@ pub fn scene_preset(id: &str, scene: &Scene) -> Vec<Command> {
         e
     });
 
+    // A preset owns what it *names*. It names the generator, the octave count
+    // and the landform, so those are its to set; it says nothing about
+    // frequency, lacunarity or gain, so those stay as the user left them —
+    // along with the seed, which was already preserved for the same reason.
+    //
+    // Spreading `..NoiseParams::default()` reset all three to 2.0/2.0/0.5 on
+    // every preset click while keeping the seed, so the land stayed
+    // recognisable and only the sliders snapped back. That reads as the
+    // sliders having stopped working rather than as a preset having loaded.
+    // The Muse path was given exactly this treatment after the same complaint
+    // — see `compile.rs`, "one casual `terrain mountains` undid an hour in
+    // three Labs" — and the preset rail was not.
     let kind = ObjectKind::Terrain {
         source: TerrainSource::Procedural(NoiseParams {
             kind: r.noise,
             seed,
             octaves: r.octaves,
             landform: r.landform,
-            ..NoiseParams::default()
+            frequency: prior.map_or(NoiseParams::default().frequency, |p| p.frequency),
+            lacunarity: prior.map_or(NoiseParams::default().lacunarity, |p| p.lacunarity),
+            gain: prior.map_or(NoiseParams::default().gain, |p| p.gain),
         }),
         size,
         height_scale: r.height_scale,
@@ -688,6 +706,72 @@ mod tests {
                 e.snowline
             );
         }
+    }
+
+    /// A preset owns what it names. It names the generator, the octaves and
+    /// the landform; it says nothing about frequency, lacunarity or gain, so
+    /// those are the user's and survive the click — as the seed already did.
+    #[test]
+    fn a_preset_keeps_what_it_does_not_name() {
+        let mut doc = doc_with_terrain();
+        let id = doc.scene.objects[0].id;
+        // Dial the three the recipes never mention.
+        let tuned = NoiseParams {
+            seed: 42,
+            frequency: 5.5,
+            lacunarity: 2.75,
+            gain: 0.72,
+            octaves: 9,
+            ..NoiseParams::default()
+        };
+        let ObjectKind::Terrain { size, .. } = doc.scene.objects[0].kind.clone() else {
+            unreachable!()
+        };
+        doc.dispatch(Command::SetKind {
+            id,
+            kind: ObjectKind::Terrain {
+                source: TerrainSource::Procedural(tuned),
+                size,
+                height_scale: 0.55,
+                material: "verdant".into(),
+                strata: None,
+                erosion: None,
+                vegetation: None,
+                thermal_passes: 0,
+                hydraulic_passes: 0,
+                paint: Vec::new(),
+            },
+        })
+        .unwrap();
+
+        apply(&mut doc, "canyon");
+        let ObjectKind::Terrain { source, .. } = &doc.scene.objects[0].kind else {
+            unreachable!()
+        };
+        let TerrainSource::Procedural(p) = source else {
+            panic!("a preset should leave the terrain procedural")
+        };
+        assert_eq!(
+            p.frequency, 5.5,
+            "the preset reset a frequency it never named"
+        );
+        assert_eq!(
+            p.lacunarity, 2.75,
+            "the preset reset a lacunarity it never named"
+        );
+        assert_eq!(p.gain, 0.72, "the preset reset a gain it never named");
+        assert_eq!(p.seed, 42, "the seed is meant to survive a preset");
+        // …and it does set the ones it does name.
+        assert_eq!(
+            p.kind,
+            recipe("canyon").noise,
+            "the preset did not set its generator"
+        );
+        assert_eq!(
+            p.octaves,
+            recipe("canyon").octaves,
+            "the preset did not set its octaves"
+        );
     }
 
     /// Every preset has to compile against a real scene and leave it valid.

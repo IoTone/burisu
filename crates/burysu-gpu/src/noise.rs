@@ -1047,7 +1047,12 @@ impl NoiseGen {
             0,
             bytemuck::bytes_of(&NoiseUniforms {
                 seed: params.seed,
-                octaves: params.octaves,
+                // The cut count, not the stored one — see
+                // `burysu_core::terrain::effective_octaves`. The CPU reference
+                // cuts identically, so the parity suite compares like with like.
+                octaves: params
+                    .octaves
+                    .min(burysu_core::terrain::effective_octaves(self.size, params)),
                 size: self.size,
                 kind,
                 frequency: params.frequency,

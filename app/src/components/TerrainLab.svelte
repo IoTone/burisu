@@ -8,7 +8,7 @@
   } from '../engine.js';
   import {
     burysu_erosion_defaults, burysu_strata_defaults, burysu_vegetation_defaults,
-    burysu_max_erosion_passes, burysu_noise_controls,
+    burysu_max_erosion_passes, burysu_noise_controls, burysu_effective_octaves,
   } from '../../pkg/burysu.js';
 
   // The engine owns both, so the shell can't drift from what it enforces.
@@ -45,6 +45,20 @@
   let controls = $derived(
     NOISE_CONTROLS.find((c) => c.kind === p.kind) ?? NOISE_CONTROLS[0]
   );
+
+  // The octave slider stops where the octaves stop mattering. Past this they
+  // either fall under one 8-bit level or land finer than four texels, and
+  // either way the travel did nothing — the same defect ADR 0002 took out of
+  // the erosion filter, still in the generator. The ceiling moves when the map
+  // size, frequency, lacunarity or gain move, because it is derived from all
+  // four; a slider whose end moves under your hand is stranger than one that
+  // ends where it works, but only one of the two is honest.
+  let octaveCeiling = $derived(
+    terrain ? burysu_effective_octaves(terrain.size, p.frequency, p.lacunarity, p.gain) : 10
+  );
+  // Never below what the document already holds, so an existing scene is shown
+  // its own value rather than a clamped one.
+  let octaveMax = $derived(Math.max(octaveCeiling, p.octaves));
 
   // Coverage runs 0.05 to 2.0 — forty-fold — and what it sets is the slope at
   // which erosion reaches full strength, which the kernel uses as a divisor.
@@ -267,8 +281,10 @@
          tool was broken. The engine declares which are live; the shell only
          asks. -->
     {#if controls.octaves}
-      <label>octaves <b>{p.octaves}</b>
-        <input type="range" min="1" max="10" step="1" value={p.octaves}
+      <label>
+        octaves <b>{p.octaves}</b>
+        {#if p.octaves > octaveCeiling}<span class="cap">{octaveCeiling} reach this map</span>{/if}
+        <input type="range" min="1" max={octaveMax} step="1" value={p.octaves}
           oninput={(e) => edit((q) => (q.octaves = +e.target.value))} />
       </label>
     {/if}
@@ -611,6 +627,7 @@
   label { display: block; margin-bottom: 10px; color: var(--muted); font-size: 12px; }
   label b { color: var(--ink); font-variant-numeric: tabular-nums; }
   input[type='range'] { width: 100%; accent-color: var(--accent); }
+  .cap { color: var(--muted); font-size: 10px; margin-left: 6px; }
   .muted { color: var(--muted); }
   .small { font-size: 11px; }
   .filebtn {

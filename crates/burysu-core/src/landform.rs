@@ -328,8 +328,14 @@ mod tests {
         }
     }
 
+    /// 256², the default map size — not a smaller one for speed. Below about
+    /// 128² the generator's octave ceiling (`terrain::effective_octaves`) cuts
+    /// the fractal to four octaves, and the finest of those spans six texels;
+    /// a coastline built from that alone is smooth enough to read as a disc.
+    /// The property these tests assert is real, but it needs a map with room
+    /// to express it.
     fn map(shape: LandShape) -> (u32, Vec<f32>) {
-        let n = 96;
+        let n = 256;
         (n, generate_raw(n, &params(shape)))
     }
 
