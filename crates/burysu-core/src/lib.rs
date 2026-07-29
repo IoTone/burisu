@@ -34,4 +34,6 @@ pub use scene::{
     Object, ObjectId, ObjectKind, Scene, Sky, SkyParams, TerrainSource, Transform, Vegetation,
 };
 pub use strata::Strata;
-pub use terrain::{erode_reference, generate_raw, ErosionKind, Heightmap, NoiseKind, NoiseParams};
+pub use terrain::{
+    erode_reference, generate_raw, ErosionKind, Heightmap, NoiseControls, NoiseKind, NoiseParams,
+};

@@ -29,6 +29,69 @@ pub enum NoiseKind {
     DiamondSquare,
 }
 
+/// Which of the generator's four controls a given [`NoiseKind`] actually
+/// reads, and what to call the amplitude one.
+///
+/// The engine declares this so the panel cannot drift from it. A control that
+/// does nothing is worse than a missing one: it invites you to move it,
+/// watch nothing happen, and conclude the tool is broken — and it is the *same*
+/// argument that took the erosion filter from thirteen parameters to seven
+/// (ADR 0002), applied to a case where the answer depends on which generator
+/// is selected rather than on a measurement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoiseControls {
+    pub octaves: bool,
+    pub frequency: bool,
+    pub lacunarity: bool,
+    /// Every kind reads the amplitude falloff; only its name changes.
+    pub gain_label: &'static str,
+}
+
+impl NoiseKind {
+    /// The controls this kind reads. `noise_controls_are_honest` holds it to
+    /// the truth by measurement rather than by review.
+    pub fn controls(self) -> NoiseControls {
+        match self {
+            // Midpoint displacement builds the grid by halving, so there is no
+            // octave loop to count, no base frequency to start it at and no
+            // ratio to step it by — the grid's own size decides all three. The
+            // one thing it does read is how fast the displacement shrinks per
+            // level, which is what roughness means for this algorithm.
+            NoiseKind::DiamondSquare => NoiseControls {
+                octaves: false,
+                frequency: false,
+                lacunarity: false,
+                gain_label: "roughness",
+            },
+            // The three summed-fractal kinds share one loop and read all four.
+            _ => NoiseControls {
+                octaves: true,
+                frequency: true,
+                lacunarity: true,
+                gain_label: "gain",
+            },
+        }
+    }
+
+    /// Every kind, in the order the panel lists them.
+    pub const ALL: [NoiseKind; 4] = [
+        NoiseKind::Ridged,
+        NoiseKind::Fbm,
+        NoiseKind::Billow,
+        NoiseKind::DiamondSquare,
+    ];
+
+    /// The word the document, the DSL and the panel all spell this with.
+    pub fn word(self) -> &'static str {
+        match self {
+            NoiseKind::Ridged => "ridged",
+            NoiseKind::Fbm => "fbm",
+            NoiseKind::Billow => "billow",
+            NoiseKind::DiamondSquare => "diamond_square",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NoiseParams {
@@ -471,6 +534,79 @@ mod tests {
             assert!(
                 roughness(&data) < before_rough * 0.95,
                 "{kind:?} did not smooth"
+            );
+        }
+    }
+
+    /// The declaration is only worth having if it is true, and "true" here is
+    /// a measurement: for each generator kind, moving a control it *claims* to
+    /// read must change the terrain, and moving one it claims not to read must
+    /// leave it bit-identical.
+    ///
+    /// This is what stops the panel from hiding a live control or showing a
+    /// dead one — the failure mode that started this, where three of the four
+    /// generator sliders did nothing on midpoint displacement and the only
+    /// symptom was a user concluding the tool was broken.
+    #[test]
+    fn noise_controls_are_honest() {
+        let size = 64;
+        let base = NoiseParams {
+            octaves: 5,
+            frequency: 2.0,
+            lacunarity: 2.0,
+            gain: 0.5,
+            ..NoiseParams::default()
+        };
+        for kind in NoiseKind::ALL {
+            let c = kind.controls();
+            let reference = generate_raw(size, &NoiseParams { kind, ..base });
+            let moved = |p: NoiseParams| {
+                let other = generate_raw(size, &NoiseParams { kind, ..p });
+                reference
+                    .iter()
+                    .zip(&other)
+                    .any(|(a, b)| a.to_bits() != b.to_bits())
+            };
+            let cases = [
+                ("octaves", c.octaves, NoiseParams { octaves: 9, ..base }),
+                (
+                    "frequency",
+                    c.frequency,
+                    NoiseParams {
+                        frequency: 6.0,
+                        ..base
+                    },
+                ),
+                (
+                    "lacunarity",
+                    c.lacunarity,
+                    NoiseParams {
+                        lacunarity: 2.9,
+                        ..base
+                    },
+                ),
+                // Every kind reads the amplitude falloff, whatever it calls it.
+                ("gain", true, NoiseParams { gain: 0.8, ..base }),
+            ];
+            for (name, claimed, params) in cases {
+                let actually = moved(params);
+                assert_eq!(
+                    actually,
+                    claimed,
+                    "{}: `{name}` is {} by the generator but the panel is told {}",
+                    kind.word(),
+                    if actually { "read" } else { "ignored" },
+                    if claimed {
+                        "it is read"
+                    } else {
+                        "it is ignored"
+                    }
+                );
+            }
+            assert!(
+                !c.gain_label.is_empty(),
+                "{}: the amplitude control has no name",
+                kind.word()
             );
         }
     }

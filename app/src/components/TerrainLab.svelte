@@ -8,7 +8,7 @@
   } from '../engine.js';
   import {
     burysu_erosion_defaults, burysu_strata_defaults, burysu_vegetation_defaults,
-    burysu_max_erosion_passes,
+    burysu_max_erosion_passes, burysu_noise_controls,
   } from '../../pkg/burysu.js';
 
   // The engine owns both, so the shell can't drift from what it enforces.
@@ -37,6 +37,14 @@
     }
   );
   let imported = $derived(terrain && !terrain.source?.Procedural);
+
+  // Which generator controls the selected kind actually reads, straight from
+  // the engine — see `NoiseKind::controls`. A slider that cannot do anything
+  // is worse than a missing one, and which ones those are depends on the kind.
+  const NOISE_CONTROLS = JSON.parse(burysu_noise_controls());
+  let controls = $derived(
+    NOISE_CONTROLS.find((c) => c.kind === p.kind) ?? NOISE_CONTROLS[0]
+  );
 
   // Coverage runs 0.05 to 2.0 — forty-fold — and what it sets is the slope at
   // which erosion reaches full strength, which the kernel uses as a divisor.
@@ -252,19 +260,31 @@
       <button onclick={dice} title="New random seed">🎲 seed {p.seed}</button>
     </div>
 
-    <label>octaves <b>{p.octaves}</b>
-      <input type="range" min="1" max="10" step="1" value={p.octaves}
-        oninput={(e) => edit((q) => (q.octaves = +e.target.value))} />
-    </label>
-    <label>frequency <b>{p.frequency.toFixed(1)}</b>
-      <input type="range" min="0.5" max="8" step="0.1" value={p.frequency}
-        oninput={(e) => edit((q) => (q.frequency = +e.target.value))} />
-    </label>
-    <label>lacunarity <b>{p.lacunarity.toFixed(2)}</b>
-      <input type="range" min="1.5" max="3" step="0.05" value={p.lacunarity}
-        oninput={(e) => edit((q) => (q.lacunarity = +e.target.value))} />
-    </label>
-    <label>gain <b>{p.gain.toFixed(2)}</b>
+    <!-- Only the controls this generator reads. Midpoint displacement has no
+         octave loop to count, no base frequency to start it at and no ratio to
+         step it by — the grid's own size decides all three — so offering them
+         invited you to move a slider, watch nothing happen, and conclude the
+         tool was broken. The engine declares which are live; the shell only
+         asks. -->
+    {#if controls.octaves}
+      <label>octaves <b>{p.octaves}</b>
+        <input type="range" min="1" max="10" step="1" value={p.octaves}
+          oninput={(e) => edit((q) => (q.octaves = +e.target.value))} />
+      </label>
+    {/if}
+    {#if controls.frequency}
+      <label>frequency <b>{p.frequency.toFixed(1)}</b>
+        <input type="range" min="0.5" max="8" step="0.1" value={p.frequency}
+          oninput={(e) => edit((q) => (q.frequency = +e.target.value))} />
+      </label>
+    {/if}
+    {#if controls.lacunarity}
+      <label>lacunarity <b>{p.lacunarity.toFixed(2)}</b>
+        <input type="range" min="1.5" max="3" step="0.05" value={p.lacunarity}
+          oninput={(e) => edit((q) => (q.lacunarity = +e.target.value))} />
+      </label>
+    {/if}
+    <label>{controls.gain_label} <b>{p.gain.toFixed(2)}</b>
       <input type="range" min="0.2" max="0.8" step="0.01" value={p.gain}
         oninput={(e) => edit((q) => (q.gain = +e.target.value))} />
     </label>
