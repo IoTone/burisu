@@ -257,6 +257,12 @@ pub struct Renderer {
     /// Re-rendering it every frame cost a second full pass over the 256²
     /// terrain grid to arrive at the same texture.
     shadow_dirty: bool,
+    /// While the terrain chain runs in `sync_scene`, the per-step
+    /// `sync_to_texture` calls are suppressed: nothing between the steps
+    /// reads the render textures, so one final sync at the end of the chain
+    /// is enough. Always `false` outside that block, so standalone callers
+    /// (and the boot `regenerate`) still sync every height mutation.
+    suppress_sync: bool,
 }
 
 impl Renderer {
@@ -1106,6 +1112,7 @@ impl Renderer {
             terrain_shadow_bind_group,
             mesh_shadow_bgl,
             shadow_dirty: true,
+            suppress_sync: false,
         };
         renderer.write_environment(&Sky::default());
         renderer.write_material("verdant");
@@ -1195,6 +1202,12 @@ impl Renderer {
                 paint.clone(),
             );
             if self.terrain_cache.as_ref() != Some(&cache_key) {
+                // The chain below mutates only the noise buffers; nothing
+                // between its steps reads the render textures (`hm_texture`,
+                // `ridge_texture`, `norm_buf`). `vegetation.place` does read
+                // `hm_texture`, but it runs after this block — so suppress the
+                // per-step syncs and do one real sync at the end.
+                self.suppress_sync = true;
                 // Everything downstream of the generator is non-destructive:
                 // the whole chain re-runs over a freshly generated base every
                 // time any part of the key changes, so dragging a slider
@@ -1263,6 +1276,11 @@ impl Renderer {
                 // Last, so the strand is planed out of the finished ground
                 // rather than being cut and then re-gullied.
                 self.beach();
+                // One real sync for the whole chain: the finished heights,
+                // ridge map and min/max land in the render textures and the
+                // norm uniform before `vegetation.place` (below) reads them.
+                self.suppress_sync = false;
+                self.sync_to_texture();
                 self.terrain_cache = Some(cache_key);
             }
             self.sediment_bands = erosion.map_or([0.55, 0.74, 0.08], |e| {
@@ -1742,6 +1760,16 @@ impl Renderer {
         // the sun map has to contain — and what the scatter is standing on.
         self.shadow_dirty = true;
         self.terrain_generation += 1;
+        // `sync_scene` runs the whole terrain chain (regenerate → … → beach)
+        // in one pass. Nothing between those steps reads the render textures —
+        // the compute passes bind only the noise module's own buffers, and the
+        // one texture reader (`vegetation.place`) runs after the block — so a
+        // single final sync at the end of the chain is enough. The cheap
+        // side-effects above still run; only the GPU copies + submit are
+        // skipped while suppressed.
+        if self.suppress_sync {
+            return;
+        }
         let size = self.noise.size();
         let mut encoder = self
             .device
