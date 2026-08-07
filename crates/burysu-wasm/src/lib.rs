@@ -1637,15 +1637,17 @@ pub async fn run(canvas_id: String) -> Result<(), JsValue> {
     // hide them from both the console and the app.
     renderer.device().on_uncaptured_error(Box::new(|e| {
         web_sys::console::error_1(
-            &format!("burysu wgpu error at wallclock={:.0}: {e}", js_sys::Date::now()).into(),
+            &format!(
+                "burysu wgpu error at wallclock={:.0}: {e}",
+                js_sys::Date::now()
+            )
+            .into(),
         );
     }));
     // Diagnostic-only (branch diag/webgpu-flicker-trace): anchors the
     // burysu-stall log's relative t=... timestamps to a wall clock, so this
     // and the render loop's own logging can be lined up with a live report.
-    web_sys::console::log_1(
-        &format!("burysu-boot: wallclock={:.0}", js_sys::Date::now()).into(),
-    );
+    web_sys::console::log_1(&format!("burysu-boot: wallclock={:.0}", js_sys::Date::now()).into());
 
     let app: SharedApp = Rc::new(RefCell::new(App {
         renderer,
@@ -1769,9 +1771,7 @@ fn start_surface_loop(app: SharedApp) {
         let gap = now - last_frame.get();
         last_frame.set(now);
         if gap > 40.0 {
-            web_sys::console::log_1(
-                &format!("burysu-stall: {gap:.1}ms gap at t={t:.2}s").into(),
-            );
+            web_sys::console::log_1(&format!("burysu-stall: {gap:.1}ms gap at t={t:.2}s").into());
         }
         {
             let mut app = app.borrow_mut();
@@ -1788,7 +1788,10 @@ fn start_surface_loop(app: SharedApp) {
             let (camera, wireframe) = (app.camera, app.wireframe);
             let (pyaw, ppitch, pdist) = last_cam.get();
             let (yaw, pitch, dist) = (camera.yaw, camera.pitch, camera.dist);
-            if (yaw - pyaw).abs() > 0.05 || (pitch - ppitch).abs() > 0.05 || (dist - pdist).abs() > 0.1 {
+            if (yaw - pyaw).abs() > 0.05
+                || (pitch - ppitch).abs() > 0.05
+                || (dist - pdist).abs() > 0.1
+            {
                 web_sys::console::log_1(
                     &format!(
                         "burysu-camjump: t={t:.2}s yaw {pyaw:.3}->{yaw:.3} pitch {ppitch:.3}->{pitch:.3} dist {pdist:.3}->{dist:.3} interacted={}",
@@ -1799,9 +1802,7 @@ fn start_surface_loop(app: SharedApp) {
             }
             last_cam.set((yaw, pitch, dist));
             if let Err(e) = app.renderer.render(&camera, t, wireframe) {
-                web_sys::console::error_1(
-                    &format!("render error at t={t:.2}s: {e}").into(),
-                );
+                web_sys::console::error_1(&format!("render error at t={t:.2}s: {e}").into());
                 return; // don't reschedule — stop the loop on surface loss
             }
         }
