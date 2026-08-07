@@ -3,7 +3,42 @@
   // parameter "detaches" the sky from its preset (copies the effective
   // params into an override); a preset click re-links. Slider drags coalesce
   // to one undo step; the Lab's Cancel unwinds the whole session.
-  import { snapshot, applySky, effectiveSkyParams } from '../engine.js';
+  import { snapshot, applySky, effectiveSkyParams, busy, waitIdle } from '../engine.js';
+
+  // Diagnostic-only (branch diag/webgpu-flicker-trace): applySky was called
+  // directly on every pointer-move while dragging the sun dome or a slider,
+  // with no rate-limiting and no fence between consecutive calls -- each one
+  // resubmits GPU work through write_environment's sky-LUT chain (the same
+  // pipeline fixed in sky_lut.rs) with nothing awaiting the previous call's
+  // completion first. Debounced like TerrainLab, and collapsing rather than
+  // queueing: at most one fence is ever in flight, so a long drag session
+  // with several pauses can't stack up multiple ~1s+ waits into something
+  // that reads as a frozen UI -- a flush that arrives mid-fence just replaces
+  // whatever was deferred and runs once the current one finishes.
+  let skyTimer;
+  let pendingSky = null;
+  let inFlight = false;
+  function runSky() {
+    const next = pendingSky;
+    pendingSky = null;
+    busy.set(true);
+    inFlight = true;
+    applySky(next.s, next.coalesce);
+    waitIdle().finally(() => {
+      inFlight = false;
+      busy.set(false);
+      if (pendingSky) runSky();
+    });
+  }
+  function queueSky(s, coalesce) {
+    pendingSky = { s, coalesce };
+    clearTimeout(skyTimer);
+    skyTimer = setTimeout(() => {
+      if (!inFlight) runSky();
+      // else: a fence is already running; it will pick up pendingSky itself
+      // when it finishes.
+    }, 150);
+  }
 
   const R = 110;
   let sky = $derived($snapshot?.scene.sky);
@@ -29,7 +64,7 @@
     const s = structuredClone(sky);
     if (!s.params) s.params = effectiveSkyParams();
     mutate(s.params);
-    applySky(s, !firstMove);
+    queueSky(s, !firstMove);
     firstMove = false;
   }
 
@@ -37,14 +72,14 @@
     const s = structuredClone(sky);
     s.preset = p;
     s.params = null;
-    applySky(s, false);
+    queueSky(s, false);
   }
 
   function setSun(azimuth, elevation) {
     const s = structuredClone(sky);
     s.sun_azimuth = Math.round(azimuth);
     s.sun_elevation = Math.round(elevation);
-    applySky(s, !firstMove);
+    queueSky(s, !firstMove);
     firstMove = false;
   }
 

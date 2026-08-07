@@ -4,7 +4,7 @@
   import {
     snapshot, editTerrain, exportHeightmap, importHeightmapFile,
     beginGesture, endGesture, captureCoalesce,
-    firstWater, editWater, toggleWater, landShapes,
+    firstWater, editWater, toggleWater, landShapes, busy, waitIdle,
   } from '../engine.js';
   import {
     burysu_erosion_defaults, burysu_strata_defaults, burysu_vegetation_defaults,
@@ -91,6 +91,46 @@
   // one happened to be last.
   let timer;
   let pending = [];
+  // Diagnostic-only (branch diag/webgpu-flicker-trace): editTerrain fires an
+  // unfenced queue.submit() -- same hazard fixed in MaterialLab/PresetRail.
+  // Every control in this panel (generator style incl. the DiamondSquare/
+  // Midpoint button, size, land shape, strata, erosion, vegetation, reseed)
+  // funnels through queue()/now(), so fixing the flush here covers all of
+  // them. `chain` serializes flushes: a second edit's dispatch+fence can
+  // only start after the previous one's fence has resolved, so two fast
+  // edits can never have overlapping in-flight GPU submissions.
+  // Collapsing, not queueing: chaining every debounced flush behind the last
+  // one meant a long drag session with several pauses could stack up many
+  // ~1s+ fences (the sky-LUT recompute in particular) into a UI that reads
+  // as frozen for many seconds. At most one fence is ever in flight; a flush
+  // that arrives while one is already running gets folded into a single
+  // deferred follow-up instead of its own queued segment.
+  let inFlight = false;
+  let deferredRun = null;
+  let deferredCoalesce = false;
+  function runFlush(run, coalesce) {
+    busy.set(true);
+    inFlight = true;
+    editTerrain($snapshot, (k) => run.forEach((f) => f(k)), coalesce);
+    waitIdle().finally(() => {
+      inFlight = false;
+      busy.set(false);
+      if (deferredRun) {
+        const r = deferredRun, c = deferredCoalesce;
+        deferredRun = null;
+        deferredCoalesce = false;
+        runFlush(r, c);
+      }
+    });
+  }
+  function flush(run, coalesce) {
+    if (inFlight) {
+      deferredRun = deferredRun ? [...deferredRun, ...run] : run;
+      deferredCoalesce = deferredCoalesce || coalesce;
+      return;
+    }
+    runFlush(run, coalesce);
+  }
   function queue(apply) {
     pending.push(apply);
     clearTimeout(timer);
@@ -98,7 +138,7 @@
     timer = setTimeout(() => {
       const run = pending;
       pending = [];
-      editTerrain($snapshot, (k) => run.forEach((f) => f(k)), coalesce);
+      flush(run, coalesce);
     }, 150);
   }
   // A toggle should feel immediate, so it does not wait for the timer — but it
@@ -108,7 +148,7 @@
     const run = [...pending, apply];
     pending = [];
     clearTimeout(timer);
-    editTerrain($snapshot, (k) => run.forEach((f) => f(k)));
+    flush(run, false);
   }
   function edit(mutate) {
     queue((k) => {
@@ -277,9 +317,10 @@
     {/if}
     <div class="chips">
       {#each STYLES as [id, label]}
-        <button class={p.kind === id ? 'active' : ''} onclick={() => edit((q) => (q.kind = id))}>{label}</button>
+        <button class={p.kind === id ? 'active' : ''} disabled={$busy}
+          onclick={() => edit((q) => (q.kind = id))}>{label}</button>
       {/each}
-      <button onclick={dice} title="New random seed">🎲 seed {p.seed}</button>
+      <button disabled={$busy} onclick={dice} title="New random seed">🎲 seed {p.seed}</button>
     </div>
 
     <!-- Only the controls this generator reads. Midpoint displacement has no
@@ -322,7 +363,7 @@
     </label>
     <div class="chips">
       {#each [256, 512] as sz}
-        <button class={terrain.size === sz ? 'active' : ''}
+        <button class={terrain.size === sz ? 'active' : ''} disabled={$busy}
           onclick={() => editMeta((k) => (k.size = sz))}>{sz}²</button>
       {/each}
     </div>
@@ -332,7 +373,7 @@
     <h3>Structure</h3>
     <div class="chips">
       {#each SHAPES as sh}
-        <button class={land.shape === sh ? 'active' : ''}
+        <button class={land.shape === sh ? 'active' : ''} disabled={$busy}
           onclick={() => editLand((l) => (l.shape = sh))}>{sh}</button>
       {/each}
     </div>
@@ -362,7 +403,7 @@
   <section>
     <h3>Water</h3>
     <div class="chips">
-      <button class={water ? 'active' : ''} onclick={() => toggleWater($snapshot)}>
+      <button class={water ? 'active' : ''} disabled={$busy} onclick={() => toggleWater($snapshot)}>
         {water ? 'on' : 'off'}
       </button>
     </div>

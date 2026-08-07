@@ -6,16 +6,16 @@ Companion docs: [pi5-findings.md](pi5-findings.md) (Pi deep-dive with
 screenshots), `app/diag.html` (the 30-test WebGPU bisect that isolated the
 driver bugs — open it on any suspect device, results print to the console).
 
-## The two platforms at a glance
+## The three platforms at a glance
 
-| | x86_64 desktop (RTX 3080 Ti, snap Chromium) | Raspberry Pi 5 (V3D, upstream Chromium 151) |
-|---|---|---|
-| WebGPU enabled by default | no — flags required | no — flags required |
-| Core WebGPU (Vulkan) | blocked by packaging (B2) | blocked by driver (B4) |
-| Working adapter today | SwiftShader (software) | V3D via **compatibility mode** (GLES) |
-| Canvas presentation | works | broken (B6) → readback fallback |
-| Uniform buffer semantics | correct | two silent driver bugs (B7, B8) |
-| Terrain lab result | renders, ~30 fps softwareº | renders, 30 fps @720p on hardware |
+| | x86_64 desktop (RTX 3080 Ti, snap Chromium) | Raspberry Pi 5 (V3D, upstream Chromium 151) | Genio 720 / Cortadodeck (Mali-G57, ungoogled-chromium 151) |
+|---|---|---|---|
+| WebGPU enabled by default | no — flags required | no — flags required | no — flags required, **and gated by secure-context (B11)** |
+| Core WebGPU (Vulkan) | blocked by packaging (B2) | blocked by driver (B4) | not attempted — compat mode targeted directly |
+| Working adapter today | SwiftShader (software) | V3D via **compatibility mode** (GLES) | Mali-G57 via **compatibility mode** (GLES), same recipe as Pi 5 |
+| Canvas presentation | works | broken (B6) → readback fallback | **also broken (B6, confirmed 2026-08)** → readback fallback, now on by default with `?compat=1` |
+| Uniform buffer semantics | correct | two silent driver bugs (B7, B8) | not yet isolated the same way — see B10 for what *was* found |
+| Terrain lab result | renders, ~30 fps softwareº | renders, 30 fps @720p on hardware | renders correctly (B6+B10 both fixed); ~7-8fps via the readback path it actually ships on |
 
 º the desktop's *hardware* path is one workaround away (B2) and would be
 far faster; we simply haven't closed that loop yet.
@@ -80,7 +80,7 @@ silently, poisoning normalization and export.
 compilation.* A browser smoke test belongs in CI (Playwright, FSD §7).
 **Status:** fixed in `noise.wgsl`; keep shaders Dawn-strict.
 
-### B6 — Linux-GLES Chromium cannot composite WebGPU canvases (Pi)
+### B6 — Linux-GLES Chromium cannot composite WebGPU canvases (Pi, and confirmed also Genio 720)
 **Symptom:** rAF loop at 60 fps, `first frame presented` logged, zero
 render errors — and a permanently white canvas. GPU process spams
 `Could not find SharedImageBackingFactory … WebgpuSwapChainTexture`.
@@ -95,6 +95,40 @@ blit via 2D-canvas `putImageData`. One frame in flight; the loop self-paces.
 30 fps @720p on V3D. Bonus: the same path powers native golden-image tests.
 **Status:** remove the fallback (and reclaim vsync presentation) when the
 upstream fix lands; re-test per Chromium release.
+
+**Confirmed on the Genio 720 / Cortadodeck (Mali-G57), 2026-08, `diag/webgpu-flicker-trace`:**
+same bug class, different error text — `SharedImageManager::ProduceSkia:
+Trying to Produce a Skia representation from a non-existent mailbox`,
+**12,252 occurrences in one session's Chromium log**, one per rendered
+frame, forever. Every JS-visible signal stayed clean throughout (`first
+frame presented`, steady 60fps, zero `on_uncaptured_error`) — this is
+*exactly* the "a running render loop is not visible output" trap this doc
+already names below, and it cost real time again: earlier work this same
+investigation reported the plain (non-readback) swapchain path as
+"confirmed healthy independently" based only on those JS-visible signals
+and `Page.captureScreenshot` (itself unreliable here, B12) — both of which
+this bug is specifically invisible to. Only a **real compositor screenshot**
+(`grim`, run directly on the board — `Page.captureScreenshot` is a
+different, separately-broken mechanism, see B12) showed the actual blank
+canvas and made it undeniable. **`grim` works reliably here and is the
+correct tool for any future pixel verification on this hardware** —
+install on demand: `nix --extra-experimental-features "nix-command flakes"
+shell nixpkgs#grim -c grim output.png` (needs `XDG_RUNTIME_DIR=/run/user/0
+WAYLAND_DISPLAY=wayland-1`).
+
+**Fixed the resulting real deployment gap:** `readback` was previously
+`true` only when the URL literally contained `present=readback` — meaning
+loading the app with just `?compat=1` (the flag actually required to get
+*any* working adapter on this hardware, B4) showed a permanently blank
+canvas with **no indication anything was wrong**, to any real user, by
+default. `run()` (`crates/burysu-wasm/src/lib.rs`) now defaults `readback`
+to `true` whenever `compat=1` is present too, not just an explicit
+`present=readback`; `present=direct` opts back into the swapchain path for
+configurations where it's known to work (desktop SwiftShader/compat
+testing, which never showed this bug — `graphics-dev` describes it as
+specific to the Linux GL interop path compat mode selects on these boards).
+**Verified via `grim`:** `?compat=1` alone now renders correctly on the
+Genio 720, where it previously rendered nothing.
 
 ### B7 — V3D misreads multi-slot uniform structs in fragment & compute stages
 **Symptom:** the f32 half of our noise params came back as bit-cast copies
@@ -136,6 +170,190 @@ point; our diag page is most of the way there.
 - Futures returned from renderer methods must be `'static` (no `&self`
   borrows) or the rAF loop's `RefCell` re-borrow panics.
 
+### B10 — every GPU-mutating edit races the render loop, not just boot (Mali-G57 / Genio 720)
+
+**Symptom (`diag/webgpu-flicker-trace` investigation, 2026-08):** on the
+Cortadodeck 720 board, a scene that renders correctly at boot would, after a
+preset click / slider drag / sky edit / paint stroke, briefly show a
+"lighting artifact," then flatten to a plane, then lose the terrain
+entirely — a three-stage collapse, not a single glitch frame. Reproduced
+both hands-off (nothing but boot) and interactively (any edit), non-
+deterministically.
+
+**Cause:** every mutation in the app funnels through exactly one choke
+point, `App::after_change()` (`crates/burysu-wasm/src/lib.rs`) →
+`Renderer::sync_scene()`, which submits fresh GPU work (terrain
+regenerate/erosion/beach, the sky-LUT chain) and returns immediately — it
+does not wait for any of it to land. The `requestAnimationFrame` render
+loop (`start_surface_loop`, and independently `start_readback_loop` for the
+B6 fallback) runs on its own schedule with **zero knowledge that a mutation
+just happened**, and keeps sampling `hm_texture`/`norm_buf`/the skyview LUT
+every tick regardless. On core WebGPU backends the queue's same-timeline
+ordering guarantee papers over this completely; on this Dawn/Mali
+GLES-compatibility-mode combination — which requires Dawn to *synthesize*
+`glMemoryBarrier` calls in software rather than relying on native pass
+barriers — that guarantee is demonstrably unreliable (see B5/B7/B8, and the
+7 separate instances of this exact hazard class found and fixed earlier in
+the same investigation: chained compute dispatches sharing one pass,
+missing fences between separate `queue.submit()` calls, the sky-LUT's
+render-to-texture-then-sample chain, the native paint-stroke path). A
+*single* instance of this — the very first boot-time generation — had
+already been fixed with an explicit `wait_idle().await` before the render
+loop starts. Every subsequent edit for the rest of the app's life recreated
+the identical, still-unguarded race: reading a torn heightmap explains the
+lighting artifact (bad normals), reading it with a stale/mismatched
+min-max norm buffer explains the flattening, and a fully degenerate
+min==max explains the disappearance (NaN/zero displacement, culled).
+
+A full sweep of both crates (`grep` for every `self.renderer.<mutating
+method>` call site in `burysu-wasm`, and every caller of `regenerate`/
+`apply_erosion_filter`/`erode`/`beach`/`import_heightmap`/
+`write_environment` in `burysu-gpu`) confirms `after_change()` is the
+*only* non-boot entry point — there is no other GPU-mutating path to find.
+
+**Fix:** `App` gained `render_gate: bool` + `render_gate_epoch: u32`.
+`after_change()` arms the gate on every call (bumping the epoch) and spawns
+two futures: one that clears it when `Renderer::wait_idle()` resolves, one
+that clears it after a 2500ms safety timeout (mirrors the existing
+JS-side `waitIdle()` race — a fence that never resolves, e.g. a lost
+device, must freeze rendering for at most this long, not forever). The
+epoch stops a stale timeout from clearing a gate a *later* edit just armed.
+Both `start_surface_loop` and `start_readback_loop` check the gate each
+tick and skip presenting/blitting while it's set — the compositor or 2D
+canvas simply keeps showing the last good frame instead of a torn one.
+
+**Verification:** rebuilt, launched real Chromium on the board against the
+actual Mali-G57/Dawn/GLES stack (see B11/B12 for what it took to get a
+working session), then drove two rapid-fire UI stress bursts over the
+DevTools protocol — 8 scene-preset switches, then 16 mixed terrain/
+noise-kind/land-shape/material/water clicks ending on the Moonscape/
+DiamondSquare path — at 40–50ms between actions (no settle time at all,
+well past anything a human would produce) with screenshots at 6
+checkpoints from immediately-after-burst through +3.3s of settling. Zero
+console errors or exceptions; zero visible corruption at any checkpoint,
+either burst.
+
+**Status:** fixed on `diag/webgpu-flicker-trace`, uncommitted. Given B10 is
+provably the only remaining unguarded GPU-mutation path (the sweep above),
+and native GLES testing (same investigation, `examples/gles_stress.rs`, 600
+rounds including under concurrent GPU load) found zero raw compute-level
+corruption on this exact driver, B10 is the strongest candidate yet for
+having *been* the investigation's residual ~25% autonomous-failure rate,
+not just another layer narrowing it — though a non-deterministic bug is
+never provably closed by a finite stress test.
+
+**Update (same investigation, immediately after):** `Renderer::wait_idle()`
+— the fence `render_gate` depends on — turned out to have two of its own
+gaps, found by inventorying *every* `queue.submit()` in `burysu-gpu` and
+checking each is covered:
+- `Vegetation::place()` (`crates/burysu-gpu/src/veg.rs`) is its own
+  `queue.submit()`, entirely uncovered — a torn read of `args_buf` (the
+  `drawIndexedIndirect` arguments `draw()` issues every frame) is the same
+  hazard class again, just in a third subsystem. Fixed with a
+  `Vegetation::fence()` (needed `args_buf` to gain `COPY_SRC`, same as
+  B10's original sky-LUT fix needed it on the LUT texture) and added to
+  `wait_idle()`.
+- `self.noise.fence()` — the terrain half of `wait_idle()` — fenced on
+  `minmax_buf`, which is `generate()`'s *own* internal compute output, not
+  what the render pass samples. `sync_to_texture()` is a *separate*,
+  *later* submission that copies the result into `hm_texture`/
+  `ridge_texture`/`norm_buf` — and Dawn has no reason to barrier those
+  textures just because an unrelated later operation read `minmax_buf`.
+  **A fence only proves what it itself reads; proving a different resource
+  in the same subsystem landed proves nothing about the one that matters.**
+  Fixed with `Renderer::terrain_texture_fence()`, which reads one texel
+  each of `hm_texture`/`ridge_texture` plus `norm_buf` directly (needed
+  `COPY_SRC` added to `create_hm_texture`'s usage flags).
+
+**Re-verification:** 20 consecutive fresh hands-off boots (`Page.navigate`
++ screenshot via `?present=readback`, zero interaction) — 20/20 clean,
+zero console errors. For comparison, the *previous* checkpoint on this
+exact hands-off-boot test (before this update, `wait_idle()` still fencing
+the wrong terrain resource) was 6/8 (75%). This is the first checkpoint in
+the whole investigation with a clean batch at this sample size.
+
+**Second update, immediately after (rule 5 applied to its own fix):**
+`Vegetation::fence()` above had the identical mistake in miniature —
+`place()`'s compute pass writes *both* `args_buf` and `instance_buf` (the
+per-instance transforms `draw()`'s vertex stage reads), but the fence only
+read `args_buf` back. Writing two resources from one compute pass doesn't
+mean a fence on one of them proves the other landed. Fixed: `fence()` now
+copies from both (`instance_buf` gained `COPY_SRC`). Re-verified: 10 more
+hands-off boots (10/10 clean, unaffected as expected — the default boot
+scene has no vegetation) plus a vegetation-cycling stress burst (12 rapid
+preset switches alternating vegetation on/off, forcing a fresh
+`PlacementKey` most clicks) — clean, zero errors.
+
+**Third round of verification — every remaining structural path exercised:**
+heightmap-size switching (256²↔512², which rebuilds `hm_texture`/
+`ridge_texture` from scratch plus all three dependent bind groups —
+terrain, terrain-shadow, vegetation — interleaved with preset changes,
+zero settle time) came back clean, zero console output of any kind. A
+60-action fully-randomized soak (seeded, covering every category at once:
+scene presets, both sizes, all 4 noise kinds, all 6 land shapes, all 4
+materials, water) with a screenshot checkpoint every 10 actions plus a
+final settle — 0 `NOT_FOUND` (every button resolved), 0 exceptions, every
+one of 7 checkpoints visually correct across a wide range of genuinely
+different scenes (islands with internal lakes, a lit water surface with
+sun-glitter reflections, a lava-glowing volcano crater, ridged/DiamondSquare
+terrain in different materials).
+
+### B11 — `navigator.gpu` is silently absent when the page isn't a secure context
+
+**Symptom:** all four of B4's compat-mode flags applied
+(`--use-angle=gles --enable-unsafe-webgpu --use-webgpu-adapter=opengles
+--enable-features=WebGPUCompatibilityMode`), `chrome://gpu`-equivalent
+(`SystemInfo.getInfo` via CDP) reports `"webgpu": "enabled"` and a correct
+Mali-G57/ANGLE adapter — yet `navigator.gpu` is `undefined` in the page,
+`boot()`'s `if (!navigator.gpu)` branch fires, and the app never even
+fetches the `.wasm` binary (silently — `bootError` is a store, not a
+console message, so nothing prints).
+
+**Cause:** WebGPU is a powerful-feature API gated on secure contexts like
+any other (HTTPS or `localhost`), independent of every GPU-process/Dawn
+flag. Serving the app from a LAN IP (`http://10.0.0.135:8080/`, a
+convenient way to develop against the board from a desktop) is *not* a
+secure context, so Blink strips `navigator.gpu` from the page before any
+of the WebGPU-specific flags are even consulted. This is orthogonal to B1
+(the Linux-Chromium-ships-WebGPU-disabled wall) and easy to mistake for a
+Mali/driver problem, since the GPU process itself initializes fine.
+
+**Workaround:** add `--unsafely-treat-insecure-origin-as-secure=<origin>`
+(exact scheme+host+port, e.g. `http://10.0.0.135:8080`) to the Chromium
+command line. Serving from `localhost` on the device itself sidesteps this
+entirely, at the cost of having to get the build onto the device first.
+
+**Status:** permanent (working as designed, upstream); document the flag,
+don't chase it as a bug.
+
+### B12 — `Page.captureScreenshot` over CDP is unreliable for a real WebGPU swapchain on Wayland/Mali
+
+**Symptom:** with the app genuinely running — `burysu: first frame
+presented` logged, steady 60fps, zero render errors, the physical panel
+correct — `Page.captureScreenshot` over the DevTools protocol returns a
+uniformly blank white image, every time, indefinitely.
+
+**Cause:** presumed the same family of issue as B6 (no reliable
+EGLImage/shared-image path from a GPU-composited WebGPU canvas back through
+Chromium's own software screenshot-capture path on Linux/Wayland) — B6 was
+about the compositor never receiving the frame at all; this is about
+DevTools' *own* capture mechanism, a separate code path, also not
+receiving it, even though the compositor clearly did (the panel is
+correct). Not investigated further at the Chromium-internals level; noted
+as a tooling trap so it isn't mistaken for a render bug during future CDP-
+driven testing.
+
+**Workaround:** the app's own `?present=readback` fallback (B6) renders
+offscreen and blits via a plain 2D-canvas `putImageData` — an ordinary
+raster surface, which `Page.captureScreenshot` *does* capture correctly.
+Use `?present=readback` for any CDP-screenshot-based verification on this
+platform, independent of whether B6 itself is relevant to what's being
+tested.
+
+**Status:** tooling limitation, not an app bug. Verify the real swapchain
+path via console signals (first-frame marker, steady fps, zero errors) and
+the readback path via pixels.
+
 ## Testing traps that cost us real time
 
 - **A running render loop is not visible output.** 60 fps HUD + zero errors
@@ -166,6 +384,24 @@ point; our diag page is most of the way there.
 2. Every claim of "it renders" is backed by pixels, not frame counters.
 3. `app/diag.html` rides along in the repo: before blaming our code on a
    new device, run the bisect and read the console.
+4. **The render loop must never sample a resource a mutation just submitted
+   a write to, without an explicit wait between them (B10).** Do not rely
+   on WebGPU's same-queue ordering guarantee alone on this class of
+   GLES-compatibility backend — it is implemented as software-synthesized
+   barriers (Dawn's own docs call implicit device synchronization
+   "heavy-handed"), and this investigation found it unreliable at three
+   different granularities (intra-pass, cross-submission, cross-render-pass
+   sampling) before finding it unreliable at a fourth (mutation vs. an
+   independently-scheduled render loop). Every GPU-mutating entry point
+   funnels through one choke point on purpose (`after_change()`) specifically
+   so a single gate can guard all of them — keep it that way; a second
+   mutation path that bypasses it silently reopens B10.
+5. **A fence proves only what it itself reads.** `wait_idle()` fenced
+   `minmax_buf` believing it thereby proved `hm_texture` had landed — two
+   different resources, written by two different submissions, in the same
+   subsystem. It didn't. Before trusting a fence to guard resource X,
+   confirm the fence's own copy/read touches X, not a sibling that merely
+   happens to be produced around the same time.
 
 ## WGSL house rules
 

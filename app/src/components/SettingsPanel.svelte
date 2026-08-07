@@ -14,7 +14,7 @@
   import { onMount } from 'svelte';
   import {
     snapshot, addObject, editTerrain, setSky, applySkyPreset, flyby,
-    beginGesture, endGesture,
+    beginGesture, endGesture, busy,
   } from '../engine.js';
   import Section from './Section.svelte';
   import PresetRail from './PresetRail.svelte';
@@ -66,7 +66,7 @@
       <PresetRail />
       <div class="chips">
         {#each PEBBLES as [name, kind, y]}
-          <button title="Add {name}" onclick={() => addObject(name, kind, y)}>+ {name}</button>
+          <button title="Add {name}" disabled={$busy} onclick={() => addObject(name, kind, y)}>+ {name}</button>
         {/each}
       </div>
     {/snippet}
@@ -96,7 +96,7 @@
       <div class="chips">
         {#each ['clear-day', 'dusk', 'night', 'overcast'] as p}
           <button
-            class={$snapshot?.scene.sky.preset === p ? 'active' : ''}
+            class={$snapshot?.scene.sky.preset === p ? 'active' : ''} disabled={$busy}
             onclick={() => applySkyPreset($snapshot, p)}>{p}</button>
         {/each}
       </div>

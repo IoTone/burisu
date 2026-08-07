@@ -171,7 +171,13 @@ impl Vegetation {
         let instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("veg instances"),
             size: SLICE as u64 * SPECIES as u64 * INSTANCE_BYTES,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::VERTEX
+                // `fence()` reads it back alongside `args_buf` -- both are
+                // written by the same compute pass, but that does not by
+                // itself guarantee both are barriered before a later read;
+                // see the `fence()` doc comment.
+                | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let args_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -179,7 +185,9 @@ impl Vegetation {
             size: (SPECIES as u32 * ARG_WORDS) as u64 * 4,
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::INDIRECT
-                | wgpu::BufferUsages::COPY_DST,
+                | wgpu::BufferUsages::COPY_DST
+                // `fence()` reads it back through a staging buffer.
+                | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
 
@@ -468,6 +476,47 @@ impl Vegetation {
         }
         queue.submit(Some(encoder.finish()));
         true
+    }
+
+    /// Resolves once the last `place()` call's GPU work has genuinely
+    /// landed. `place()` is a `queue.submit()` of its own, entirely separate
+    /// from the terrain/sky submissions `Renderer::wait_idle()` already
+    /// fences on -- found this session (branch diag/webgpu-flicker-trace,
+    /// see docs/WEBGPU-PLATFORM-NOTES.md B10) auditing every GPU-mutating
+    /// call site for the same race that hit noise/erosion/sky-LUT earlier.
+    ///
+    /// Reads back both `args_buf` (the `drawIndexedIndirect` arguments) and
+    /// `instance_buf` (the per-instance transforms `draw()`'s vertex stage
+    /// reads), not just one -- the placement kernel writes both from the
+    /// same compute pass, but a fence only proves what it itself reads (see
+    /// docs/WEBGPU-PLATFORM-NOTES.md rule 5); a copy that touches only
+    /// `args_buf` gives Dawn no reason to also barrier `instance_buf`.
+    pub fn fence(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> impl std::future::Future<Output = ()> + 'static {
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("veg fence"),
+            size: 32,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("veg fence"),
+        });
+        encoder.copy_buffer_to_buffer(&self.args_buf, 0, &staging, 0, 16);
+        encoder.copy_buffer_to_buffer(&self.instance_buf, 0, &staging, 16, 16);
+        queue.submit(Some(encoder.finish()));
+        let (tx, rx) = futures_channel::oneshot::channel::<()>();
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |_| {
+            let _ = tx.send(());
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        device.poll(wgpu::Maintain::Wait);
+        async move {
+            let _ = rx.await;
+        }
     }
 
     /// One indirect draw per species. `firstInstance` stays 0 in every one of

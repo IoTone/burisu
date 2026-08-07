@@ -2,10 +2,25 @@
   // Material Lab (UX §5.3): preset shelf + the four layers with their
   // altitude/slope windows visualized. Per-layer custom editing arrives
   // when layer data moves into the document schema.
-  import { snapshot, editTerrain } from '../engine.js';
+  import { snapshot, editTerrain, busy, waitIdle } from '../engine.js';
   import { burysu_material_layers } from '../../pkg/burysu.js';
 
   const PRESETS = ['verdant', 'desert', 'volcanic', 'arctic'];
+
+  // Diagnostic-only (branch diag/webgpu-flicker-trace): a material click
+  // triggers the same unfenced GPU regeneration as a scene preset click
+  // (editTerrain -> sync_scene -> regenerate) -- same busy-guard as
+  // PresetRail, reusing the shared `busy` store so the two can't race each
+  // other either.
+  async function pickMaterial(m) {
+    busy.set(true);
+    try {
+      editTerrain($snapshot, (k) => (k.material = m));
+      await waitIdle();
+    } finally {
+      busy.set(false);
+    }
+  }
 
   let terrain = $derived(
     $snapshot?.scene.objects.find((o) => typeof o.kind === 'object' && 'Terrain' in o.kind)?.kind
@@ -24,8 +39,8 @@
     <h3>Preset</h3>
     <div class="chips">
       {#each PRESETS as m}
-        <button class={current === m ? 'active' : ''}
-          onclick={() => editTerrain($snapshot, (k) => (k.material = m))}>{m}</button>
+        <button class={current === m ? 'active' : ''} disabled={$busy}
+          onclick={() => pickMaterial(m)}>{m}</button>
       {/each}
     </div>
   </section>
