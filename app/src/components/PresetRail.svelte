@@ -10,7 +10,7 @@
   // Fetched after the first snapshot, not at module scope: this component is
   // mounted before `init()` has run, and calling into the engine that early
   // throws inside wasm-bindgen before any of our code sees it.
-  import { snapshot, scenePresets, applyScenePreset } from '../engine.js';
+  import { snapshot, scenePresets, applyScenePreset, busy } from '../engine.js';
 
   let scenes = $state([]);
   $effect(() => {
@@ -20,7 +20,7 @@
 
 <div class="rail">
   {#each scenes as s}
-    <button class="preset" title={s.note} onclick={() => applyScenePreset(s.id)}>
+    <button class="preset" title={s.note} disabled={$busy} onclick={() => applyScenePreset(s.id)}>
       <span class="swatch scene-{s.id}"></span>{s.label}
     </button>
   {/each}

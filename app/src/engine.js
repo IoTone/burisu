@@ -33,6 +33,7 @@ import init, {
   burysu_set_brush,
   burysu_clear_paint,
   burysu_brush_limits,
+  burysu_wait_idle,
 } from '../pkg/burysu.js';
 
 /** Latest engine snapshot: { scene, selected, undo_depth, can_redo, status_line, error } */
@@ -41,6 +42,29 @@ export const snapshot = writable(null);
 export const bootError = writable(null);
 /** Adapter description for the status bar. */
 export const adapterInfo = writable('detecting GPU…');
+
+// Diagnostic-only (branch diag/webgpu-flicker-trace): true while a preset
+// switch's GPU regeneration is still settling. Rapid clicks each fire an
+// independent queue.submit() with no fence between them and reused GPU
+// buffers -- see burysu_wait_idle's doc comment. The preset rail disables
+// its buttons on this so a second click can't overlap the first's GPU work.
+export const busy = writable(false);
+
+// Diagnostic-only (branch diag/webgpu-flicker-trace): races the fence
+// against a timeout so a slow/stuck GPU round-trip can never freeze the UI
+// forever. On this hardware a single atmosphere-LUT recompute (the
+// medium_stale path in sky_lut.rs, now forced into separate submissions for
+// correctness) has been observed taking over a second; a caller with a
+// backlog of several queued fences from a long drag session could otherwise
+// read as fully unresponsive for many seconds. If the timeout fires we just
+// proceed -- slightly weaker serialization in that rare case, but never a
+// hang.
+export async function waitIdle(ms = 2500) {
+  await Promise.race([
+    burysu_wait_idle(),
+    new Promise((resolve) => setTimeout(resolve, ms)),
+  ]);
+}
 
 export const toasts = writable([]);
 let toastSeq = 0;
@@ -179,13 +203,21 @@ export async function importHeightmapFile(file) {
 
 // ---- command helpers the palettes use ----
 
-export function addObject(name, kind, y = 0.8) {
-  dispatch({
-    cmd: 'add_object',
-    name,
-    kind,
-    transform: { translation: [0, y, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
-  });
+// Diagnostic-only (branch diag/webgpu-flicker-trace): same unfenced-submit
+// hazard as editWater/toggleWater -- adding an object re-triggers sync_scene.
+export async function addObject(name, kind, y = 0.8) {
+  busy.set(true);
+  try {
+    dispatch({
+      cmd: 'add_object',
+      name,
+      kind,
+      transform: { translation: [0, y, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+    });
+    await waitIdle();
+  } finally {
+    busy.set(false);
+  }
 }
 
 /** First terrain object in the snapshot scene, or null. */
@@ -219,11 +251,22 @@ export function firstWater(snap) {
  * take their serde defaults — moving the level would silently reset the shore
  * back to 1.
  */
-export function editWater(snap, patch, coalesce = false) {
+// Diagnostic-only (branch diag/webgpu-flicker-trace): same unfenced-submit
+// hazard as applyScenePreset/MaterialLab/TerrainLab -- this was the one
+// remaining editing path with no busy-guard, and a water-level edit racing a
+// terrain regeneration is a very plausible mechanism for water silently
+// ending up covering all the land ("no land, dark sea").
+export async function editWater(snap, patch, coalesce = false) {
   const w = firstWater(snap);
   if (!w) return;
-  const kind = { WaterPlane: { ...w.kind.WaterPlane, ...patch } };
-  burysu_set_kind(w.id, JSON.stringify(kind), coalesce);
+  busy.set(true);
+  try {
+    const kind = { WaterPlane: { ...w.kind.WaterPlane, ...patch } };
+    burysu_set_kind(w.id, JSON.stringify(kind), coalesce);
+    await waitIdle();
+  } finally {
+    busy.set(false);
+  }
 }
 
 export function setWaterLevel(snap, level, coalesce = false) {
@@ -231,10 +274,16 @@ export function setWaterLevel(snap, level, coalesce = false) {
 }
 
 /** Flood or drain the scene. */
-export function toggleWater(snap) {
-  const w = firstWater(snap);
-  if (w) dispatch({ cmd: 'remove_object', id: w.id });
-  else addObject('water', { WaterPlane: { level: 0.35, shore: 1 } }, 0);
+export async function toggleWater(snap) {
+  busy.set(true);
+  try {
+    const w = firstWater(snap);
+    if (w) dispatch({ cmd: 'remove_object', id: w.id });
+    else addObject('water', { WaterPlane: { level: 0.35, shore: 1 } }, 0);
+    await waitIdle();
+  } finally {
+    busy.set(false);
+  }
 }
 
 // A pointer held down inside a Lab is one gesture, and one gesture is one
@@ -319,8 +368,14 @@ export function scenePresets() {
 }
 
 /** Apply a starter scene — several commands, one undo step. */
-export function applyScenePreset(id) {
-  burysu_apply_scene_preset(id);
+export async function applyScenePreset(id) {
+  busy.set(true);
+  try {
+    burysu_apply_scene_preset(id);
+    await waitIdle();
+  } finally {
+    busy.set(false);
+  }
 }
 
 /** Rewrite the first terrain's kind through a mutator (procedural edits). */
@@ -340,7 +395,7 @@ export function editTerrain(snap, mutate, coalesce = false) {
  * through. Setting only the name gave four identical skies.
  */
 export function applySkyPreset(snap, name) {
-  setSky(snap, (s) => {
+  return setSky(snap, (s) => {
     s.preset = name;
     s.params = null;
     s.sun_elevation = SKY_SUN_ELEVATION[name] ?? 52.0;
@@ -355,10 +410,21 @@ const SKY_SUN_ELEVATION = {
   overcast: 34.0,
 };
 
-export function setSky(snap, mutate) {
-  const sky = structuredClone(snap.scene.sky);
-  mutate(sky);
-  dispatch({ cmd: 'set_sky', sky });
+// Diagnostic-only (branch diag/webgpu-flicker-trace): same unfenced-submit
+// hazard -- set_sky re-triggers write_environment()/the sky-LUT chain, same
+// as applySky in SkyLab.svelte (which has its own debounce+chain since it's
+// pointer-drag-driven; this one is discrete-click-only so a plain fence is
+// enough).
+export async function setSky(snap, mutate) {
+  busy.set(true);
+  try {
+    const sky = structuredClone(snap.scene.sky);
+    mutate(sky);
+    dispatch({ cmd: 'set_sky', sky });
+    await waitIdle();
+  } finally {
+    busy.set(false);
+  }
 }
 
 /** The current effective sky params (preset defaults or custom overrides). */

@@ -679,24 +679,27 @@ impl NoiseGen {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("erode"),
         });
-        {
+        // Diagnostic-only (branch diag/webgpu-flicker-trace): each ping-pong
+        // iteration reads the buffer the previous one wrote — same missing-
+        // barrier risk as generate()'s chain (see the comment there), and
+        // more exposed since it repeats `passes` times. One pass per
+        // iteration instead of one shared pass with `passes` dispatches.
+        for i in 0..passes {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("erode pass"),
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.erode_pipeline);
-            for i in 0..passes {
-                pass.set_bind_group(
-                    0,
-                    if i % 2 == 0 {
-                        &self.erode_ab
-                    } else {
-                        &self.erode_ba
-                    },
-                    &[],
-                );
-                pass.dispatch_workgroups(groups, groups, 1);
-            }
+            pass.set_bind_group(
+                0,
+                if i % 2 == 0 {
+                    &self.erode_ab
+                } else {
+                    &self.erode_ba
+                },
+                &[],
+            );
+            pass.dispatch_workgroups(groups, groups, 1);
         }
         if passes % 2 == 1 {
             // Odd pass count ends in the scratch buffer; copy it home.
@@ -971,16 +974,29 @@ impl NoiseGen {
     }
 
     /// Min/max reduction dispatches appended to an existing encoder.
+    // Diagnostic-only (branch diag/webgpu-flicker-trace): reduce2 reads what
+    // reduce1 wrote, and this is a shared helper called from erode()/beach()/
+    // paint_smooth()/import — same missing-barrier risk as generate()'s chain
+    // (see the comment there). Split into two passes for the same reason.
     fn encode_reduce(&self, encoder: &mut wgpu::CommandEncoder) {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("reduce pass"),
-            timestamp_writes: None,
-        });
-        pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_pipeline(&self.reduce1);
-        pass.dispatch_workgroups(NUM_GROUPS as u32, 1, 1);
-        pass.set_pipeline(&self.reduce2);
-        pass.dispatch_workgroups(1, 1, 1);
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("reduce1 pass"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_pipeline(&self.reduce1);
+            pass.dispatch_workgroups(NUM_GROUPS as u32, 1, 1);
+        }
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("reduce2 pass"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_pipeline(&self.reduce2);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
     }
 
     fn data_buffers(device: &wgpu::Device, size: u32) -> (wgpu::Buffer, wgpu::Buffer) {
@@ -1129,6 +1145,20 @@ impl NoiseGen {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("noise"),
         });
+        let groups = self.size.div_ceil(8);
+        // Diagnostic-only (branch diag/webgpu-flicker-trace): these three
+        // dispatches were chained in a single compute pass via pipeline
+        // swaps, each depending on the previous one's writes to a shared
+        // storage buffer (heights -> reduce1 -> reduce2/minmax). WebGPU
+        // guarantees that ordering, but GLES has no native pass-barrier
+        // semantics — Dawn's compatibility-mode backend has to synthesize
+        // glMemoryBarrier calls itself, and a hands-off run on this Mali
+        // board produced a non-deterministic terrain collapse (flat plane,
+        // broken shadow, then the whole mesh vanishing) consistent with a
+        // missed barrier surfacing as a read-before-write hazard. Splitting
+        // into separate passes is a stronger, more explicit sync boundary
+        // that's far less likely to hit that class of bug — testing whether
+        // it stops the corruption.
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("noise pass"),
@@ -1136,10 +1166,23 @@ impl NoiseGen {
             });
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_pipeline(&self.noise_pipeline);
-            let groups = self.size.div_ceil(8);
             pass.dispatch_workgroups(groups, groups, 1);
+        }
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("reduce1 pass"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_pipeline(&self.reduce1);
             pass.dispatch_workgroups(NUM_GROUPS as u32, 1, 1);
+        }
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("reduce2 pass"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_pipeline(&self.reduce2);
             pass.dispatch_workgroups(1, 1, 1);
         }
@@ -1173,17 +1216,15 @@ impl NoiseGen {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("upload"),
         });
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("reduce pass"),
-                timestamp_writes: None,
-            });
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.set_pipeline(&self.reduce1);
-            pass.dispatch_workgroups(NUM_GROUPS as u32, 1, 1);
-            pass.set_pipeline(&self.reduce2);
-            pass.dispatch_workgroups(1, 1, 1);
-        }
+        // Diagnostic-only (branch diag/webgpu-flicker-trace): this used to
+        // duplicate encode_reduce()'s old single-pass reduce1->reduce2 chain
+        // inline instead of calling it -- the exact missing-barrier hazard
+        // fixed there, but missed here since it read as a one-off "just
+        // re-run the reduction" helper. DiamondSquare (Moonscape preset) and
+        // PNG import are the only callers, which is why this only surfaced
+        // after clicking a preset and never on the default terrain. Now
+        // shares the fixed implementation instead of a second broken copy.
+        self.encode_reduce(&mut encoder);
         queue.submit(Some(encoder.finish()));
     }
 

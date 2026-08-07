@@ -1607,8 +1607,103 @@ impl Renderer {
 
     /// Resolves when all GPU work submitted so far has completed — used to
     /// time generation (NFR-4 checkpoint on the Pi). Owned future.
+    ///
+    /// Diagnostic-only note (branch diag/webgpu-flicker-trace): this used to
+    /// fence on `minmax_buf` (terrain heights) alone, which said nothing
+    /// about whether `write_environment`'s sky-LUT submissions (a
+    /// completely different set of textures) had landed — fixed to await
+    /// both earlier this investigation. A later full sweep (B10) found a
+    /// third, independent unfenced submission: `Vegetation::place()`'s own
+    /// `queue.submit()`, which this never covered either. Now awaits all
+    /// three — every `queue.submit()` reachable from `sync_scene()`.
+    ///
+    /// One more layer to it: `self.noise.fence()` only proves `generate()`'s
+    /// *own* compute chain (ending at `minmax_buf`) has landed — it says
+    /// nothing about `sync_to_texture()`'s *separate* later submission that
+    /// copies the result into `hm_texture`/`ridge_texture`/`norm_buf`, which
+    /// is what the render pass actually samples. Dawn has no reason to
+    /// barrier `hm_texture` just because an unrelated later read touched
+    /// `minmax_buf` — fencing the wrong resource proves nothing about the
+    /// right one. `terrain_texture_fence()` below reads the actual rendered
+    /// textures instead.
     pub fn wait_idle(&self) -> impl std::future::Future<Output = ()> + 'static {
-        self.noise.fence(&self.device, &self.queue)
+        let terrain = self.terrain_texture_fence();
+        let sky = self.sky_tables.fence(&self.device, &self.queue);
+        let veg = self.vegetation.fence(&self.device, &self.queue);
+        async move {
+            terrain.await;
+            sky.await;
+            veg.await;
+        }
+    }
+
+    /// See the note on `wait_idle()`. Reads one texel each of `hm_texture`
+    /// and `ridge_texture`, plus `norm_buf`, through a staging buffer — the
+    /// exact resources `terrain.wgsl` samples, so a torn or not-yet-visible
+    /// `sync_to_texture()` copy is the kind of dependency `map_async`'s
+    /// completion signal genuinely proves, unlike an unrelated resource.
+    fn terrain_texture_fence(&self) -> impl std::future::Future<Output = ()> + 'static {
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terrain texture fence"),
+            size: 24,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("terrain texture fence"),
+            });
+        let one_texel = wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.hm_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: None,
+                    rows_per_image: None,
+                },
+            },
+            one_texel,
+        );
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.ridge_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 4,
+                    bytes_per_row: None,
+                    rows_per_image: None,
+                },
+            },
+            one_texel,
+        );
+        encoder.copy_buffer_to_buffer(&self.norm_buf, 0, &staging, 8, 16);
+        self.queue.submit(Some(encoder.finish()));
+        let (tx, rx) = futures_channel::oneshot::channel::<()>();
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |_| {
+            let _ = tx.send(());
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        self.device.poll(wgpu::Maintain::Wait);
+        async move {
+            let _ = rx.await;
+        }
     }
 
     /// The format this renderer's pipelines write. Always sRGB, whichever
@@ -2537,7 +2632,11 @@ fn create_hm_texture(device: &wgpu::Device, size: u32) -> wgpu::Texture {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::R32Float,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            // `Renderer::terrain_texture_fence` reads it back to prove
+            // `sync_to_texture`'s copy has genuinely landed.
+            | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     })
 }

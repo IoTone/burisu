@@ -84,6 +84,43 @@ struct App {
     /// the pick surface, so that a raise stroke does not chase the ground it is
     /// lifting.
     active_stroke: Option<ActiveStroke>,
+    /// Diagnostic-only (branch diag/webgpu-flicker-trace): true while a
+    /// paint-triggered sync_scene()'s GPU work is still settling. Every
+    /// accepted stroke point calls dispatch_active_paint(), which fires
+    /// after_change()/sync_scene() with no fence between consecutive calls
+    /// -- unlike every JS-driven edit path (fixed this session with a
+    /// busy+fence guard), painting is native Rust driven directly by canvas
+    /// pointermove and bypasses all of that. The point is never lost
+    /// (extend_stroke already recorded it before this flag is checked), so
+    /// it's safe to skip an intermediate GPU refresh while one is in flight.
+    paint_gpu_busy: bool,
+    /// Root cause, pinpointed (branch diag/webgpu-flicker-trace): every
+    /// `after_change()` -> `sync_scene()` submits fresh GPU work (terrain
+    /// regenerate/erosion/beach, sky-LUT) and returns without waiting for it
+    /// -- but `start_surface_loop`'s rAF closure runs unconditionally and
+    /// independently, on every tick, with zero knowledge any of that just
+    /// happened. Only the *one* boot-time generation was ever fenced (see
+    /// the `wait_idle().await` before `start_surface_loop` is first called
+    /// in `run()`, added earlier this session after a hands-off boot showed
+    /// "shadow artifacts, then the terrain disappears"). Every subsequent
+    /// edit -- a preset click, a slider drag, a sky change, a paint stroke
+    /// -- re-creates the exact same unfenced race, just never gated: the
+    /// render loop can sample `hm_texture`/`norm_buf`/the skyview LUT mid
+    /// write, on this Dawn/Mali GLES-compat combination already shown this
+    /// session to synthesize barriers unreliably. That race is the direct
+    /// cause of "lighting artifact -> loses shape -> disappears": a stale or
+    /// torn heightmap read first shades wrong (bad normals/sun data), then
+    /// reads as flat (heights lag behind an already-updated norm buffer, or
+    /// vice versa), then goes degenerate (mismatched min/max collapses
+    /// displacement to NaN/zero, which the rasterizer culls). `render_gate`
+    /// closes this generally: armed by every `after_change()`, cleared once
+    /// `Renderer::wait_idle()` resolves (or a safety timeout elapses), and
+    /// checked by the render loop, which skips presenting a new frame while
+    /// set -- the compositor keeps showing the last good frame instead of a
+    /// torn one. `render_gate_epoch` stops a stale timeout from one edit
+    /// clearing the gate a *later* edit just armed.
+    render_gate: bool,
+    render_gate_epoch: u32,
 }
 
 /// A stroke being drawn, with the list it will be appended to.
@@ -152,6 +189,29 @@ impl App {
         // GPU, so it has to see the heights this change produced.
         self.refresh_terrain_pick();
         self.notify(None);
+        self.arm_render_gate();
+    }
+
+    /// See `render_gate` on `App`. Called at the end of every `after_change()`
+    /// -- the single choke point every mutation path (dispatch, selection,
+    /// paint strokes) already runs through.
+    fn arm_render_gate(&mut self) {
+        self.render_gate_epoch = self.render_gate_epoch.wrapping_add(1);
+        let epoch = self.render_gate_epoch;
+        self.render_gate = true;
+        let fut = self.renderer.wait_idle();
+        spawn_local(async move {
+            fut.await;
+            clear_render_gate(epoch);
+        });
+        // Safety net: a fence that never resolves (e.g. a lost device) would
+        // otherwise freeze the render loop forever instead of intermittently
+        // corrupting a frame -- worse, not better. Mirrors the 2500ms budget
+        // `waitIdle()` already uses on the JS side.
+        spawn_local(async move {
+            timeout_ms(2500).await;
+            clear_render_gate(epoch);
+        });
     }
 
     /// Push a state snapshot to the subscribed UI (FSD §6.3 events).
@@ -332,7 +392,36 @@ impl App {
         let mut strokes = active.before.clone();
         strokes.push(active.stroke.clone());
         match self.doc.set_paint(id, strokes, coalesce) {
-            Ok(_) => self.after_change(),
+            Ok(_) => {
+                // Diagnostic-only (branch diag/webgpu-flicker-trace): extend_stroke
+                // (coalesce=true) fires on every accepted point along a paint
+                // drag, with no fence between consecutive after_change()/
+                // sync_scene() calls -- the native-Rust equivalent of the
+                // unfenced-GPU-resubmission hazard fixed throughout the JS UI
+                // this session. The document above is always kept current;
+                // only the (expensive) GPU refresh is skipped while a previous
+                // one is still settling. Nothing is lost: the next accepted
+                // point (or end_stroke) rebuilds `strokes` from the full
+                // accumulated stroke and refreshes then. begin_stroke
+                // (coalesce=false) is a single edge event and always goes
+                // through.
+                if coalesce && self.paint_gpu_busy {
+                    return;
+                }
+                self.after_change();
+                if coalesce {
+                    self.paint_gpu_busy = true;
+                    let fut = self.renderer.wait_idle();
+                    spawn_local(async move {
+                        fut.await;
+                        APP.with(|slot| {
+                            if let Some(app) = slot.borrow().clone() {
+                                app.borrow_mut().paint_gpu_busy = false;
+                            }
+                        });
+                    });
+                }
+            }
             Err(e) => self.notify(Some(&e.to_string())),
         }
     }
@@ -1473,9 +1562,48 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     })
 }
 
+/// Diagnostic-only (branch diag/webgpu-flicker-trace): resolves once the GPU
+/// work submitted so far has completed. `queue.submit()` is fire-and-forget
+/// on every call site — regenerate/apply-preset/import all reuse the same
+/// GPU buffers across calls with no fence between separate submissions, so
+/// two rapid clicks can genuinely overlap on the GPU timeline (WebGPU
+/// requires same-queue submissions to execute in order, but that is exactly
+/// the guarantee Dawn's GLES-compatibility backend was already found to miss
+/// at a pass boundary — plausibly also at a submission boundary). The engine
+/// awaits this after a preset click before re-enabling the UI, so a second
+/// click can't fire while the first's GPU work might still be settling.
+#[wasm_bindgen]
+pub async fn burysu_wait_idle() {
+    let Some(app) = APP.with(|slot| slot.borrow().clone()) else {
+        return;
+    };
+    let fut = app.borrow().renderer.wait_idle();
+    fut.await;
+}
+
 /// Start rendering into the canvas with the given element id.
 /// `?present=readback` switches to the presentation fallback (Pi 5 /
-/// Linux-GLES — docs/pi5-findings.md).
+/// Linux-GLES — docs/pi5-findings.md, docs/WEBGPU-PLATFORM-NOTES.md B6).
+///
+/// Diagnostic-only finding (branch diag/webgpu-flicker-trace): `?compat=1`
+/// now implies readback by default too, not just an explicit
+/// `present=readback`. B6 was documented for the Pi 5 (V3D); this session
+/// confirmed the Genio 720 (Mali-G57) hits the identical bug class under
+/// real Chromium on real hardware — `grim` (a genuine compositor
+/// screenshot, not the app's own canvas) shows a permanently blank canvas
+/// while the GPU process spams `SharedImageManager::ProduceSkia: Trying to
+/// Produce a Skia representation from a non-existent mailbox` every frame
+/// (12k+ occurrences in one session) — the WebGPU-level swapchain present
+/// succeeds (no JS error, steady reported fps) but Viz never actually
+/// receives a compositable frame. This is invisible from inside the page:
+/// every JS-visible signal (first-frame marker, fps counter, absence of
+/// `on_uncaptured_error`) is clean, which is exactly the "a running render
+/// loop is not visible output" trap this doc already warns about. Without
+/// this default, loading the app on this hardware with only `?compat=1`
+/// (the flag actually required to get a working adapter at all, B4) shows
+/// nothing, with no indication anything is wrong. `?present=direct` opts
+/// back into the swapchain path for configurations where it's known to
+/// work (desktop SwiftShader/compat testing).
 #[wasm_bindgen]
 pub async fn run(canvas_id: String) -> Result<(), JsValue> {
     let window = web_sys::window().ok_or("no window")?;
@@ -1486,11 +1614,12 @@ pub async fn run(canvas_id: String) -> Result<(), JsValue> {
         .dyn_into()
         .map_err(|_| "element is not a canvas")?;
     let (width, height) = (canvas.width(), canvas.height());
-    let readback = window
-        .location()
-        .search()
-        .map(|s| s.contains("present=readback"))
-        .unwrap_or(false);
+    let search = window.location().search().unwrap_or_default();
+    let readback = if search.contains("present=direct") {
+        false
+    } else {
+        search.contains("present=readback") || search.contains("compat=1")
+    };
 
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let renderer = if readback {
@@ -1507,8 +1636,18 @@ pub async fn run(canvas_id: String) -> Result<(), JsValue> {
     // Surface swallowed validation errors — wgpu's error scopes otherwise
     // hide them from both the console and the app.
     renderer.device().on_uncaptured_error(Box::new(|e| {
-        web_sys::console::error_1(&format!("burysu wgpu error: {e}").into());
+        web_sys::console::error_1(
+            &format!(
+                "burysu wgpu error at wallclock={:.0}: {e}",
+                js_sys::Date::now()
+            )
+            .into(),
+        );
     }));
+    // Diagnostic-only (branch diag/webgpu-flicker-trace): anchors the
+    // burysu-stall log's relative t=... timestamps to a wall clock, so this
+    // and the render loop's own logging can be lined up with a live report.
+    web_sys::console::log_1(&format!("burysu-boot: wallclock={:.0}", js_sys::Date::now()).into());
 
     let app: SharedApp = Rc::new(RefCell::new(App {
         renderer,
@@ -1528,6 +1667,9 @@ pub async fn run(canvas_id: String) -> Result<(), JsValue> {
         brush_target: burysu_core::PaintTarget::Ground,
         brush: burysu_core::Brush::default(),
         active_stroke: None,
+        paint_gpu_busy: false,
+        render_gate: false,
+        render_gate_epoch: 0,
     }));
     APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
 
@@ -1570,6 +1712,24 @@ pub async fn run(canvas_id: String) -> Result<(), JsValue> {
     }
     attach_input(&canvas, &document, &app);
 
+    // Diagnostic-only (branch diag/webgpu-flicker-trace): the initial
+    // dispatch(default_terrain()) above (and any ?demo=scene objects) submits
+    // real GPU work -- generate()'s heightmap/reduction chain, write_environment()'s
+    // sky-LUT chain -- without anything waiting for it to actually complete.
+    // queue.submit() is fire-and-forget, so the render loop's very first
+    // frames could start reading that data before it's fully visible, on
+    // exactly the same same-queue-ordering assumption already shown to be
+    // unreliable on this Dawn/Mali combination for every other bug fixed
+    // this session. This is the one place that assumption was never
+    // explicitly fenced: a hands-off session with zero interaction still hit
+    // "shadow artifacts, then the terrain disappears" shortly after boot,
+    // and nothing else autonomous runs to explain that. Wait for the boot
+    // work to genuinely settle before the first frame renders.
+    {
+        let fut = app.borrow().renderer.wait_idle();
+        fut.await;
+    }
+
     if readback {
         let ctx: web_sys::CanvasRenderingContext2d = canvas
             .get_context("2d")
@@ -1591,15 +1751,58 @@ fn start_surface_loop(app: SharedApp) {
     let cb: FrameCallback = Rc::new(RefCell::new(None));
     let cb_starter = cb.clone();
     let t0 = js_sys::Date::now();
+    // Diagnostic-only (branch diag/webgpu-flicker-trace): the 60-frame rolling
+    // average FpsCounter already prints, but averaged over 5s it cannot show a
+    // transient visible glitch. This flags any individual rAF-to-rAF gap that
+    // is well past one dropped frame at 60Hz, with a wall-clock timestamp, so
+    // a live run can be correlated second-for-second against what's seen on
+    // the panel.
+    let last_frame = Rc::new(std::cell::Cell::new(js_sys::Date::now()));
+    // Diagnostic-only: the user reports the view flashing between two very
+    // different-looking camera angles every frame, which stops/starts when
+    // clicking (flyby's "grabbing the camera stops it"). Log the camera pose
+    // whenever it jumps by more than a slow-orbit frame's worth of motion, to
+    // see directly whether it's oscillating between two states.
+    let last_cam = Rc::new(std::cell::Cell::new((0.0f32, 0.45f32, 2.3f32)));
 
     *cb_starter.borrow_mut() = Some(Closure::new(move || {
-        let t = ((js_sys::Date::now() - t0) / 1000.0) as f32;
+        let now = js_sys::Date::now();
+        let t = ((now - t0) / 1000.0) as f32;
+        let gap = now - last_frame.get();
+        last_frame.set(now);
+        if gap > 40.0 {
+            web_sys::console::log_1(&format!("burysu-stall: {gap:.1}ms gap at t={t:.2}s").into());
+        }
         {
             let mut app = app.borrow_mut();
             drive_camera(&mut app, t);
+            // render_gate: a mutation landed and its GPU work may still be
+            // settling (see `App::render_gate`). Skip presenting this tick —
+            // the compositor keeps showing the last good frame — rather than
+            // risk sampling `hm_texture`/`norm_buf`/the sky-LUT mid write.
+            if app.render_gate {
+                fps.frame_done();
+                request_frame(&cb);
+                return;
+            }
             let (camera, wireframe) = (app.camera, app.wireframe);
+            let (pyaw, ppitch, pdist) = last_cam.get();
+            let (yaw, pitch, dist) = (camera.yaw, camera.pitch, camera.dist);
+            if (yaw - pyaw).abs() > 0.05
+                || (pitch - ppitch).abs() > 0.05
+                || (dist - pdist).abs() > 0.1
+            {
+                web_sys::console::log_1(
+                    &format!(
+                        "burysu-camjump: t={t:.2}s yaw {pyaw:.3}->{yaw:.3} pitch {ppitch:.3}->{pitch:.3} dist {pdist:.3}->{dist:.3} interacted={}",
+                        app.interacted
+                    )
+                    .into(),
+                );
+            }
+            last_cam.set((yaw, pitch, dist));
             if let Err(e) = app.renderer.render(&camera, t, wireframe) {
-                web_sys::console::error_1(&format!("render error: {e}").into());
+                web_sys::console::error_1(&format!("render error at t={t:.2}s: {e}").into());
                 return; // don't reschedule — stop the loop on surface loss
             }
         }
@@ -1626,7 +1829,13 @@ fn start_readback_loop(
     let t0 = js_sys::Date::now();
 
     *cb_starter.borrow_mut() = Some(Closure::new(move || {
-        if !busy.get() {
+        // See `App::render_gate` -- this loop has the same unfenced
+        // mutation/render race as `start_surface_loop`, just via a
+        // different path (offscreen render + 2D blit instead of a
+        // swapchain present). Skip the readback entirely while gated;
+        // the canvas just keeps showing the last blit.
+        let gated = app.borrow().render_gate;
+        if !busy.get() && !gated {
             busy.set(true);
             let t = ((js_sys::Date::now() - t0) / 1000.0) as f32;
             let frame = {
@@ -2020,5 +2229,32 @@ fn request_frame(cb: &FrameCallback) {
             .unwrap()
             .request_animation_frame(closure.as_ref().unchecked_ref())
             .expect("requestAnimationFrame failed");
+    }
+}
+
+/// See `App::render_gate`. Only clears the gate if `epoch` still matches --
+/// a later `arm_render_gate()` call (a new edit landing before this one's
+/// fence/timeout fires) bumps the epoch, so a stale clear here is a no-op
+/// rather than re-opening the gate under a still-in-flight submission.
+fn clear_render_gate(epoch: u32) {
+    APP.with(|slot| {
+        if let Some(app) = slot.borrow().clone() {
+            let mut app = app.borrow_mut();
+            if app.render_gate_epoch == epoch {
+                app.render_gate = false;
+            }
+        }
+    });
+}
+
+/// Resolve after `ms` milliseconds — the render gate's safety net.
+fn timeout_ms(ms: i32) -> impl std::future::Future<Output = ()> {
+    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
+        if let Some(window) = web_sys::window() {
+            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
+        }
+    });
+    async move {
+        let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
     }
 }

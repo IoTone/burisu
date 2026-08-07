@@ -95,7 +95,11 @@ fn lut_texture(device: &wgpu::Device, label: &str, size: (u32, u32)) -> wgpu::Te
         // of magnitude between the zenith at noon and the sky at twilight, so
         // a normalised format would band badly.
         format: wgpu::TextureFormat::Rgba16Float,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        // COPY_SRC: diagnostic-only (branch diag/webgpu-flicker-trace), for
+        // SkyTables::fence()'s copy_texture_to_buffer.
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     })
 }
@@ -290,6 +294,21 @@ impl SkyTables {
             p.draw(0..3, 0..1);
         };
 
+        // Diagnostic-only (branch diag/webgpu-flicker-trace): these three
+        // passes were all in one submission. Each is its own render pass
+        // (correct already), but skyview *samples* the multiscatter texture
+        // that the previous pass just rendered into, and multiscatter
+        // samples transmittance the same way -- a render-to-texture-then-
+        // sample dependency across a pass boundary, same submission. That is
+        // the next-most-likely spot for the missing-barrier class of bug
+        // already found and fixed twice elsewhere (compute-pass pipeline
+        // swaps, and unfenced cross-submission GPU work): write_environment
+        // re-runs this on EVERY terrain/material edit, and a scene that gets
+        // progressively darker the more you click, with zero WebGPU/GL
+        // errors logged, matches a skyview pass occasionally sampling an
+        // incompletely-visible multiscatter/transmittance write. Forcing a
+        // real submission boundary between passes is a much stronger sync
+        // guarantee than a pass boundary alone turned out to be.
         if medium_stale {
             pass(
                 &mut encoder,
@@ -298,6 +317,10 @@ impl SkyTables {
                 &self.transmittance_pipeline,
                 &self.transmittance_bg,
             );
+            queue.submit(Some(encoder.finish()));
+            encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("sky tables"),
+            });
             pass(
                 &mut encoder,
                 "multiscatter",
@@ -305,6 +328,10 @@ impl SkyTables {
                 &self.multiscatter_pipeline,
                 &self.multiscatter_bg,
             );
+            queue.submit(Some(encoder.finish()));
+            encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("sky tables"),
+            });
         }
         pass(
             &mut encoder,
@@ -314,5 +341,61 @@ impl SkyTables {
             &self.skyview_bg,
         );
         queue.submit(Some(encoder.finish()));
+    }
+
+    /// Diagnostic-only (branch diag/webgpu-flicker-trace): resolves once the
+    /// skyview LUT write above is actually visible, not just submitted --
+    /// same portable browser-fence technique as `NoiseGen::fence` (a copy +
+    /// `map_async`, since `Queue::on_submitted_work_done` isn't implemented
+    /// in wgpu's browser backend). `Renderer::wait_idle` only fenced on
+    /// `minmax_buf` (terrain heights), a completely different resource from
+    /// transmittance/multiscatter/skyview -- so it never actually proved the
+    /// sky-LUT chain had landed. Skyview is the last stage, so waiting on it
+    /// implies the two passes it depends on already did too.
+    pub fn fence(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> impl std::future::Future<Output = ()> + 'static {
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sky fence"),
+            size: 256,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("sky fence"),
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.skyview,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(1),
+                },
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+        let (tx, rx) = futures_channel::oneshot::channel::<()>();
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |_| {
+            let _ = tx.send(());
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        device.poll(wgpu::Maintain::Wait);
+        async move {
+            let _ = rx.await;
+        }
     }
 }
